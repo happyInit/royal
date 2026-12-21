@@ -41,6 +41,8 @@ npm install
 npm start
 ```
 
+처음 실행할 때 Electron을 내려받느라 조금 걸립니다. `npm install`에서 설치 스크립트 경고가 나와도 그대로 실행됩니다.
+
 ## 라이선스
 
 [MIT](LICENSE)
@@ -87,6 +89,8 @@ You need Node.js and Claude Code installed.
 npm install
 npm start
 ```
+
+The first start takes a moment while Electron downloads. `npm install` may warn about install scripts, and the app still runs without them.
 
 ### License
 
