@@ -1,0 +1,316 @@
+// Boards (판, step 2): one piece of work each, from the person's request to
+// its end, in one conversation of the agent (it is not opened again for each
+// stage). Where each board stands and its record are kept here, in SQLite;
+// times come from the clock here. The session never opens the database.
+//
+// The person answers a report with buttons (PLAN 7): Call goes on, Check is
+// later, Fold ends the board, and anything they write is a Raise. Royal does
+// not judge what words mean; it reads only the header a report begins with.
+import type { DatabaseSync } from 'node:sqlite';
+import type { WorkModels } from '../models';
+import { AgentChat, type Ask, type IrisState } from '../iris/chat';
+import type { AgentPlugin, ChatEvent, FoundTool } from '../types';
+import { boardInstructions, type Flow, readHeader } from './flow';
+
+// going: the session is working · mine: a report waits for the person ·
+// later: Check · done: ended after Showdown · folded: Fold.
+export type BoardState = 'going' | 'mine' | 'later' | 'done' | 'folded';
+
+export interface Board {
+  id: number;
+  title: string;
+  task: string;
+  state: BoardState;
+  stage: string | null;
+  importance: string | null;
+  createdAt: string;
+  updatedAt: string;
+  endedAt: string | null;
+  // Questions waiting for the person (approvals, the agent's own questions).
+  asks: Ask[];
+}
+
+export interface BoardView extends Board {
+  // What the card shows of the conversation in this run of the app.
+  log: IrisState['log'];
+  // The board's record: the request, each report, each button and Raise.
+  records: { at: string; kind: string; text: string }[];
+}
+
+type Row = { id: number; title: string; task: string; state: BoardState; stage: string | null; importance: string | null; created_at: string; updated_at: string; ended_at: string | null };
+
+export class Boards {
+  private chats = new Map<number, AgentChat>();
+  // The last report text of the reply under way, per board.
+  private lastText = new Map<number, string>();
+
+  constructor(
+    private readonly db: DatabaseSync,
+    private readonly models: WorkModels,
+    private readonly agents: () => AgentPlugin[],
+    private readonly dataDir: string,
+    private readonly send: (event: string, params: unknown) => void,
+    private readonly chosenTools: () => string[],
+    private readonly flow: () => Flow,
+    // A board's news for Iris's screen (the live board): a report waiting, an approval waiting.
+    private readonly news: (n: { id: number; title: string; text: string }) => void = () => undefined,
+  ) {
+    // A board that was working when the app closed waits for the person: the
+    // stage stays as it was, and the next button goes on with the same conversation.
+    db.prepare("UPDATE boards SET state = 'mine' WHERE state = 'going'").run();
+  }
+
+  list(): Board[] {
+    const rows = this.db.prepare('SELECT * FROM boards ORDER BY updated_at DESC, id DESC').all() as unknown as Row[];
+    return rows.map((r) => this.board(r));
+  }
+
+  view(id: number): BoardView {
+    const b = this.board(this.row(id));
+    const records = this.db.prepare('SELECT at, kind, text FROM board_log WHERE board_id = ? ORDER BY id').all(id) as unknown as BoardView['records'];
+    return { ...b, log: this.chats.get(id)?.state().log ?? [], records };
+  }
+
+  // A new board for a request: its conversation starts with the request.
+  // Opened by the person (the new-task box) or by Iris for them.
+  async open(task: string, by: 'person' | 'iris' = 'person', name?: string): Promise<Board> {
+    const text = task.trim();
+    if (!text) throw new Error('empty request');
+    // Boards open in the work folder the person set for Iris, like Iris.
+    if (!this.db.prepare("SELECT 1 FROM settings WHERE key = 'workFolder'").get()) throw new Error('no work folder');
+    const title = (name?.trim() || text).split('\n')[0]!.slice(0, 60);
+    const now = new Date().toISOString();
+    const id = Number(this.db.prepare("INSERT INTO boards (title, task, state, created_at, updated_at) VALUES (?, ?, 'going', ?, ?)").run(title, text, now, now).lastInsertRowid);
+    this.record(id, 'task', text);
+    this.send('board.opened', { id, by });
+    this.say(id, '일하는 중');
+    try {
+      await this.chat(id).send({ text, images: [] });
+    } catch (e) {
+      this.setState(id, 'mine');
+      throw e;
+    }
+    this.changed(id);
+    return this.board(this.row(id));
+  }
+
+  // ---- The live board, for Iris (text for the agent; nothing is changed)
+
+  // Each board that is not over, and those that ended today: where it stands and what it waits for.
+  status(): string {
+    const today = new Date().toDateString();
+    const order: Record<BoardState, number> = { mine: 0, going: 1, later: 2, done: 3, folded: 4 };
+    const rows = this.list()
+      .filter((b) => !b.endedAt || new Date(b.endedAt).toDateString() === today)
+      .sort((a, b) => order[a.state] - order[b.state] || b.updatedAt.localeCompare(a.updatedAt));
+    if (!rows.length) return 'No boards are open, and none ended today.';
+    return rows
+      .map((b) => {
+        const last = this.lastReport(b.id);
+        return [`Board ${b.id} · "${b.title}" · ${this.standing(b)} · ${[b.stage, b.importance].filter(Boolean).join(' · ') || 'no report yet'} · changed ${clock(b.updatedAt)}`, last ? `  last report: ${firstLine(last)}` : ''].filter(Boolean).join('\n');
+      })
+      .join('\n');
+  }
+
+  // One board in full: the request, its last reports, the person's buttons and Raises, what it waits for.
+  detail(id: number): string {
+    const b = this.board(this.row(id));
+    const records = this.db.prepare('SELECT at, kind, text FROM board_log WHERE board_id = ? ORDER BY id').all(id) as unknown as { at: string; kind: string; text: string }[];
+    const reports = records.filter((r) => r.kind === 'report').slice(-3);
+    const person = records.filter((r) => r.kind === 'button' || r.kind === 'raise').slice(-6);
+    return [
+      `Board ${b.id} · "${b.title}" · ${this.standing(b)} · ${[b.stage, b.importance].filter(Boolean).join(' · ') || 'no report yet'}`,
+      `Opened ${clock(b.createdAt)}, changed ${clock(b.updatedAt)}.`,
+      `Request:\n${b.task.slice(0, 2000)}`,
+      ...reports.map((r) => `Report at ${clock(r.at)}:\n${r.text.slice(0, 1500)}`),
+      person.length ? `The person: ${person.map((r) => `${clock(r.at)} ${r.kind === 'button' ? r.text : `Raise "${r.text.slice(0, 200)}"`}`).join(' · ')}` : '',
+    ]
+      .filter(Boolean)
+      .join('\n\n');
+  }
+
+  // What a board waits for, in words for the agent.
+  private standing(b: Board): string {
+    const asks = b.asks;
+    if (asks.some((a) => a.kind === 'permission')) return `waits for the person's approval (${asks.filter((a) => a.kind === 'permission').map((a) => a.tool).join(', ')})`;
+    if (asks.length) return "waits for the person's answer to its question";
+    return { going: 'working', mine: "waits for the person's answer to its report", later: 'put off by the person (Check)', done: 'ended: done', folded: 'ended: folded' }[b.state];
+  }
+
+  private lastReport(id: number): string | null {
+    const r = this.db.prepare("SELECT text FROM board_log WHERE board_id = ? AND kind = 'report' ORDER BY id DESC LIMIT 1").get(id) as unknown as { text: string } | undefined;
+    return r?.text ?? null;
+  }
+
+  // What the board conversations last reported about their MCP servers (the login list).
+  seenTools(): FoundTool[] | null {
+    let seen: FoundTool[] | null = null;
+    for (const c of this.chats.values()) seen = c.seenTools() ?? seen;
+    return seen;
+  }
+
+  // A Raise: the person's own words, sent to the board's conversation.
+  async raise(id: number, text: string): Promise<Board> {
+    const t = text.trim();
+    if (!t) throw new Error('empty message');
+    this.workable(id);
+    this.record(id, 'raise', t);
+    this.setState(id, 'going');
+    await this.chat(id).send({ text: t, images: [] });
+    return this.board(this.row(id));
+  }
+
+  // Call · Check · Fold.
+  async press(id: number, button: 'call' | 'check' | 'fold'): Promise<Board> {
+    const b = this.workable(id);
+    this.record(id, 'button', button === 'call' ? 'Call' : button === 'check' ? 'Check' : 'Fold');
+    if (button === 'check') this.setState(id, 'later');
+    else if (button === 'fold') this.end(id, 'folded');
+    else if (b.stage === 'Showdown') this.end(id, 'done');
+    else {
+      this.setState(id, 'going');
+      await this.chat(id).send({ text: 'Call', images: [] });
+    }
+    return this.board(this.row(id));
+  }
+
+  answer(id: number, askId: number, allow: boolean, answers?: Record<string, string>, message?: string): Board {
+    const c = this.chats.get(id);
+    if (!c) throw new Error('no such question');
+    c.answer(askId, allow, answers, message);
+    if (!c.state().asks.length && c.isBusy()) this.say(id, '일하는 중');
+    return this.board(this.row(id));
+  }
+
+  // Stops the reply under way; the board waits for the person.
+  stop(id: number): Board {
+    this.chats.get(id)?.stop();
+    if (this.row(id).state === 'going') {
+      this.setState(id, 'mine');
+      this.say(id, '멈췄습니다 · 답을 기다립니다');
+    }
+    return this.board(this.row(id));
+  }
+
+  shutdown(): void {
+    for (const c of this.chats.values()) c.shutdown();
+  }
+
+  // ---- inside
+
+  private row(id: number): Row {
+    const r = this.db.prepare('SELECT * FROM boards WHERE id = ?').get(id) as unknown as Row | undefined;
+    if (!r) throw new Error(`no board ${id}`);
+    return r;
+  }
+
+  private board(r: Row): Board {
+    return {
+      id: r.id, title: r.title, task: r.task, state: r.state, stage: r.stage, importance: r.importance,
+      createdAt: r.created_at, updatedAt: r.updated_at, endedAt: r.ended_at, asks: this.chats.get(r.id)?.state().asks ?? [],
+    };
+  }
+
+  // A board that can still be worked on (not ended), and not while its session is replying.
+  private workable(id: number): Board {
+    const b = this.board(this.row(id));
+    if (b.state === 'done' || b.state === 'folded') throw new Error('the board has ended');
+    if (this.chats.get(id)?.isBusy()) throw new Error('the board is working');
+    return b;
+  }
+
+  private record(id: number, kind: string, text: string): void {
+    this.db.prepare('INSERT INTO board_log (board_id, at, kind, text) VALUES (?, ?, ?, ?)').run(id, new Date().toISOString(), kind, text);
+  }
+
+  private setState(id: number, state: BoardState): void {
+    this.db.prepare('UPDATE boards SET state = ?, updated_at = ? WHERE id = ?').run(state, new Date().toISOString(), id);
+    if (state === 'going') this.say(id, '일하는 중');
+    if (state === 'later') this.say(id, '미룸');
+    this.changed(id);
+  }
+
+  private end(id: number, state: 'done' | 'folded'): void {
+    const now = new Date().toISOString();
+    this.db.prepare('UPDATE boards SET state = ?, updated_at = ?, ended_at = ? WHERE id = ?').run(state, now, now, id);
+    const c = this.chats.get(id);
+    this.chats.delete(id);
+    c?.close();
+    this.say(id, state === 'done' ? '끝났습니다' : '접었습니다');
+    this.changed(id);
+  }
+
+  // A board's news on Iris's screen, where it shows as the board's one row.
+  private say(id: number, text: string): void {
+    this.news({ id, title: this.row(id).title, text });
+  }
+
+  private changed(id: number): void {
+    this.send('board.changed', { id });
+  }
+
+  // The board's conversation: in the work folder like Iris, with the board's
+  // name and way of working, its own approval channel, and the conversation id
+  // kept under the board, so it goes on after a restart.
+  private chat(id: number): AgentChat {
+    let c = this.chats.get(id);
+    if (c) return c;
+    const r = this.row(id);
+    c = new AgentChat(this.db, this.models, this.agents, this.dataDir, (event, params) => this.onChat(id, event, params), this.chosenTools, {
+      tag: `b${id}`,
+      name: `판 ${id} · ${r.title}`,
+      key: `board.${id}`,
+      events: 'board',
+      instructions: () => boardInstructions(this.flow()),
+    });
+    this.chats.set(id, c);
+    return c;
+  }
+
+  private onChat(id: number, event: string, params: unknown): void {
+    if (event === 'board.event') {
+      const ev = params as ChatEvent;
+      if (ev.type === 'text') {
+        this.lastText.set(id, ev.text);
+        const h = readHeader(ev.text, this.flow());
+        if (h) this.db.prepare('UPDATE boards SET stage = ?, importance = coalesce(?, importance), updated_at = ? WHERE id = ?').run(h.stage, h.importance, new Date().toISOString(), id);
+      }
+      if (ev.type === 'done') {
+        const text = this.lastText.get(id);
+        this.lastText.delete(id);
+        if (text) this.record(id, 'report', text);
+        // The reply is over: the board waits for the person's button.
+        const r = this.row(id);
+        if (r.state === 'going') {
+          this.setState(id, 'mine');
+          this.say(id, `${r.stage ? `${r.stage} 보고` : '보고'} · 답을 기다립니다`);
+        }
+      }
+      this.send('board.event', { id, ev });
+      if (ev.type === 'text' || ev.type === 'done') this.changed(id);
+      return;
+    }
+    if (event === 'board.ask') {
+      this.send('board.ask', { id, ask: params });
+      // Iris says so once while the board waits (not for each approval asked together).
+      const waiting = this.chats.get(id)?.state().asks ?? [];
+      if (waiting.length === 1) {
+        const a = params as Ask;
+        this.say(id, a.kind === 'permission' ? `허락을 기다립니다 · ${a.tool}` : '질문에 답을 기다립니다');
+      }
+      this.changed(id);
+      return;
+    }
+    if (event === 'board.state') this.changed(id);
+  }
+}
+
+// A time as the person reads it on this computer: today's as HH:MM, others with the date.
+function clock(iso: string): string {
+  const d = new Date(iso);
+  const p = (n: number): string => String(n).padStart(2, '0');
+  const hm = `${p(d.getHours())}:${p(d.getMinutes())}`;
+  return d.toDateString() === new Date().toDateString() ? hm : `${p(d.getMonth() + 1)}-${p(d.getDate())} ${hm}`;
+}
+
+const firstLine = (t: string): string => (t.split('\n').find((l) => l.trim()) ?? '').slice(0, 200);

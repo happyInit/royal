@@ -1,0 +1,164 @@
+// Royal's own data: one SQLite file in the user's data folder, never in the
+// repo. Sessions never open it; they go through the core. Each step adds its
+// tables with the next numbered migration (hand records come in step 2).
+import { DatabaseSync } from 'node:sqlite';
+
+const MIGRATIONS: string[] = [
+  // 1. SSOT catalog: sources, the parts each gave (files for a repo), the
+  //    items read from them and the links between items (Backstage-like).
+  `CREATE TABLE sources (
+     id INTEGER PRIMARY KEY,
+     kind TEXT NOT NULL,
+     location TEXT NOT NULL,
+     name TEXT NOT NULL,
+     added_at TEXT NOT NULL,
+     read_at TEXT,
+     version TEXT,
+     version_at TEXT,
+     how TEXT,
+     UNIQUE (kind, location)
+   );
+   CREATE TABLE parts (
+     source_id INTEGER NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
+     part TEXT NOT NULL,
+     state TEXT NOT NULL,
+     reason TEXT,
+     PRIMARY KEY (source_id, part)
+   );
+   CREATE TABLE items (
+     id INTEGER PRIMARY KEY,
+     source_id INTEGER NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
+     part TEXT NOT NULL,
+     locator TEXT NOT NULL DEFAULT '',
+     kind TEXT NOT NULL,
+     name TEXT NOT NULL,
+     status TEXT NOT NULL DEFAULT 'current',
+     owner TEXT,
+     description TEXT,
+     checked_at TEXT NOT NULL
+   );
+   CREATE INDEX items_by_part ON items (source_id, part);
+   CREATE TABLE links (
+     from_item INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+     to_item INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+     kind TEXT NOT NULL,
+     evidence TEXT,
+     PRIMARY KEY (from_item, to_item, kind)
+   );`,
+  // 2. Machine-made parts and items are counted apart; a source remembers the
+  //    rules it was read with, so changed rules read it again in full.
+  `ALTER TABLE parts ADD COLUMN generated INTEGER NOT NULL DEFAULT 0;
+   ALTER TABLE items ADD COLUMN generated INTEGER NOT NULL DEFAULT 0;
+   ALTER TABLE sources ADD COLUMN rules_hash TEXT;`,
+  // 3. Items of which only the kind and name are kept: 'secret' (a document
+  //    that carries secret values; the values are dropped) or 'reference' (it
+  //    says where a secret is kept). Their content never goes to an AI.
+  `ALTER TABLE items ADD COLUMN name_only TEXT;`,
+  // 4. What the person chose among the things found on this computer (a GitHub
+  //    organization, an AWS profile, an agent's tool). Nothing is read from
+  //    them before they are chosen. A repo folder is kept by its place.
+  `CREATE TABLE choices (
+     kind TEXT NOT NULL,
+     name TEXT NOT NULL,
+     chosen_at TEXT NOT NULL,
+     PRIMARY KEY (kind, name)
+   );`,
+  // 5. The agent, model and effort level each kind of work runs with (the
+  //    model window). No row: the agent's suggestion. NULL: the agent's own default.
+  `CREATE TABLE work_models (
+     work TEXT PRIMARY KEY,
+     agent TEXT NOT NULL,
+     model TEXT,
+     effort TEXT,
+     chosen_at TEXT NOT NULL
+   );`,
+  // 6. The way picked for a chosen thing: a Kubernetes cluster's context, an
+  //    AWS account's role.
+  `ALTER TABLE choices ADD COLUMN pick TEXT;`,
+  // 7. Descriptions an AI wrote (which agent and model, when), and each run of
+  //    describing: what it cost by the agent's own count and how the plan's
+  //    weekly usage moved meanwhile (whole percents, other sessions included).
+  `ALTER TABLE items ADD COLUMN described_at TEXT;
+   ALTER TABLE items ADD COLUMN described_by TEXT;
+   CREATE TABLE describe_runs (
+     id INTEGER PRIMARY KEY,
+     started_at TEXT NOT NULL,
+     ended_at TEXT,
+     agent TEXT,
+     model TEXT,
+     done INTEGER NOT NULL DEFAULT 0,
+     failed INTEGER NOT NULL DEFAULT 0,
+     cost_usd REAL NOT NULL DEFAULT 0,
+     tokens INTEGER NOT NULL DEFAULT 0,
+     masked INTEGER NOT NULL DEFAULT 0,
+     week_start REAL,
+     week_end REAL
+   );`,
+  // 8. How many AI runs a describing run made and which part it was: the
+  //    places (one per repo) or the items inside them.
+  `ALTER TABLE describe_runs ADD COLUMN calls INTEGER NOT NULL DEFAULT 0;
+   ALTER TABLE describe_runs ADD COLUMN phase TEXT;`,
+  // 9. Settings the person makes in the app (the work folder Iris and the
+  //    hands open their sessions in) and what Royal keeps between runs (the
+  //    Iris conversation to go on with, the agent's command list).
+  `CREATE TABLE settings (
+     key TEXT PRIMARY KEY,
+     value TEXT NOT NULL
+   );`,
+  // 10. What a describing run was pressed for: 'all', or one source's id. A run
+  //     left going when the app closed goes on for that much only.
+  `ALTER TABLE describe_runs ADD COLUMN scope TEXT;`,
+  // 11. Boards (판, step 2): one piece of work each, from the person's request
+  //     to its end, with one conversation of the agent. Where it stands, and its
+  //     record: the request, each report, each button and Raise, with the time.
+  `CREATE TABLE boards (
+     id INTEGER PRIMARY KEY,
+     title TEXT NOT NULL,
+     task TEXT NOT NULL,
+     state TEXT NOT NULL,
+     stage TEXT,
+     importance TEXT,
+     created_at TEXT NOT NULL,
+     updated_at TEXT NOT NULL,
+     ended_at TEXT
+   );
+   CREATE TABLE board_log (
+     id INTEGER PRIMARY KEY,
+     board_id INTEGER NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
+     at TEXT NOT NULL,
+     kind TEXT NOT NULL,
+     text TEXT NOT NULL
+   );`,
+];
+
+export function openDb(file: string | null): DatabaseSync {
+  const db = new DatabaseSync(file ?? ':memory:');
+  db.exec('PRAGMA foreign_keys = ON');
+  if (file) db.exec('PRAGMA journal_mode = WAL');
+  const row = db.prepare('PRAGMA user_version').get() as { user_version: number };
+  for (let v = row.user_version; v < MIGRATIONS.length; v++) {
+    db.exec('BEGIN');
+    try {
+      db.exec(MIGRATIONS[v]!);
+      db.exec(`PRAGMA user_version = ${v + 1}`);
+      db.exec('COMMIT');
+    } catch (e) {
+      db.exec('ROLLBACK');
+      throw e;
+    }
+  }
+  return db;
+}
+
+// Runs fn in one transaction.
+export function inTx<T>(db: DatabaseSync, fn: () => T): T {
+  db.exec('BEGIN');
+  try {
+    const r = fn();
+    db.exec('COMMIT');
+    return r;
+  } catch (e) {
+    db.exec('ROLLBACK');
+    throw e;
+  }
+}

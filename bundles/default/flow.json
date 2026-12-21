@@ -1,0 +1,8 @@
+{
+  "about": "Example of a board's importance levels. A team bundle can replace this file with its own names and meanings.",
+  "importance": [
+    { "name": "High Card", "meaning": "A light piece of work: only the person sees the answer, nothing shared changes, and it is easy to undo." },
+    { "name": "One Pair", "meaning": "A heavy piece of work: it touches production, customers or shared parts, is hard to undo, or is of a kind not done before." },
+    { "name": "Quads", "meaning": "An outage under way: stop the harm first with a quick step that is easy to undo, then find the cause." }
+  ]
+}

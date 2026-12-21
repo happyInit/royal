@@ -1,0 +1,465 @@
+// Royal core: a plain Node program. It speaks newline-delimited JSON on
+// stdin/stdout so any shell (Electron today) can host it.
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import * as readline from 'node:readline';
+import { Describer } from './ai/describe';
+import { openDb } from './db';
+import { Boards } from './boards/boards';
+import { loadFlow } from './boards/flow';
+import { IrisChat } from './iris/chat';
+import { IRIS_INSTRUCTIONS, irisTools } from './iris/front';
+import { chosenLogins } from './logins';
+import { resetUserEnv, userEnv } from './env';
+import { WorkModels, WORKS } from './models';
+import { ClaudePlugin } from './plugins/claude';
+import { CodexPlugin } from './plugins/codex';
+import { Catalog } from './ssot/catalog';
+import { ssoLogins } from './ssot/aws';
+import { awsAddress, AwsAccountSource } from './ssot/awsaccount';
+import { coveredBy } from './ssot/cover';
+import { findAgentTools, findAws, findGitHub, findKube, findRepoFolders, listGitHubRepos, type FoundGroup, type FoundRepo } from './ssot/finders';
+import { RemoteRepoSource } from './ssot/remote';
+import { RepoSource } from './ssot/repo';
+import { Scanner, type ScanPlan, type ScanTarget } from './ssot/scan';
+import { Store } from './store';
+import { Terminals } from './terminals';
+import type { AgentPlugin, Command, PluginInfo, TerminalOpenParams, WorkKind } from './types';
+
+const send = (msg: unknown): void => {
+  process.stdout.write(JSON.stringify(msg) + '\n');
+};
+// stdout carries the protocol only.
+console.log = (...args: unknown[]) => console.error(...args);
+
+const plugins = new Map<string, AgentPlugin>([
+  ['claude', new ClaudePlugin()],
+  ['codex', new CodexPlugin()],
+]);
+const dataDir = process.env.ROYAL_DATA_DIR;
+const store = new Store(dataDir ? path.join(dataDir, 'plugins.json') : null);
+// One SQLite file for Royal's records (SSOT now, hand records in step 2).
+const db = openDb(dataDir ? path.join(dataDir, 'royal.db') : null);
+// Rule bundles: the general example in the app, then the user's own, listed in
+// settings.json in the data folder (they live outside the repo).
+function bundleFiles(name = 'ssot.json'): string[] {
+  const files = [path.join(__dirname, '..', 'bundles', 'default', name)];
+  if (!dataDir) return files;
+  try {
+    const s = JSON.parse(fs.readFileSync(path.join(dataDir, 'settings.json'), 'utf8')) as { bundles?: unknown };
+    if (Array.isArray(s.bundles)) for (const b of s.bundles) if (typeof b === 'string' && path.isAbsolute(b)) files.push(path.join(b, name));
+  } catch {
+    // No settings yet: only the example bundle.
+  }
+  return files;
+}
+// Source parts: a repo by its address (kept as a copy in the data folder), then
+// a repo folder on this computer. An address goes to the first that claims it.
+const repoFolder = new RepoSource();
+const copies = dataDir ? path.join(dataDir, 'repos') : path.join(os.tmpdir(), `royal-repos-${process.pid}`);
+// AWS account names as the sign-in last listed them ("<sign-in>/<account>" to name).
+const awsNames = new Map<string, string>();
+const catalog = new Catalog(
+  db,
+  [new AwsAccountSource((session, account) => awsNames.get(`${session}/${account}`)), new RemoteRepoSource(copies, repoFolder), repoFolder],
+  bundleFiles(),
+  () => send({ event: 'ssot.changed', params: {} }),
+);
+try {
+  catalog.readStale();
+} catch (e) {
+  console.error(`[ssot] rules: ${(e as Error).message}`);
+}
+// The repos under a GitHub account or organization, listed once in a while
+// (the list is names only; GitHub's request budget is shared with the person's other tools).
+const repoLists = new Map<string, { at: number; repos: FoundRepo[] }>();
+async function reposOf(login: string, again = false): Promise<FoundRepo[]> {
+  const had = repoLists.get(login);
+  let repos = had && !again && Date.now() - had.at < 10 * 60_000 ? had.repos : undefined;
+  if (!repos) {
+    repos = await listGitHubRepos(await userEnv(), login);
+    repoLists.set(login, { at: Date.now(), repos });
+  }
+  await catalog.markRepos(repos);
+  return repos;
+}
+
+// What the chosen things come to: repo folders chosen on their own (unless a
+// chosen GitHub account or organization reads them) and the repos turned on
+// under each chosen account or organization. Places in the SSOT already are left out.
+async function scanPlan(): Promise<ScanPlan> {
+  const logins = catalog.chosen('github');
+  const owners = logins.map((login) => ({ owner: `github.com/${login}`.toLowerCase() }));
+  const targets: ScanTarget[] = [];
+  for (const dir of catalog.chosen('repo')) {
+    const identity = (await repoFolder.identity(dir).catch(() => null)) ?? undefined;
+    if (coveredBy(identity, owners) || (await catalog.isAdded(dir))) continue;
+    targets.push({ kind: 'repo', name: path.basename(dir), address: dir, group: '레포 폴더' });
+  }
+  const rows: ScanPlan['owners'] = [];
+  for (const login of logins) {
+    try {
+      const repos = await reposOf(login);
+      const read = repos.filter((r) => r.on && !r.added);
+      for (const r of read) targets.push({ kind: 'remote', name: r.name, address: r.address, group: login });
+      rows.push({ login, read: read.length, off: repos.filter((r) => !r.on).length, added: repos.filter((r) => r.added).length, size: read.reduce((a, r) => a + r.size, 0) });
+    } catch (e) {
+      rows.push({ login, read: 0, off: 0, added: 0, size: 0, error: (e as Error).message });
+    }
+  }
+  // AWS accounts chosen with a role: read with that role (list calls only). Without a role they wait.
+  let noRole = 0;
+  for (const { name: key, pick: role } of catalog.picks('aws-account')) {
+    const [session, account] = key.split('/');
+    if (!session || !account) continue;
+    if (!role) {
+      noRole++;
+      continue;
+    }
+    if (await catalog.isSource(`aws/${account}`)) continue;
+    targets.push({ kind: 'aws', name: awsNames.get(key) ?? 'AWS 계정', address: awsAddress(session, account, role), group: 'AWS' });
+  }
+  const later = [
+    { kind: 'aws', n: noRole + catalog.chosen('aws').length, why: '역할을 고르면 읽습니다.' },
+    { kind: 'mcp', n: catalog.chosen('mcp').length, why: 'AI가 읽는 단계에서 읽습니다.' },
+    { kind: 'kube', n: catalog.chosen('kube').length, why: '첫 버전은 찾아서 보이는 데까지입니다.' },
+  ].filter((x) => x.n > 0);
+  return { targets, owners: rows, later };
+}
+const scanner = new Scanner(catalog, scanPlan, (p) => {
+  send({ event: 'scan.progress', params: p });
+  // When the program's reading ends, describing goes on by itself in the background (J-56, 12-21).
+  if (!p.running && p.endedAt) describer.auto();
+});
+
+// The model and effort level each kind of work runs with, among the registered agents.
+const models = new WorkModels(db, () => [...plugins.values()].filter((a) => store.isAttached(a.id)));
+
+// Royal's own AI work runs in an empty folder of its own: no folder's
+// settings, hooks or instructions apply, and no session board sees it.
+const workDir = dataDir ? path.join(dataDir, 'work') : path.join(os.tmpdir(), `royal-work-${process.pid}`);
+fs.mkdirSync(workDir, { recursive: true });
+const describer = new Describer(
+  db,
+  catalog,
+  models,
+  () => [...plugins.values()].filter((a) => store.isAttached(a.id)),
+  workDir,
+  (s) => send({ event: 'describe.progress', params: s }),
+  // A check of the window (ROYAL_AI_WORK=off from the shell) never runs AI work.
+  process.env.ROYAL_AI_WORK === 'off',
+);
+// The Iris conversation: the agent's own, drawn by Royal, in the work folder
+// the person set. Iris is the front desk: it opens boards and reads how they
+// stand, with Royal's tools only; the boards do the work.
+const irisData = dataDir ?? fs.mkdtempSync(path.join(os.tmpdir(), 'royal-data-'));
+const iris = new IrisChat(
+  db,
+  models,
+  () => [...plugins.values()].filter((a) => store.isAttached(a.id)),
+  irisData,
+  (event, params) => send({ event, params }),
+  () => catalog.chosen('mcp'),
+  { tag: 'iris', name: 'Iris', key: 'iris', events: 'iris', instructions: () => IRIS_INSTRUCTIONS, tools: irisTools(() => boards) },
+);
+// A conversation from before Iris became the front desk (12-21), where it did
+// the work itself, is not gone on with: Iris starts a new one. The old one
+// stays in the agent's own list of conversations.
+if (!db.prepare("SELECT 1 FROM settings WHERE key = 'iris.front'").get()) {
+  db.prepare("DELETE FROM settings WHERE key = 'iris.session'").run();
+  db.prepare("INSERT INTO settings (key, value) VALUES ('iris.front', '1')").run();
+}
+
+// Boards (판, step 2): one piece of work each, with its own conversation in the
+// same work folder; their importance levels come from the bundles (flow.json).
+const flow = loadFlow(bundleFiles('flow.json'));
+const boards = new Boards(
+  db,
+  models,
+  () => [...plugins.values()].filter((a) => store.isAttached(a.id)),
+  irisData,
+  (event, params) => send({ event, params }),
+  () => catalog.chosen('mcp'),
+  () => flow,
+  // A board's news on Iris's screen: the live board.
+  (n) => iris.notice({ type: 'board', ...n }),
+);
+const BUTTONS = ['call', 'check', 'fold'] as const;
+const button = (v: unknown): (typeof BUTTONS)[number] => {
+  if (!BUTTONS.includes(v as (typeof BUTTONS)[number])) throw new Error('bad button');
+  return v as (typeof BUTTONS)[number];
+};
+
+// A run that was going when the app closed goes on with what it was doing.
+// The program's links (repo addresses and image names in deploy documents) are made again at start;
+// links made before because names looked alike go (J-60).
+void catalog.linkDeploys().catch((e: unknown) => console.error(`[ssot] links: ${(e as Error).message}`));
+// Runs left open are closed; whatever is left undescribed goes on by itself
+// (unless the person held it), the places first, then the items inside.
+describer.unfinished();
+describer.auto();
+// Sources read again at start (other rules or reader) are described when those reads end.
+void catalog.settled().then(() => describer.auto());
+
+// Checks set ROYAL_FAKE_INSTALL=1: the install step then ends at once and
+// installs nothing.
+const fakeInstall = process.env.ROYAL_FAKE_INSTALL === '1';
+const installing = new Set<string>();
+const terminals = new Terminals((event, params) => {
+  if (event === 'terminal.exit' && installing.delete((params as { id: string }).id)) resetUserEnv();
+  send({ event, params });
+});
+
+function info(p: AgentPlugin): PluginInfo {
+  return { id: p.id, name: p.name, publisher: p.publisher, attached: store.isAttached(p.id) };
+}
+
+function plugin(id: unknown): AgentPlugin {
+  const p = typeof id === 'string' ? plugins.get(id) : undefined;
+  if (!p) throw new Error(`unknown plugin: ${String(id)}`);
+  return p;
+}
+
+// Sign-in state and terminals only after the user registered the agent.
+function registered(id: unknown): AgentPlugin {
+  const p = plugin(id);
+  if (!store.isAttached(p.id)) throw new Error('agent is not registered');
+  return p;
+}
+
+function size(n: unknown, max: number): number {
+  if (typeof n !== 'number' || !Number.isInteger(n) || n < 1 || n > max) throw new Error('bad terminal size');
+  return n;
+}
+
+function text(s: unknown, name: string): string {
+  if (typeof s !== 'string' || s.length === 0) throw new Error(`bad ${name}`);
+  return s;
+}
+
+function work(w: unknown): WorkKind {
+  if (!WORKS.includes(w as WorkKind)) throw new Error('bad kind of work');
+  return w as WorkKind;
+}
+
+// An optional choice: empty or missing means the agent's own default.
+const optional = (s: unknown): string | undefined => (typeof s === 'string' && s ? s : undefined);
+
+function rowId(n: unknown): number {
+  if (typeof n !== 'number' || !Number.isInteger(n) || n < 1) throw new Error('bad id');
+  return n;
+}
+
+// Pictures for a message: kinds the agent reads, base64, not too big.
+const IMAGE_KINDS = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
+function images(v: unknown): { mediaType: string; data: string }[] {
+  if (v === undefined) return [];
+  if (!Array.isArray(v) || v.length > 10) throw new Error('bad images');
+  return v.map((x) => {
+    const o = x as { mediaType?: unknown; data?: unknown };
+    if (typeof o.mediaType !== 'string' || !IMAGE_KINDS.includes(o.mediaType)) throw new Error('bad image kind');
+    if (typeof o.data !== 'string' || o.data.length > 10 << 20 || !/^[A-Za-z0-9+/=]*$/.test(o.data)) throw new Error('bad image data');
+    return { mediaType: o.mediaType, data: o.data };
+  });
+}
+
+// The answers to an agent's questions: question text -> chosen labels.
+function answers(v: unknown): Record<string, string> | undefined {
+  if (v === undefined) return undefined;
+  if (!v || typeof v !== 'object' || Array.isArray(v)) throw new Error('bad answers');
+  const out: Record<string, string> = {};
+  for (const [k, x] of Object.entries(v)) if (typeof x === 'string') out[k] = x.slice(0, 2000);
+  return out;
+}
+
+function folder(p: unknown): string {
+  const dir = text(p, 'cwd');
+  if (!path.isAbsolute(dir) || !fs.statSync(dir, { throwIfNoEntry: false })?.isDirectory()) throw new Error(`not a folder: ${dir}`);
+  return dir;
+}
+
+async function installCommand(agent: AgentPlugin): Promise<Command> {
+  const real = await agent.installCommand();
+  if (!fakeInstall) return real;
+  const shown = `(check) install skipped: ${real.args[real.args.length - 1] ?? ''}`;
+  return { ...real, file: '/bin/sh', args: ['-c', 'printf "%s\\n" "$1"; exit 1', 'check', shown] };
+}
+
+type Params = Record<string, unknown>;
+
+const handlers: Record<string, (p: Params) => unknown> = {
+  'plugins.list': (): PluginInfo[] => [...plugins.values()].map(info),
+  'plugins.attach': (p) => {
+    const agent = plugin(p.plugin);
+    store.attach(agent.id);
+    return info(agent);
+  },
+  'plugins.detach': (p) => {
+    const agent = plugin(p.plugin);
+    store.detach(agent.id);
+    return info(agent);
+  },
+  'agent.detect': (p) => plugin(p.plugin).detect(),
+  'agent.authStatus': (p) => registered(p.plugin).authStatus(),
+  // SSOT: register places, read them again, and show the counts.
+  'ssot.kinds': () => catalog.kinds(),
+  'ssot.summary': () => catalog.summary(),
+  // A source added or read again: what it brought is described by itself.
+  'ssot.add': async (p) => {
+    const id = await catalog.add(typeof p.kind === 'string' ? p.kind : undefined, text(p.location, 'location'));
+    describer.auto();
+    return id;
+  },
+  'ssot.read': async (p) => {
+    await catalog.read(rowId(p.id));
+    describer.auto();
+  },
+  'ssot.detail': (p) => catalog.detail(rowId(p.id)),
+  'ssot.remove': (p) => catalog.remove(rowId(p.id)),
+  // What this computer has, by name only: the first step of setting up the
+  // SSOT. Each group also goes out as an event as soon as it is found.
+  'ssot.find': async () => {
+    const env = await userEnv();
+    const repos = findRepoFolders();
+    // Tools can belong to one folder: ask in the home folder and in the folders holding the repos found.
+    const folders = [...new Set([os.homedir(), ...repos.items.map((r) => path.dirname(r.address!))])].slice(0, 6);
+    const agents = [...plugins.values()].filter((a) => store.isAttached(a.id) && a.listMcp);
+    const listTools = async (cwd: string) => (await Promise.all(agents.map((a) => a.listMcp!(cwd)))).flat();
+    const noAgent: FoundGroup = { kind: 'mcp', label: '에이전트 도구(MCP)', how: '', items: [], empty: '등록된 에이전트가 없습니다.' };
+    const finders: [string, string, () => Promise<FoundGroup>][] = [
+      ['repo', '레포 폴더', async () => repos],
+      ['github', 'GitHub', () => findGitHub(env)],
+      ['aws', 'AWS', async () => {
+        const g = await findAws(env);
+        for (const it of g.items) for (const a of it.parts ?? []) if (it.key && a.key) awsNames.set(`${it.key}/${a.key}`, a.name);
+        return g;
+      }],
+      ['kube', 'Kubernetes', () => findKube(env)],
+      ['mcp', '에이전트 도구(MCP)', () => (agents.length ? findAgentTools(listTools, folders, agents.map((a) => `${a.name} mcp list`).join(' · ')) : Promise.resolve(noAgent))],
+    ];
+    return Promise.all(
+      finders.map(async ([kind, label, find]) => {
+        let g: FoundGroup;
+        try {
+          g = await find();
+          await catalog.markFound(g);
+        } catch (e) {
+          console.error(`[find] ${kind}: ${(e as Error).message}`);
+          g = { kind, label, how: '', items: [], empty: '찾다가 멈췄습니다.' };
+        }
+        send({ event: 'ssot.found', params: g });
+        return g;
+      }),
+    );
+  },
+  // Chooses a found thing or takes it back. Nothing is read here: what was
+  // chosen is read later, all together (a repo folder already in the SSOT is taken out).
+  'ssot.choose': (p) => catalog.choose(text(p.kind, 'kind'), text(p.name, 'name'), typeof p.address === 'string' ? p.address : undefined, p.on === true, optional(p.way)),
+  // The repos under a chosen GitHub account or organization, and turning one on or off.
+  'ssot.repos': (p) => reposOf(text(p.login, 'login'), p.again === true),
+  'ssot.chooseRepo': (p) => catalog.chooseRepo(text(p.identity, 'identity'), p.on === true),
+  // The deploy items a repo is linked to, with the reason, and cutting a wrong one (J-55).
+  'ssot.links': (p) => catalog.linksOf(Number(p.source)),
+  'ssot.cutLink': (p) => catalog.cutLink(Number(p.from), Number(p.to)),
+  // Reading what was chosen, all together (the program reads; no AI here).
+  'scan.plan': () => scanPlan(),
+  'scan.start': () => scanner.start(),
+  'scan.state': () => scanner.state(),
+  // Describing in the background (an AI writes; the program reads and masks).
+  'describe.state': () => describer.state(),
+  // Places only by default; the items inside when asked, for every source or one.
+  // The screen's '이어 하기' and '다시': describing goes by itself, so a press only lifts a hold or tries again.
+  'describe.start': () => describer.resume(),
+  'describe.pause': () => describer.pause(),
+  // The Iris conversation.
+  'iris.state': () => iris.state(),
+  'iris.folder': (p) => iris.setFolder(folder(p.folder)),
+  'iris.send': (p) => iris.send({ text: typeof p.text === 'string' ? p.text.slice(0, 200_000) : '', images: images(p.images) }),
+  'iris.stop': () => iris.stop(),
+  'iris.reset': () => iris.reset(),
+  'iris.answer': (p) => iris.answer(Number(p.id), p.allow === true, answers(p.answers), optional(p.message)),
+  // Boards: the list, one board's card, a new board for a request, the buttons, a Raise, approvals.
+  'boards.list': () => boards.list(),
+  'boards.view': (p) => boards.view(rowId(p.id)),
+  'boards.open': (p) => boards.open(text(p.task, 'task').slice(0, 200_000)),
+  'boards.raise': (p) => boards.raise(rowId(p.id), text(p.text, 'text').slice(0, 200_000)),
+  'boards.press': (p) => boards.press(rowId(p.id), button(p.button)),
+  'boards.answer': (p) => boards.answer(rowId(p.id), Number(p.ask), p.allow === true, answers(p.answers), optional(p.message)),
+  'boards.stop': (p) => boards.stop(rowId(p.id)),
+  // The sign-ins of what was chosen on the first-run screen, for the login list.
+  'logins.state': () =>
+    chosenLogins({
+      chosen: (kind) => catalog.chosen(kind),
+      env: userEnv,
+      workFolder: () => iris.state().folder,
+      seenTools: () => boards.seenTools(),
+    }),
+  // The model window: the agent, model and effort level each kind of work runs
+  // with, and the launch arguments that come from it.
+  'models.window': () => models.window(),
+  'models.set': (p) => models.set(work(p.work), text(p.agent, 'agent'), { model: optional(p.model), effort: optional(p.effort) }),
+  'models.launch': (p) => models.launch(work(p.work)),
+  // MCP servers the agent already has for a folder, names and states only.
+  // For step 2, where each hand picks the tools it loads.
+  'agent.listMcp': async (p) => {
+    const agent = registered(p.plugin);
+    return agent.listMcp ? agent.listMcp(folder(p.cwd)) : [];
+  },
+  'terminal.open': async (raw) => {
+    const p = raw as unknown as TerminalOpenParams;
+    const id = text(p.id, 'id');
+    let cmd: Command;
+    if (p.kind === 'aws-login') {
+      // Only a sign-in named in the aws tool's config; what it keeps stays with the aws tool.
+      const session = text(p.login, 'login');
+      if (!ssoLogins().some((l) => l.session === session)) throw new Error('unknown AWS sign-in');
+      cmd = { file: 'aws', args: ['sso', 'login', '--sso-session', session], cwd: os.homedir(), env: await userEnv() };
+    } else if (p.kind === 'gh-login') {
+      // The gh tool's own sign-in in the browser; what it keeps stays with gh.
+      const host = text(p.login, 'login');
+      if (!/^[A-Za-z0-9.-]+$/.test(host)) throw new Error('bad host');
+      cmd = { file: 'gh', args: ['auth', 'login', '--hostname', host, '--web'], cwd: os.homedir(), env: await userEnv() };
+    } else {
+      const agent = registered(p.plugin);
+      if (p.kind === 'install') cmd = await installCommand(agent);
+      else if (p.kind === 'login') cmd = await agent.loginCommand();
+      else if (p.kind === 'session') cmd = await agent.sessionCommand({ cwd: folder(p.cwd) });
+      else throw new Error(`bad terminal kind: ${String(p.kind)}`);
+    }
+    if (p.kind === 'install') installing.add(id);
+    try {
+      terminals.open(id, cmd, size(p.cols, 1000), size(p.rows, 500));
+    } catch (e) {
+      installing.delete(id);
+      throw e;
+    }
+    return { id };
+  },
+  'terminal.write': (p) => terminals.write(text(p.id, 'id'), typeof p.data === 'string' ? p.data : ''),
+  'terminal.resize': (p) => terminals.resize(text(p.id, 'id'), size(p.cols, 1000), size(p.rows, 500)),
+  'terminal.close': (p) => terminals.close(text(p.id, 'id')),
+};
+
+readline.createInterface({ input: process.stdin }).on('line', async (line) => {
+  let msg: { id?: number; method?: string; params?: Params };
+  try {
+    msg = JSON.parse(line);
+  } catch {
+    return;
+  }
+  try {
+    const handler = msg.method ? handlers[msg.method] : undefined;
+    if (!handler) throw new Error(`unknown method: ${String(msg.method)}`);
+    send({ id: msg.id, result: (await handler(msg.params ?? {})) ?? null });
+  } catch (e) {
+    send({ id: msg.id, error: { message: e instanceof Error ? e.message : String(e) } });
+  }
+});
+
+process.stdin.on('end', () => {
+  iris.shutdown();
+  boards.shutdown();
+  terminals.closeAll();
+  process.exit(0);
+});

@@ -1,0 +1,260 @@
+// How a conversation is drawn, for the Iris window and each board's card:
+// the agent's replies (a little Markdown, safely), tool calls folded, the
+// /usage card, and approval or question cards.
+import type { Ask, IrisState } from '../core/iris/chat';
+import type { ChatEvent, UsageRow } from '../core/types';
+import { el } from './dom';
+
+export type Item =
+  | { kind: 'me'; text: string; images: number }
+  | { kind: 'text'; text: string; live?: boolean }
+  | { kind: 'thinking'; text: string }
+  | { kind: 'tool'; id: string; name: string; summary: string; result?: { error: boolean; text: string } }
+  | { kind: 'notice'; text: string }
+  | { kind: 'usage'; rows: UsageRow[]; text: string }
+  | { kind: 'board'; id: number; title: string; text: string };
+
+export function applyEvent(items: Item[], ev: ChatEvent): void {
+  const last = items[items.length - 1];
+  switch (ev.type) {
+    case 'started':
+      return;
+    case 'delta':
+      if (last?.kind === 'text' && last.live) last.text += ev.text;
+      else items.push({ kind: 'text', text: ev.text, live: true });
+      return;
+    case 'text':
+      if (last?.kind === 'text' && last.live) {
+        last.text = ev.text;
+        last.live = false;
+      } else items.push({ kind: 'text', text: ev.text });
+      return;
+    case 'thinking':
+      items.push({ kind: 'thinking', text: ev.text });
+      return;
+    case 'tool':
+      items.push({ kind: 'tool', id: ev.id, name: ev.name, summary: ev.summary });
+      return;
+    case 'toolResult': {
+      const t = items.find((x): x is Extract<Item, { kind: 'tool' }> => x.kind === 'tool' && x.id === ev.id);
+      if (t) t.result = { error: ev.error, text: ev.text };
+      return;
+    }
+    case 'done':
+      if (last?.kind === 'text' && last.live) last.live = false;
+      if (!ev.ok) items.push({ kind: 'notice', text: `답이 끝나지 못했습니다(${ev.error ?? '오류'}).` });
+      return;
+    case 'notice':
+      items.push({ kind: 'notice', text: ev.text });
+      return;
+    case 'usage':
+      items.push({ kind: 'usage', rows: ev.rows, text: ev.text });
+      return;
+    case 'board': {
+      // The live board: one row per board, its latest news, moved to the end.
+      const before = items.findIndex((x) => x.kind === 'board' && x.id === ev.id);
+      if (before !== -1) items.splice(before, 1);
+      items.push({ kind: 'board', id: ev.id, title: ev.title, text: ev.text });
+    }
+  }
+}
+
+export function itemsFromLog(log: IrisState['log']): Item[] {
+  const items: Item[] = [];
+  for (const e of log) {
+    if (e.me) items.push({ kind: 'me', text: e.text, images: e.images });
+    else applyEvent(items, e.ev);
+  }
+  return items;
+}
+
+// ---- A little Markdown, safely: everything is escaped first, then a few forms are drawn.
+
+function esc(s: string): string {
+  return s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
+}
+
+function inline(s: string): string {
+  return esc(s)
+    .replace(/`([^`]+)`/g, '<code>$1</code>')
+    .replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>')
+    .replace(/\[([^\]]+)\]\((https?:[^)\s]+)\)/g, '$1 <span class="iml">($2)</span>');
+}
+
+export function markdown(text: string): HTMLDivElement {
+  const box = el('div', 'immd');
+  const lines = text.split('\n');
+  let html = '';
+  let inCode = false;
+  let code: string[] = [];
+  for (const line of lines) {
+    if (/^\s*```/.test(line)) {
+      if (inCode) {
+        html += `<pre><code>${esc(code.join('\n'))}</code></pre>`;
+        code = [];
+      }
+      inCode = !inCode;
+      continue;
+    }
+    if (inCode) {
+      code.push(line);
+      continue;
+    }
+    const h = /^(#{1,6})\s+(.*)$/.exec(line);
+    const li = /^\s*([-*]|\d+\.)\s+(.*)$/.exec(line);
+    if (h) html += `<div class="imh">${inline(h[2]!)}</div>`;
+    else if (li) html += `<div class="imli"><span>${/\d/.test(li[1]!) ? esc(li[1]!) : '•'}</span><span>${inline(li[2]!)}</span></div>`;
+    else if (!line.trim()) html += '<div class="imgap"></div>';
+    else html += `<div>${inline(line)}</div>`;
+  }
+  if (inCode) html += `<pre><code>${esc(code.join('\n'))}</code></pre>`;
+  box.innerHTML = html;
+  return box;
+}
+
+// Royal's own tools (Iris's), by what they do.
+const ROYAL_TOOLS: Record<string, string> = { mcp__royal__open_board: '판 열기', mcp__royal__boards: '판 현황', mcp__royal__board: '판 보기' };
+
+export function itemEl(it: Item): HTMLElement {
+  switch (it.kind) {
+    case 'me': {
+      const b = el('div', 'imme');
+      b.append(el('div', 'imbub', it.text || ''));
+      if (it.images) b.append(el('div', 'imsub', `사진 ${it.images}장`));
+      return b;
+    }
+    case 'text': {
+      const b = el('div', `imai${it.live ? ' live' : ''}`);
+      b.append(markdown(it.text));
+      return b;
+    }
+    case 'thinking': {
+      const d = el('details', 'imfold');
+      d.append(el('summary', undefined, '생각'), el('div', 'imfoldb', it.text));
+      return d;
+    }
+    case 'tool': {
+      const d = el('details', `imfold tool${it.result?.error ? ' err' : ''}`);
+      const s = el('summary');
+      s.append(el('b', undefined, ROYAL_TOOLS[it.name] ?? it.name), el('span', 'imsum', it.summary), el('span', 'imst', it.result ? (it.result.error ? '실패' : '끝') : '도는 중'));
+      d.append(s, el('pre', 'imfoldb', it.result ? it.result.text || '(결과 없음)' : ''));
+      return d;
+    }
+    case 'notice':
+      return el('div', 'imnote', it.text);
+    case 'usage':
+      return usageEl(it.rows, it.text);
+    case 'board': {
+      // A board's news on Iris's screen; 열기 shows its card (app.ts listens).
+      const row = el('div', 'imboard');
+      row.dataset.board = String(it.id);
+      const open = el('button', 'sb', '열기');
+      open.onclick = () => window.dispatchEvent(new CustomEvent('royal:open-board', { detail: it.id }));
+      row.append(el('b', undefined, `판 ${it.id}`), el('span', 'imbt', it.title), el('span', 'imbx', it.text), open);
+      return row;
+    }
+  }
+}
+
+// While a reply is under way and nothing shows it (the agent thinks before its
+// next step): '생각 중' and the seconds since the last thing came, so a long
+// think does not look like a stop. A running tool and live text show themselves.
+export function quietWork(items: Item[], busy: boolean, asks: number): boolean {
+  if (!busy || asks) return false;
+  const last = items[items.length - 1];
+  if (last?.kind === 'text' && last.live) return false;
+  if (last?.kind === 'tool' && !last.result) return false;
+  return true;
+}
+
+export function workingEl(): HTMLElement {
+  const w = el('div', 'imwork', '생각 중');
+  w.dataset.since = String(Date.now());
+  return w;
+}
+
+setInterval(() => {
+  for (const w of document.querySelectorAll<HTMLElement>('.imwork[data-since]')) {
+    const s = Math.floor((Date.now() - Number(w.dataset.since)) / 1000);
+    w.textContent = s < 2 ? '생각 중' : `생각 중 · ${s < 60 ? `${s}초` : `${Math.floor(s / 60)}분 ${s % 60}초`}`;
+  }
+}, 1000);
+
+// /usage as a card: each limit's share in a big number and a bar, when it
+// fills again, and the agent's own text folded under it.
+export function usageEl(rows: UsageRow[], text: string): HTMLElement {
+  const card = el('div', 'imuse');
+  card.append(el('div', 'imuset', '사용량'));
+  for (const r of rows) {
+    const row = el('div', `imuser${r.warn ? ' warn' : ''}`);
+    const head = el('div', 'imuseh');
+    head.append(el('span', undefined, r.label), el('b', undefined, `${r.percent}%`));
+    const fill = el('div', 'imusefill');
+    fill.style.width = `${Math.max(0, Math.min(100, r.percent))}%`;
+    const bar = el('div', 'imusebar');
+    bar.append(fill);
+    row.append(head, bar);
+    const at = r.resetsAt ? new Date(r.resetsAt) : null;
+    if (at && !Number.isNaN(at.getTime())) row.append(el('div', 'imsub', `${at.toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', weekday: 'short', hour: '2-digit', minute: '2-digit', hour12: false })}에 다시 찹니다`));
+    card.append(row);
+  }
+  if (text.trim()) {
+    const d = el('details', 'imfold');
+    d.append(el('summary', undefined, '자세히'), el('pre', 'imfoldb', text.trim()));
+    card.append(d);
+  }
+  return card;
+}
+
+export function askEl(a: Ask, answer: (id: number, allow: boolean, answers?: Record<string, string>) => void, who = 'Iris', idPrefix = 'im'): HTMLDivElement {
+  const card = el('div', 'imask');
+  card.dataset.ask = String(a.id);
+  if (a.kind === 'permission') {
+    card.append(el('div', 'imaskt', `${who}가 허락을 구합니다 · ${a.tool}`), el('pre', 'imaskb', a.summary));
+    const row = el('div', 'rowb');
+    const yes = el('button', 'sb pri', '허락');
+    yes.id = `${idPrefix}-allow-${a.id}`;
+    yes.onclick = () => answer(a.id, true);
+    const no = el('button', 'sb', '거절');
+    no.id = `${idPrefix}-deny-${a.id}`;
+    no.onclick = () => answer(a.id, false);
+    row.append(no, yes);
+    card.append(row);
+    return card;
+  }
+  card.append(el('div', 'imaskt', `${who}가 묻습니다`));
+  const picks = new Map<string, Set<string>>();
+  for (const q of a.questions ?? []) {
+    const box = el('div', 'imq');
+    box.append(el('div', 'imqt', q.question));
+    const chosen = new Set<string>();
+    picks.set(q.question, chosen);
+    for (const o of q.options) {
+      const b = el('button', 'imopt');
+      b.append(el('b', undefined, o.label), el('span', undefined, o.description ?? ''));
+      b.onclick = () => {
+        if (!q.multiSelect) {
+          chosen.clear();
+          box.querySelectorAll('.imopt').forEach((x) => x.classList.remove('on'));
+        }
+        if (chosen.has(o.label)) chosen.delete(o.label);
+        else chosen.add(o.label);
+        b.classList.toggle('on', chosen.has(o.label));
+      };
+      box.append(b);
+    }
+    card.append(box);
+  }
+  const row = el('div', 'rowb');
+  const send = el('button', 'sb pri', '답하기');
+  send.onclick = () => {
+    const out: Record<string, string> = {};
+    for (const [q, set] of picks) if (set.size) out[q] = [...set].join(', ');
+    answer(a.id, true, out);
+  };
+  const no = el('button', 'sb', '답하지 않기');
+  no.onclick = () => answer(a.id, false);
+  row.append(no, send);
+  card.append(row);
+  return card;
+}

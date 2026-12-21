@@ -1,0 +1,490 @@
+// Claude Code (Anthropic).
+import { spawn } from 'node:child_process';
+import { promises as fs } from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import * as readline from 'node:readline';
+import { userEnv } from '../env';
+import type { AgentPlugin, AuthStatus, ChatEvent, ChatMessage, ChatOptions, ChatTools, Command, FoundTool, ModelMenu, ModelOption, ModelPick, PlanUsage, SessionOptions, UsageRow, WorkOptions, WorkResult } from '../types';
+import { CliAgent, compareVersions, installScript, run, usualPlaces, VERSION_RE, type Candidate } from './common';
+
+const BIN = process.platform === 'win32' ? 'claude.exe' : 'claude';
+
+// Every session Royal starts refuses messages from the person's other sessions
+// on this computer. A headless session opens an inbox like any other and, by
+// default, takes such a message and acts on it, so work would move without
+// Royal knowing (code.claude.com/docs/en/cross-session-messaging, "Non-interactive
+// sessions" and "Turn off cross-session messaging"). Given at launch only; no
+// settings file changes.
+const ALONE = ['--settings', JSON.stringify({ crossSessionInbound: 'refuse' })];
+
+// The agent's own tools that reach past the session: other sessions on this
+// computer, runs in the cloud (scheduled agents, claude.ai projects), phone
+// notices, schedules, design sync, and worktrees that move the session out of
+// the work folder. Royal holds these (Iris keeps the deadlines and the
+// notices), so the conversations it starts go without them. A deny rule naming
+// a whole tool takes it out of the model's context
+// (code.claude.com/docs/en/permissions). Names as the agent's start message
+// lists them (2.1.325); a name the agent does not have is no matter.
+const OUTSIDE_TOOLS = ['SendMessage', 'ListAgents', 'RemoteTrigger', 'Workflow', 'SendToProject', 'SendToProjectContext', 'CronCreate', 'CronDelete', 'CronList', 'ScheduleWakeup', 'PushNotification', 'DesignSync', 'EnterWorktree', 'ExitWorktree'];
+
+// The part of an MCP tool's name that names its server: characters other than
+// letters, digits, _ and - become _ (code.claude.com/docs/en/permissions,
+// "MCP tools"), so "claude.ai Example" is claude_ai_Example.
+// The plan's usage rows in a /usage answer (SDKUsageReport, marked experimental:
+// anything unexpected reads as none). Weekly rows by their scope; others by their group.
+function usageRows(report: unknown): UsageRow[] | null {
+  const limits = (report as { rate_limits?: { limits?: unknown } | null } | undefined)?.rate_limits?.limits;
+  if (!Array.isArray(limits)) return null;
+  const rows: UsageRow[] = [];
+  for (const r of limits as { kind?: unknown; group?: unknown; percent?: unknown; resets_at?: unknown; severity?: unknown; scope?: { model?: { display_name?: unknown } } | null }[]) {
+    if (typeof r.percent !== 'number') continue;
+    const model = typeof r.scope?.model?.display_name === 'string' ? r.scope.model.display_name : null;
+    const label = r.group === 'weekly' ? `이번 주 · ${r.kind === 'weekly_all' ? '모든 모델' : (model ?? '일부 모델')}` : /session|five|5h/i.test(`${String(r.group)} ${String(r.kind)}`) ? '지금 5시간' : '그 밖의 한도';
+    rows.push({ label, percent: r.percent, resetsAt: typeof r.resets_at === 'string' ? r.resets_at : null, warn: typeof r.severity === 'string' && r.severity !== 'normal' });
+  }
+  return rows.length ? rows : null;
+}
+
+// What a session Royal starts is told about itself (12-21): its name, and
+// that the tools for other sessions are left out (ALONE, OUTSIDE_TOOLS). A
+// folder's rules that ask a session for its name (a session board) then use
+// it, instead of looking for those tools or for its name elsewhere.
+const sessionNote = (name: string): string =>
+  `Royal started this session and calls it "${name}". The tools for seeing or messaging other sessions are left out on purpose. When the folder's instructions ask for this session's name (for example to put it on a session board), use "${name}" and do not look for those tools or for the name elsewhere.`;
+
+const toolServer = (name: string): string => name.replace(/[^A-Za-z0-9_-]/g, '_');
+// Connectors the agent fetches from the person's claude.ai account are listed
+// under their display name, "claude.ai <name>" (code.claude.com/docs/en/mcp).
+const isConnector = (name: string): boolean => name.startsWith('claude.ai ');
+
+// The arguments and environment that load what the person chose and leave the
+// rest out. Chosen servers load as the agent has them: their commands,
+// addresses and keys stay with the agent. One not chosen is named in a deny
+// rule, which takes its tools out of the model's context; the agent still
+// starts it and its instructions to the model stay (checked 12-21). With
+// nothing chosen, --strict-mcp-config starts none of them at all. With no
+// connector chosen, the agent fetches none (ENABLE_CLAUDEAI_MCP_SERVERS,
+// code.claude.com/docs/en/mcp).
+function loadArgs(tools: ChatTools): { args: string[]; env: Record<string, string> } {
+  const chosen = new Set(tools.chosen);
+  const anyConnector = tools.chosen.some(isConnector);
+  const leftOut = tools.known.filter((n) => !chosen.has(n) && (anyConnector || !isConnector(n)));
+  const args = chosen.size ? [] : ['--strict-mcp-config'];
+  args.push('--disallowedTools', [...OUTSIDE_TOOLS, ...leftOut.map((n) => `mcp__${toolServer(n)}`)].join(','), ...ALONE);
+  return { args, env: anyConnector ? {} : { ENABLE_CLAUDEAI_MCP_SERVERS: 'false' } };
+}
+
+// A front desk (Iris) does no work itself: none of the agent's own tools
+// (--tools "" turns off the built-in set; MCP tools stay), no MCP server but
+// Royal's (--strict-mcp-config), no claude.ai connectors, and Royal's own
+// tools allowed without asking (they open boards and read how they stand).
+function frontArgs(royal: string[]): { args: string[]; env: Record<string, string> } {
+  const allow = royal.length ? ['--allowedTools', royal.join(',')] : [];
+  return { args: ['--tools', '', '--strict-mcp-config', ...allow, '--disallowedTools', OUTSIDE_TOOLS.join(','), ...ALONE], env: { ENABLE_CLAUDEAI_MCP_SERVERS: 'false' } };
+}
+
+// The model names that move to each new model, with what each is for.
+const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
+const ALIASES: Omit<ModelOption, 'efforts'>[] = [
+  { id: 'haiku', label: 'Haiku', note: '빠르고 가벼움, 단순한 일' },
+  { id: 'sonnet', label: 'Sonnet', note: '가벼운 일, 범위가 정해진 일' },
+  { id: 'opus', label: 'Opus', note: '대부분의 코딩과 여러 단계 일' },
+  { id: 'fable', label: 'Fable', note: '가장 어렵고 오래 걸리는 일' },
+];
+const MODELS_KEEP_MS = 6 * 3600_000;
+
+// One model of Claude Code's own list (the initialize answer's `models`, as
+// the SDK's supportedModels gives it).
+interface CliModel {
+  value: string;
+  resolvedModel?: string;
+  displayName?: string;
+  supportsEffort?: boolean;
+  supportedEffortLevels?: string[];
+}
+
+// Claude Code's list as the model window's rows: its 'default' row is one of
+// the others, so it is left out. A name that resolves to another (opus) moves
+// with new models; one that names itself is a fixed version.
+function fromCli(list: CliModel[]): ModelOption[] {
+  return list
+    .filter((m) => typeof m.value === 'string' && m.value && m.value !== 'default')
+    .map((m): ModelOption => {
+      const moves = !!m.resolvedModel && m.resolvedModel !== m.value;
+      const base = ALIASES.find((a) => a.id === m.value)?.note;
+      return {
+        id: m.value,
+        label: m.displayName || m.value,
+        note: moves ? [base, '새 버전이 나오면 따라감'].filter(Boolean).join(' · ') : '버전 고정',
+        efforts: m.supportsEffort && Array.isArray(m.supportedEffortLevels) ? m.supportedEffortLevels.filter((l) => typeof l === 'string') : [],
+        ...(moves ? {} : { fixed: true }),
+      };
+    });
+}
+
+// Asks Claude Code for its models with a control request that runs no model:
+// no MCP server (--strict-mcp-config with none), no claude.ai connector, no
+// hook (disableAllHooks), the person's own settings only, from the home folder.
+function askModels(file: string, env: Record<string, string>): Promise<CliModel[] | null> {
+  return new Promise((resolve) => {
+    const p = spawn(
+      file,
+      ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}', '--setting-sources', 'user', '--settings', JSON.stringify({ disableAllHooks: true })],
+      { cwd: os.homedir(), env: { ...env, ENABLE_CLAUDEAI_MCP_SERVERS: 'false' }, stdio: ['pipe', 'pipe', 'ignore'] },
+    );
+    let done = false;
+    const finish = (v: CliModel[] | null): void => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      p.stdin?.end();
+      p.kill();
+      resolve(v);
+    };
+    const timer = setTimeout(() => finish(null), 20_000);
+    p.on('error', () => finish(null));
+    p.on('exit', () => finish(null));
+    p.stdin!.on('error', () => undefined);
+    readline.createInterface({ input: p.stdout! }).on('line', (line) => {
+      let o: { type?: string; response?: { request_id?: string; subtype?: string; response?: { models?: unknown } } };
+      try {
+        o = JSON.parse(line);
+      } catch {
+        return;
+      }
+      if (o.type !== 'control_response' || o.response?.request_id !== MODELS_REQUEST) return;
+      const models = o.response.subtype === 'success' && Array.isArray(o.response.response?.models) ? (o.response.response.models as CliModel[]) : null;
+      finish(models);
+    });
+    p.stdin!.write(`${JSON.stringify({ type: 'control_request', request_id: MODELS_REQUEST, request: { subtype: 'initialize' } })}\n`);
+  });
+}
+const MODELS_REQUEST = 'royal-models';
+
+// An MCP server's state as the running conversation reports it.
+const SERVER_STATE: Record<string, FoundTool['state']> = { connected: 'ok', 'needs-auth': 'auth', failed: 'failed', pending: 'pending', disabled: 'off' };
+const TOOLS_REQUEST = 'royal-tools';
+
+// Claude Code bundled inside an editor extension. Only the newest version per editor.
+async function extensionBinaries(home: string): Promise<Candidate[]> {
+  const found: Candidate[] = [];
+  for (const [dir, label] of [['.vscode/extensions', 'VS Code extension'], ['.vscode-insiders/extensions', 'VS Code Insiders extension']]) {
+    let names: string[];
+    try {
+      names = await fs.readdir(path.join(home, dir));
+    } catch {
+      continue;
+    }
+    let best: { name: string; version: string } | undefined;
+    for (const name of names) {
+      if (!name.startsWith('anthropic.claude-code-')) continue;
+      const m = VERSION_RE.exec(name);
+      if (m && (!best || compareVersions(m[0], best.version) > 0)) best = { name, version: m[0] };
+    }
+    if (best) found.push({ p: path.join(home, dir, best.name, 'resources', 'native-binary', BIN), source: label });
+  }
+  return found;
+}
+
+// One line about a tool call, for its row in the conversation.
+function toolSummary(name: string, input: unknown): string {
+  const i = (input ?? {}) as Record<string, unknown>;
+  const s = (v: unknown): string => (typeof v === 'string' ? v : '');
+  const pick =
+    s(i.command) || s(i.file_path) || s(i.notebook_path) || s(i.url) || s(i.pattern) || s(i.description) || s(i.query) || s(i.prompt) || s(i.skill) || s(i.request);
+  const where = s(i.path);
+  // Royal's own board tools (Iris): which board.
+  const board = typeof i.id === 'number' && name.startsWith('mcp__royal__') ? `판 ${i.id}` : '';
+  return (pick + (where && pick !== where ? ` (${where})` : '')).replace(/\s+/g, ' ').slice(0, 300) || board || (name.startsWith('mcp__royal__') ? '' : name);
+}
+
+export class ClaudePlugin extends CliAgent implements AgentPlugin {
+  readonly id = 'claude';
+  readonly name = 'Claude Code';
+  readonly publisher = 'Anthropic';
+
+  protected async places(env: Record<string, string>): Promise<Candidate[]> {
+    const home = os.homedir();
+    return [...usualPlaces(BIN, env), { p: path.join(home, '.claude', 'local', BIN), source: 'local install' }, ...(await extensionBinaries(home))];
+  }
+
+  // The installer the setup page marks as recommended (code.claude.com/docs/en/setup).
+  // It puts the launcher at ~/.local/bin/claude.
+  installCommand(): Promise<Command> {
+    return installScript('curl -fsSL https://claude.ai/install.sh | bash');
+  }
+
+  async authStatus(): Promise<AuthStatus> {
+    const checkedAt = new Date().toISOString();
+    let file: string;
+    try {
+      file = (await this.current()).path;
+    } catch (e) {
+      return { state: 'unknown', detail: (e as Error).message, checkedAt };
+    }
+    const r = await run(file, ['auth', 'status', '--json'], await userEnv(), 15_000);
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(r.stdout);
+    } catch {
+      parsed = undefined;
+    }
+    if (parsed && typeof parsed === 'object' && 'loggedIn' in parsed) {
+      // Pick the state fields and drop the rest (account and organization) right here.
+      const o = parsed as Record<string, unknown>;
+      return {
+        state: o.loggedIn === true ? 'loggedIn' : 'loggedOut',
+        method: typeof o.authMethod === 'string' ? o.authMethod : undefined,
+        expiresAt: typeof o.loginExpiresAt === 'string' ? o.loginExpiresAt : undefined,
+        checkedAt,
+      };
+    }
+    return { state: 'unknown', detail: `auth status gave no state (exit ${String(r.code)})`, checkedAt };
+  }
+
+  // Opens Claude Code's own sign-in flow in a terminal. Royal never sees the credentials.
+  async loginCommand(): Promise<Command> {
+    const inst = await this.current();
+    return { file: inst.path, args: ['auth', 'login'], cwd: os.homedir(), env: await userEnv() };
+  }
+
+  async sessionCommand(opts: SessionOptions): Promise<Command> {
+    const inst = await this.current();
+    const args = opts.tools ? ['--tools', opts.tools.join(',')] : [];
+    return { file: inst.path, args, cwd: opts.cwd, env: await userEnv() };
+  }
+
+  // The models Claude Code itself offers, as its /model menu does: the names
+  // that move to each new model (opus: the newest Opus) first, then fixed
+  // versions (Opus 4.7), each with the effort levels it takes. Asked once in a
+  // while and kept for this run of the app; when it cannot be asked, the
+  // aliases alone (every current model takes all five levels). The suggestion
+  // follows the effort guide (low for simple tasks and subagents, at least
+  // high where judgment matters). Sources:
+  // https://code.claude.com/docs/en/model-config ("Model aliases", "Adjust
+  // effort level") and https://platform.claude.com/docs/en/build-with-claude/effort .
+  async modelMenu(): Promise<ModelMenu> {
+    const env = await userEnv();
+    const listed = await this.listModels().catch(() => null);
+    return {
+      models: listed ? fromCli(listed) : ALIASES.map((m) => ({ ...m, efforts: [...EFFORTS] })),
+      suggested: { simple: { model: 'haiku', effort: 'low' }, important: { model: 'opus', effort: 'high' } },
+      // The environment variable comes before every other way of setting the effort level.
+      overriddenBy: env.CLAUDE_CODE_EFFORT_LEVEL ? ['CLAUDE_CODE_EFFORT_LEVEL'] : [],
+      source: listed ? 'Claude Code /model' : 'https://code.claude.com/docs/en/model-config',
+    };
+  }
+
+  private listed: { path: string; at: number; models: CliModel[] } | null = null;
+  private listing: Promise<CliModel[] | null> | null = null;
+
+  private async listModels(): Promise<CliModel[] | null> {
+    const inst = await this.current();
+    const kept = this.listed;
+    if (kept && kept.path === inst.path && Date.now() - kept.at < MODELS_KEEP_MS) return kept.models;
+    this.listing ??= askModels(inst.path, await userEnv()).finally(() => {
+      this.listing = null;
+    });
+    const models = await this.listing;
+    if (models?.length) this.listed = { path: inst.path, at: Date.now(), models };
+    return models?.length ? models : (kept?.models ?? null);
+  }
+
+  // The flags hold for the session they launch only. `/model` or `/effort`
+  // typed into a running session would save the pick to the person's own
+  // settings, so Royal never types them.
+  modelArgs(pick: ModelPick): string[] {
+    return [...(pick.model ? ['--model', pick.model] : []), ...(pick.effort ? ['--effort', pick.effort] : [])];
+  }
+
+  // The flags every run of Royal's own work gets (code.claude.com/docs/en/cli-reference):
+  // `--tools ""` takes every built-in tool away and `--strict-mcp-config` with
+  // no config starts no MCP server, so the run answers only from the text it
+  // is given. `--no-session-persistence` keeps it out of the session list.
+  // `--permission-prompts none` (2.1.259 and later) denies anything that would
+  // wait for a person instead of waiting. Messages from other sessions are refused.
+  private async quiet(): Promise<{ file: string; args: string[] }> {
+    const inst = await this.current();
+    const args = ['--no-session-persistence', '--tools', '', '--strict-mcp-config', ...ALONE];
+    if (compareVersions(inst.version, '2.1.259') >= 0) args.push('--permission-prompts', 'none');
+    return { file: inst.path, args };
+  }
+
+  // Headless mode (code.claude.com/docs/en/headless): the prompt comes on
+  // stdin, the answer and the run's cost as one JSON object.
+  async workCommand(opts: WorkOptions): Promise<Command> {
+    const q = await this.quiet();
+    return {
+      file: q.file,
+      args: ['-p', '--output-format', 'json', '--max-turns', '1', ...q.args, '--append-system-prompt', opts.instructions, ...opts.modelArgs],
+      cwd: opts.cwd,
+      env: await userEnv(),
+    };
+  }
+
+  readWork(stdout: string): WorkResult {
+    let o: Record<string, unknown>;
+    try {
+      o = JSON.parse(stdout.trim().split('\n').pop() ?? '') as Record<string, unknown>;
+    } catch {
+      return { ok: false, text: '', costUsd: null, tokens: null, error: 'no answer' };
+    }
+    const u = (o.usage ?? {}) as Record<string, unknown>;
+    const n = (k: string): number => (typeof u[k] === 'number' ? (u[k] as number) : 0);
+    const tokens = n('input_tokens') + n('output_tokens') + n('cache_creation_input_tokens') + n('cache_read_input_tokens');
+    const ok = o.is_error === false && o.subtype === 'success' && typeof o.result === 'string';
+    return {
+      ok,
+      text: typeof o.result === 'string' ? o.result : '',
+      costUsd: typeof o.total_cost_usd === 'number' ? o.total_cost_usd : null,
+      tokens: o.usage ? tokens : null,
+      // The kind of failure only (for example error_max_turns), never the text.
+      error: ok ? undefined : typeof o.subtype === 'string' ? o.subtype : 'failed',
+    };
+  }
+
+  // A conversation for the Iris window (code.claude.com/docs/en/headless,
+  // cli-reference): JSON lines in and out, text streamed as it comes
+  // (--include-partial-messages). It runs in the person's work folder, so that
+  // folder's instructions, settings and hooks apply, and it is kept like any
+  // session (it can be resumed). Approvals go to Royal's MCP tool
+  // (--permission-prompt-tool), answered on Royal's screen.
+  async chatCommand(opts: ChatOptions): Promise<Command> {
+    const inst = await this.current();
+    const args = ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--include-partial-messages'];
+    if (opts.resume) args.push('--resume', opts.resume);
+    if (opts.ask) args.push('--mcp-config', opts.ask.mcpConfig, '--permission-prompt-tool', opts.ask.tool);
+    const load = opts.royalOnly ? frontArgs(opts.royalOnly) : loadArgs(opts.tools);
+    return { file: inst.path, args: [...args, ...load.args, '--append-system-prompt', [sessionNote(opts.name), opts.instructions].filter(Boolean).join('\n\n'), ...opts.modelArgs], cwd: opts.cwd, env: { ...(await userEnv()), ...load.env } };
+  }
+
+  // A control request on stdin, answered on stdout with each MCP server and
+  // its state. It works before the first message. The answer also carries each
+  // server's settings, which can hold keys: readChat keeps names and states
+  // only (McpServerStatus in code.claude.com/docs/en/agent-sdk/typescript).
+  chatToolsRequest(): string {
+    return `${JSON.stringify({ type: 'control_request', request_id: TOOLS_REQUEST, request: { subtype: 'mcp_status' } })}\n`;
+  }
+
+  chatInput(msg: ChatMessage): string {
+    const content: unknown[] = [];
+    if (msg.text) content.push({ type: 'text', text: msg.text });
+    for (const im of msg.images) content.push({ type: 'image', source: { type: 'base64', media_type: im.mediaType, data: im.data } });
+    return `${JSON.stringify({ type: 'user', message: { role: 'user', content } })}\n`;
+  }
+
+  readChat(line: string): ChatEvent[] {
+    let o: Record<string, unknown>;
+    try {
+      o = JSON.parse(line) as Record<string, unknown>;
+    } catch {
+      return [];
+    }
+    // Messages of subagents are left out of the window (their result comes back as a tool result).
+    if (typeof o.parent_tool_use_id === 'string') return [];
+    const blocks = (m: unknown): Record<string, unknown>[] => {
+      const c = (m as { content?: unknown } | undefined)?.content;
+      return Array.isArray(c) ? (c as Record<string, unknown>[]) : [];
+    };
+    switch (o.type) {
+      case 'system':
+        if (o.subtype === 'init') return [{ type: 'started', session: String(o.session_id ?? ''), model: typeof o.model === 'string' ? o.model : null, commands: Array.isArray(o.slash_commands) ? (o.slash_commands as unknown[]).filter((x): x is string => typeof x === 'string') : [] }];
+        if (o.subtype === 'compact_boundary') return [{ type: 'notice', text: '대화를 줄였습니다.' }];
+        return [];
+      case 'stream_event': {
+        const e = o.event as { type?: string; delta?: { type?: string; text?: string } } | undefined;
+        return e?.type === 'content_block_delta' && e.delta?.type === 'text_delta' && e.delta.text ? [{ type: 'delta', text: e.delta.text }] : [];
+      }
+      case 'assistant': {
+        // /usage: its limits as numbers for a card, the text folded under it.
+        const rows = usageRows(o.usage_report);
+        if (rows) return [{ type: 'usage', rows, text: blocks(o.message).map((b) => (b.type === 'text' && typeof b.text === 'string' ? b.text : '')).join('\n') }];
+        return blocks(o.message).flatMap((b): ChatEvent[] => {
+          if (b.type === 'text' && typeof b.text === 'string') return [{ type: 'text', text: b.text }];
+          if (b.type === 'thinking' && typeof b.thinking === 'string' && b.thinking) return [{ type: 'thinking', text: b.thinking }];
+          if (b.type === 'tool_use') return [{ type: 'tool', id: String(b.id ?? ''), name: String(b.name ?? ''), summary: toolSummary(String(b.name ?? ''), b.input) }];
+          return [];
+        });
+      }
+      case 'user':
+        return blocks(o.message).flatMap((b): ChatEvent[] => {
+          if (b.type !== 'tool_result') return [];
+          const c = b.content;
+          const text = typeof c === 'string' ? c : Array.isArray(c) ? (c as { type?: string; text?: string }[]).map((x) => (x.type === 'text' ? (x.text ?? '') : `[${x.type ?? ''}]`)).join('\n') : '';
+          return [{ type: 'toolResult', id: String(b.tool_use_id ?? ''), error: b.is_error === true, text: text.slice(0, 4000) }];
+        });
+      case 'result': {
+        const ok = o.subtype === 'success' && o.is_error !== true;
+        return [{ type: 'done', ok, costUsd: typeof o.total_cost_usd === 'number' ? o.total_cost_usd : null, error: ok ? undefined : String(o.subtype ?? 'error') }];
+      }
+      case 'control_response': {
+        const r = o.response as { request_id?: unknown; subtype?: unknown; response?: { mcpServers?: unknown } } | undefined;
+        if (r?.request_id !== TOOLS_REQUEST || r.subtype !== 'success' || !Array.isArray(r.response?.mcpServers)) return [];
+        // Name and state only: the rest (settings, tools) is not read.
+        const tools = (r.response.mcpServers as { name?: unknown; status?: unknown }[])
+          .filter((s) => typeof s.name === 'string')
+          .map((s): FoundTool => ({ name: s.name as string, state: SERVER_STATE[String(s.status)] ?? 'unknown' }));
+        return [{ type: 'tools', tools }];
+      }
+      default:
+        return [];
+    }
+  }
+
+  // `/usage` in headless mode runs no model (no tokens) and reports the plan's
+  // usage rows (SDKUsageReport in code.claude.com/docs/en/agent-sdk/typescript;
+  // its shape is marked experimental, so anything unexpected reads as none).
+  async usageCommand(cwd: string): Promise<Command> {
+    const q = await this.quiet();
+    return { file: q.file, args: ['-p', '/usage', '--output-format', 'stream-json', '--verbose', ...q.args], cwd, env: await userEnv() };
+  }
+
+  readUsage(stdout: string): PlanUsage {
+    for (const line of stdout.split('\n')) {
+      let o: Record<string, unknown>;
+      try {
+        o = JSON.parse(line) as Record<string, unknown>;
+      } catch {
+        continue;
+      }
+      const report = (o.usage_report ?? (o.message as Record<string, unknown> | undefined)?.usage_report) as { rate_limits?: { limits?: unknown } | null } | undefined;
+      const rows = report?.rate_limits?.limits;
+      if (!Array.isArray(rows)) continue;
+      const all = rows as { kind?: unknown; group?: unknown; percent?: unknown; resets_at?: unknown; is_active?: unknown }[];
+      // The row for all models over the week; a weekly row the server marks active otherwise.
+      const week = all.find((r) => r.kind === 'weekly_all') ?? all.find((r) => r.group === 'weekly' && r.is_active === true);
+      if (week && typeof week.percent === 'number') return { weekPercent: week.percent, resetsAt: typeof week.resets_at === 'string' ? week.resets_at : null };
+    }
+    return { weekPercent: null, resetsAt: null };
+  }
+
+  // `claude mcp list` checks each server, then prints one line per server:
+  // "<name>: <command or address> - <state>". Only the name and the state are
+  // kept. The middle can hold keys, so it is dropped right here.
+  async listMcp(cwd: string): Promise<FoundTool[]> {
+    const inst = await this.current();
+    const r = await run(inst.path, ['mcp', 'list'], await userEnv(), 60_000, cwd);
+    const found: FoundTool[] = [];
+    for (const line of `${r.stdout}\n${r.stderr}`.split('\n')) {
+      const sep = line.indexOf(': ');
+      const dash = line.lastIndexOf(' - ');
+      if (sep <= 0 || dash < sep) continue;
+      const s = line.slice(dash + 3);
+      const state: FoundTool['state'] = /failed/i.test(s)
+        ? 'failed'
+        : /auth/i.test(s)
+          ? 'auth'
+          : /pending|approval/i.test(s)
+            ? 'pending'
+            : /disabled/i.test(s)
+              ? 'off'
+              : /connected/i.test(s)
+                ? 'ok'
+                : 'unknown';
+      found.push({ name: line.slice(0, sep).trim(), state });
+    }
+    if (r.code !== 0 && found.length === 0) throw new Error(`mcp list gave nothing (exit ${String(r.code)})`);
+    return found;
+  }
+}

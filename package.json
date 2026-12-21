@@ -1,0 +1,31 @@
+{
+  "name": "royal",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Desktop app that runs AI coding agents with a decision flow and project memory.",
+  "main": "dist/shell/main.js",
+  "scripts": {
+    "build": "node build.mjs",
+    "typecheck": "tsc --noEmit -p .",
+    "start": "node build.mjs && electron .",
+    "smoke": "node build.mjs && electron . --smoke-shot",
+    "scan": "node tools/leak-scan.mjs --staged"
+  },
+  "dependencies": {
+    "@aws-sdk/client-resource-explorer-2": "3.1194.0",
+    "@aws-sdk/client-sso": "3.1194.0",
+    "@aws-sdk/credential-provider-sso": "3.974.2",
+    "@aws-sdk/token-providers": "3.1194.0",
+    "@xterm/addon-fit": "0.11.0",
+    "@xterm/xterm": "6.0.0",
+    "node-pty": "1.1.0",
+    "yaml": "2.9.1"
+  },
+  "devDependencies": {
+    "@electron/rebuild": "4.2.1",
+    "@types/node": "26.6.12",
+    "electron": "45.8.2",
+    "esbuild": "0.28.2",
+    "typescript": "7.1.2"
+  }
+}

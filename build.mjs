@@ -1,0 +1,34 @@
+import { build } from 'esbuild';
+import { chmod, cp, mkdir, rm, stat } from 'node:fs/promises';
+
+// node-pty ships a prebuilt spawn-helper without the executable bit, and npm no
+// longer runs dependency install scripts by default. Without +x every terminal
+// fails with "posix_spawnp failed".
+if (process.platform !== 'win32') {
+  const helper = `node_modules/node-pty/prebuilds/${process.platform}-${process.arch}/spawn-helper`;
+  const st = await stat(helper).catch(() => null);
+  if (st && (st.mode & 0o111) === 0) await chmod(helper, 0o755);
+}
+
+const common = { bundle: true, sourcemap: true, logLevel: 'warning', target: 'es2023' };
+
+await rm('dist', { recursive: true, force: true });
+await Promise.all([
+  // Core: plain Node program, no Electron imports. Native modules stay external.
+  build({ ...common, entryPoints: ['src/core/main.ts'], outfile: 'dist/core/main.js', platform: 'node', format: 'cjs', external: ['node-pty'] }),
+  // Royal's approval tool, started by an agent conversation (an MCP server on stdio).
+  build({ ...common, entryPoints: ['src/core/iris/ask.ts'], outfile: 'dist/core/ask.js', platform: 'node', format: 'cjs' }),
+  // Shell: Electron main process and preload.
+  build({ ...common, entryPoints: ['src/shell/main.ts'], outfile: 'dist/shell/main.js', platform: 'node', format: 'cjs', external: ['electron'] }),
+  build({ ...common, entryPoints: ['src/shell/preload.ts'], outfile: 'dist/shell/preload.js', platform: 'node', format: 'cjs', external: ['electron'] }),
+  // UI: plain HTML page.
+  build({ ...common, entryPoints: ['src/ui/app.ts'], outfile: 'dist/ui/app.js', platform: 'browser', format: 'iife' }),
+]);
+await mkdir('dist/ui', { recursive: true });
+await cp('src/ui/index.html', 'dist/ui/index.html');
+await cp('src/ui/style.css', 'dist/ui/style.css');
+await cp('node_modules/@xterm/xterm/css/xterm.css', 'dist/ui/xterm.css');
+for (const icon of ['royal-icon.svg', 'royal-icon.png', 'iris-icon.svg']) await cp(`assets/${icon}`, `dist/ui/${icon}`);
+// Rule bundles the core reads (the repo holds only the general example).
+await cp('bundles', 'dist/bundles', { recursive: true });
+console.log('build ok');

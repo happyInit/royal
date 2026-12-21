@@ -1,0 +1,11 @@
+{
+  "about": "Example rules for counting SSOT items. A team bundle can replace this file.",
+  "yaml": { "kubernetesObjects": true },
+  "json": { "kubernetesObjects": true },
+  "terraform": { "blocks": ["resource", "data", "module", "variable", "output"] },
+  "unreadNames": [],
+  "valuePaths": [],
+  "secretKinds": ["Secret"],
+  "secretRefKinds": [],
+  "generatedPaths": []
+}

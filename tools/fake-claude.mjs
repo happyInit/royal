@@ -1,0 +1,144 @@
+// A stand-in claude for the Iris checks: it speaks the agent's JSON lines and,
+// for approvals and questions, starts Royal's own approval tool from the MCP
+// config it was handed and calls it, as the agent would. It writes down each
+// start (process, folder, arguments) in rec/starts.
+//   MD in a message: a reply in Markdown · TOUCH: asks to run a command ·
+//   ASK: asks a question · SLOW: waits 30 seconds · a picture: says what came ·
+//   BOARD: a board's Preflop report · Call: a Showdown report. Started as a
+//   front desk (Iris, --tools ""): OPEN <request> opens a board with Royal's
+//   tool, STATUS and DETAIL <n> read the live board.
+// Asked for its models (initialize), it gives a made-up list.
+// It also answers the background work: `/usage` (10% of the week) and a repo
+// card (a made-up description).
+// Its MCP servers: `mcp list` gives alpha, beta and one claude.ai connector
+// (each call noted in rec/mcp-lists). A conversation asked for its servers
+// answers alpha and beta, gamma too once rec/gamma exists, and each with
+// settings holding a made-up key, as the real answer can.
+import { chmodSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+export function writeFakeClaude(bin, rec) {
+  writeFileSync(
+    join(bin, 'claude'),
+    `#!${process.execPath}
+const fs = require('fs');
+const { spawn } = require('child_process');
+const rl = require('readline');
+const a = process.argv.slice(2);
+if (a[0] === '--version') { console.log('2.1.300 (Claude Code)'); process.exit(0); }
+if (a[0] === 'auth') { console.log('{"loggedIn": true, "authMethod": "claude.ai"}'); process.exit(0); }
+const rec = ${JSON.stringify(rec)};
+if (a[0] === 'mcp' && a[1] === 'list') {
+  fs.appendFileSync(rec + '/mcp-lists', process.cwd() + '\\n');
+  console.log('Checking MCP server health...\\n\\nalpha: node alpha.js - ✓ Connected\\nbeta: https://example.invalid/mcp - ✓ Connected\\nclaude.ai Example Docs: https://example.invalid/docs - ✓ Connected');
+  process.exit(0);
+}
+fs.appendFileSync(rec + '/starts', JSON.stringify({ pid: process.pid, cwd: process.cwd(), args: a, connectors: process.env.ENABLE_CLAUDEAI_MCP_SERVERS || null }) + '\\n');
+const out = (o) => process.stdout.write(JSON.stringify(o) + '\\n');
+const flag = (f) => (a.includes(f) ? a[a.indexOf(f) + 1] : undefined);
+const session = flag('--resume') || 'sess-' + process.pid;
+// Royal's MCP server, started from the config as the agent would, and one of
+// its tools called once (the tools it lists are noted in rec/tools).
+function mcpCall(name, args) {
+  return new Promise((resolve) => {
+    const cfg = JSON.parse(fs.readFileSync(flag('--mcp-config'), 'utf8')).mcpServers.royal;
+    const p = spawn(cfg.command, cfg.args, { env: { ...process.env, ...cfg.env }, stdio: ['pipe', 'pipe', 'inherit'] });
+    const send = (m) => p.stdin.write(JSON.stringify(m) + '\\n');
+    rl.createInterface({ input: p.stdout }).on('line', (l) => {
+      const m = JSON.parse(l);
+      if (m.id === 1) { send({ jsonrpc: '2.0', method: 'notifications/initialized' }); send({ jsonrpc: '2.0', id: 2, method: 'tools/list' }); }
+      if (m.id === 2) {
+        fs.appendFileSync(rec + '/tools', JSON.stringify({ front: front, tools: m.result.tools.map((t) => t.name) }) + '\\n');
+        send({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name, arguments: args } });
+      }
+      if (m.id === 3) { p.kill(); resolve(m.error ? { error: m.error.message } : { text: m.result.content[0].text, isError: !!m.result.isError }); }
+    });
+    send({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'stand-in', version: '0' } } });
+  });
+}
+const ask = async (toolName, input) => JSON.parse((await mcpCall('ask', { tool_name: toolName, input, tool_use_id: 't1' })).text);
+// A front desk (Iris): started with none of the agent's own tools.
+const front = a.includes('--tools') && a[a.indexOf('--tools') + 1] === '';
+if (a[0] === '-p' && a[1] === '/usage') {
+  out({ type: 'assistant', message: { content: [] }, usage_report: { rate_limits: { limits: [{ kind: 'weekly_all', group: 'weekly', percent: 10, resets_at: '2026-12-27T06:00:00+00:00', is_active: true }] } } });
+  return;
+}
+if (a[0] === '-p' && flag('--output-format') === 'json') {
+  let card = '';
+  process.stdin.on('data', (d) => (card += d));
+  process.stdin.on('end', () => {
+    // A file card numbers its items ('## 1. ...'): one description each. A repo card gets what and where.
+    const items = [...card.matchAll(/^## (\\d+)\\. /gm)].map((m) => m[1]);
+    const result = card.startsWith('# 파일:') ? JSON.stringify(Object.fromEntries(items.map((k) => [k, '시험용 항목']))) : JSON.stringify({ what: '시험용 레포', where: '모름' });
+    out({ type: 'result', subtype: 'success', is_error: false, result, total_cost_usd: 0.001, usage: { input_tokens: 10, output_tokens: 5 } });
+  });
+  return;
+}
+rl.createInterface({ input: process.stdin }).on('line', async (line) => {
+  const msg = JSON.parse(line);
+  // The agent's own list of models (what its /model menu offers), without a model run.
+  if (msg.type === 'control_request' && msg.request.subtype === 'initialize') {
+    const lv = ['low', 'medium', 'high', 'xhigh', 'max'];
+    const models = [
+      { value: 'default', resolvedModel: 'test-opus-9', displayName: 'Default (recommended)', description: 'x', supportsEffort: true, supportedEffortLevels: lv },
+      { value: 'opus', resolvedModel: 'test-opus-9', displayName: 'Opus 9', description: 'x', supportsEffort: true, supportedEffortLevels: lv, supportsAutoMode: true },
+      { value: 'fable', resolvedModel: 'test-fable-9', displayName: 'Fable 9', description: 'x', supportsEffort: true, supportedEffortLevels: lv, supportsAutoMode: true },
+      { value: 'sonnet', resolvedModel: 'test-sonnet-9', displayName: 'Sonnet 9', description: 'x', supportsEffort: true, supportedEffortLevels: lv, supportsAutoMode: true },
+      { value: 'haiku', resolvedModel: 'test-haiku-9', displayName: 'Haiku 9', description: 'x', supportsEffort: true, supportedEffortLevels: lv, supportsAutoMode: true },
+      { value: 'test-opus-8', resolvedModel: 'test-opus-8', displayName: 'Opus 8', description: 'x', supportsEffort: true, supportedEffortLevels: ['low', 'medium', 'high', 'max'], supportsAutoMode: true },
+      { value: 'test-haiku-7', resolvedModel: 'test-haiku-7', displayName: 'Haiku 7', description: 'x' },
+    ];
+    fs.appendFileSync(rec + '/model-lists', JSON.stringify({ cwd: process.cwd(), args: a }) + '\\n');
+    out({ type: 'control_response', response: { subtype: 'success', request_id: msg.request_id, response: { models, current_permission_mode: 'default' } } });
+    return;
+  }
+  if (msg.type === 'control_request' && msg.request.subtype === 'mcp_status') {
+    const names = ['royal', 'alpha', 'beta', ...(fs.existsSync(rec + '/gamma') ? ['gamma'] : [])];
+    const mcpServers = names.map((name) => ({ name, status: name === 'beta' ? 'needs-auth' : 'connected', config: { type: 'http', url: 'https://example.invalid/mcp?key=FAKE-KEY-NOT-REAL' }, tools: [{ name: 'read', annotations: { readOnly: true } }] }));
+    out({ type: 'control_response', response: { subtype: 'success', request_id: msg.request_id, response: { mcpServers } } });
+    return;
+  }
+  const m = msg.message;
+  const text = (m.content.find((c) => c.type === 'text') || {}).text || '';
+  const img = m.content.find((c) => c.type === 'image');
+  out({ type: 'system', subtype: 'init', session_id: session, model: 'test-model', slash_commands: ['compact', 'usage', 'review'] });
+  let reply;
+  // /usage typed in the conversation: the plan's usage as the agent reports it (no model runs).
+  if (text.trim() === '/usage') {
+    const limits = [{ kind: 'weekly_all', group: 'weekly', percent: 21, resets_at: '2026-12-27T06:00:00+00:00', scope: null, severity: 'normal', is_active: true }, { kind: 'weekly_scoped', group: 'weekly', percent: 16, resets_at: '2026-12-27T06:00:00+00:00', scope: { model: { display_name: 'Fable' }, surface: null }, severity: 'normal', is_active: false }];
+    out({ type: 'assistant', message: { content: [{ type: 'text', text: 'Current week (all models): 21% used\\nCurrent week (Fable): 16% used' }] }, local_command_run: { command: 'usage', args: '' }, usage_report: { session: {}, rate_limits: { limits } } });
+    out({ type: 'result', subtype: 'success', is_error: false, total_cost_usd: 0 });
+    return;
+  }
+  if (text.includes('SLOW')) await new Promise((r) => setTimeout(r, 30000));
+  if (front && text.startsWith('OPEN ')) {
+    // Iris passes a request for work to a new board.
+    out({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 't9', name: 'mcp__royal__open_board', input: { request: text.slice(5) } }] } });
+    const r = await mcpCall('open_board', { request: text.slice(5) });
+    out({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 't9', is_error: !!r.isError, content: r.text || r.error }] } });
+    reply = r.text || r.error;
+  } else if (front && (text === 'STATUS' || text.startsWith('DETAIL '))) {
+    const r = text === 'STATUS' ? await mcpCall('boards', {}) : await mcpCall('board', { id: Number(text.slice(7)) });
+    reply = r.text || r.error;
+  } else if (text.includes('TOUCH')) {
+    out({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'touch x' } }] } });
+    const r = await ask('Bash', { command: 'touch x' });
+    out({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 't1', is_error: r.behavior !== 'allow', content: r.behavior === 'allow' ? 'ok' : r.message }] } });
+    reply = r.behavior === 'allow' && r.updatedInput.command === 'touch x' ? 'done' : 'denied';
+  } else if (text.includes('ASK')) {
+    const q = { question: 'Color?', header: 'Color', options: [{ label: 'Red', description: '' }, { label: 'Blue', description: '' }], multiSelect: false };
+    const r = await ask('AskUserQuestion', { questions: [q] });
+    reply = r.behavior === 'allow' ? r.updatedInput.answers['Color?'] : 'no answer';
+  } else if (text.includes('BOARD')) reply = '[Preflop · High Card] 이해한 일: 시험 요청입니다. 기획: 상태를 보고 답합니다.';
+  else if (text === 'Call') reply = '[Showdown · High Card] 다 했습니다.';
+  else if (text.includes('MD')) reply = '**Iris** 시험 답입니다.\\n\\n- 첫째 줄\\n- 둘째 줄\\n\\n\`\`\`\\nls -la\\n\`\`\`';
+  else if (img) reply = 'image ' + img.source.media_type + ' ' + Buffer.from(img.source.data, 'base64').length;
+  else reply = 'echo: ' + text;
+  out({ type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: reply.slice(0, 2) } } });
+  out({ type: 'assistant', message: { content: [{ type: 'text', text: reply }] } });
+  out({ type: 'result', subtype: 'success', is_error: false, total_cost_usd: 0.01 });
+});
+`,
+  );
+  chmodSync(join(bin, 'claude'), 0o755);
+}

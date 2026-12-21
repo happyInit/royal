@@ -1,0 +1,436 @@
+// The Iris conversation (step 2, J-57): the agent's own conversation, drawn by
+// Royal. One process per conversation, kept running between messages, so the
+// folder's start and end hooks run once for it (K-21: a session board sees one
+// session, not one per message). It runs in the work folder the person set:
+// that folder's instructions, settings and hooks apply (check ⓕ), and Royal
+// never goes into a repo folder inside it by itself. The model is the one for
+// important work, given at launch only.
+//
+// Approvals and questions come back through Royal's MCP tool (ask.ts) over a
+// local socket only this core and that tool know (a random token), and wait for
+// the person. Nothing of the conversation is logged.
+import { type ChildProcess, spawn } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import * as fs from 'node:fs';
+import * as net from 'node:net';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import * as readline from 'node:readline';
+import type { DatabaseSync } from 'node:sqlite';
+import type { WorkModels } from '../models';
+import type { AgentPlugin, ChatEvent, ChatMessage, FoundTool } from '../types';
+
+// The name Royal's approval tool runs under in the conversation's MCP config.
+const OWN_SERVER = 'royal';
+
+// What the person is asked: whether a tool call may run, or the agent's own questions.
+export interface Ask {
+  id: number;
+  kind: 'permission' | 'question';
+  tool: string;
+  // One line about the call (a command, a file), for a permission.
+  summary: string;
+  // The agent's questions as it gave them, for a question.
+  questions?: { question: string; header?: string; options: { label: string; description?: string }[]; multiSelect?: boolean }[];
+}
+
+export interface IrisState {
+  folder: string | null;
+  running: boolean;
+  busy: boolean;
+  session: string | null;
+  model: string | null;
+  // The agent's commands, as its last conversation listed them (cached between runs).
+  commands: string[];
+  asks: Ask[];
+  // What the window has shown in this run of the app (text stays on this computer).
+  log: ({ at: string; me: true; text: string; images: number } | { at: string; me: false; ev: ChatEvent })[];
+}
+
+const LOG_MAX = 2000;
+
+// Who a conversation is: Iris, or one board (판) of work. Its own approval
+// socket and MCP config file (tag), the name it is told (name), where its
+// conversation id is kept (key), the prefix of its events (events), and
+// Royal's instructions added to its own (a board's way of working).
+// A front desk (Iris) has Royal's own tools (tools) and none of the agent's:
+// it opens boards and reads how they stand; the boards do the work.
+export interface ChatWho {
+  tag: string;
+  name: string;
+  key: string;
+  events: string;
+  instructions?: () => string;
+  tools?: Record<string, (args: Record<string, unknown>) => Promise<string> | string>;
+}
+
+const IRIS: ChatWho = { tag: 'iris', name: 'Iris', key: 'iris', events: 'iris' };
+
+export class AgentChat {
+  private proc: ChildProcess | null = null;
+  private agent: AgentPlugin | null = null;
+  private busy = false;
+  private model: string | null = null;
+  private log: IrisState['log'] = [];
+  private asks = new Map<number, { ask: Ask; request: Record<string, unknown>; reply: (answer: unknown) => void }>();
+  private nextAsk = 1;
+  private readonly socket: string;
+  private readonly token = randomBytes(16).toString('hex');
+  private readonly mcpConfig: string;
+  // What the running process was started with: the servers chosen and those left out.
+  private loaded: { chosen: Set<string>; leftOut: Set<string> } | null = null;
+  // A server neither chosen nor left out turned up: start again after this reply.
+  private restartAfterTurn = false;
+  // What the last conversation reported about its MCP servers (names and states).
+  private seen: FoundTool[] | null = null;
+  private readonly server: net.Server;
+
+  constructor(
+    private readonly db: DatabaseSync,
+    private readonly models: WorkModels,
+    private readonly agents: () => AgentPlugin[],
+    dataDir: string,
+    private readonly emit: (event: string, params: unknown) => void,
+    // The MCP servers the person chose on the first-run screen (all of them are used).
+    private readonly chosenTools: () => string[],
+    private readonly who: ChatWho = IRIS,
+  ) {
+    // A short path in the user's own temp folder (socket paths are limited in length).
+    this.socket = path.join(os.tmpdir(), `royal-ask-${process.pid}${who.tag === 'iris' ? '' : `-${who.tag}`}.sock`);
+    fs.rmSync(this.socket, { force: true });
+    this.server = net
+      .createServer((c) => this.onAsk(c))
+      .listen(this.socket, () => fs.chmodSync(this.socket, 0o600))
+      .on('error', (e) => console.error(`[${who.tag}] approval socket: ${e.message}`));
+    process.on('exit', () => fs.rmSync(this.socket, { force: true }));
+    this.mcpConfig = path.join(dataDir, `${who.tag}-mcp.json`);
+    const askJs = path.join(__dirname, 'ask.js');
+    fs.writeFileSync(
+      this.mcpConfig,
+      JSON.stringify({
+        mcpServers: {
+          [OWN_SERVER]: {
+            type: 'stdio',
+            command: process.execPath,
+            args: [askJs],
+            env: { ELECTRON_RUN_AS_NODE: '1', ROYAL_ASK_SOCKET: this.socket, ROYAL_ASK_TOKEN: this.token, ...(who.tools ? { ROYAL_TOOLS: Object.keys(who.tools).join(',') } : {}) },
+          },
+        },
+      }),
+      { mode: 0o600 },
+    );
+  }
+
+  private get(key: string): string | null {
+    const r = this.db.prepare('SELECT value FROM settings WHERE key = ?').get(key) as unknown as { value: string } | undefined;
+    return r?.value ?? null;
+  }
+
+  private set(key: string, value: string | null): void {
+    if (value === null) this.db.prepare('DELETE FROM settings WHERE key = ?').run(key);
+    else this.db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value').run(key, value);
+  }
+
+  state(): IrisState {
+    let commands: string[] = [];
+    try {
+      commands = JSON.parse(this.get(`${this.who.key}.commands`) ?? '[]') as string[];
+    } catch {
+      commands = [];
+    }
+    return { folder: this.get('workFolder'), running: !!this.proc, busy: this.busy, session: this.get(`${this.who.key}.session`), model: this.model, commands, asks: [...this.asks.values()].map((a) => a.ask), log: this.log };
+  }
+
+  private changed(): void {
+    const s = this.state();
+    this.emit(`${this.who.events}.state`, { ...s, log: undefined });
+  }
+
+  // The folder sessions open in. A top folder the person picks; Royal never picks one inside it.
+  setFolder(dir: string): IrisState {
+    const real = fs.realpathSync(dir);
+    if (!fs.statSync(real).isDirectory()) throw new Error('not a folder');
+    if (real !== this.get('workFolder')) {
+      this.end();
+      this.set(`${this.who.key}.session`, null);
+      this.seen = null;
+    }
+    this.set('workFolder', real);
+    this.changed();
+    return this.state();
+  }
+
+  private record(ev: ChatEvent): void {
+    if (ev.type === 'delta') return; // the finished text block follows
+    this.log.push({ at: new Date().toISOString(), me: false, ev });
+    if (this.log.length > LOG_MAX) this.log.splice(0, this.log.length - LOG_MAX);
+  }
+
+  // Sends a message, starting the conversation's process when none runs.
+  async send(msg: ChatMessage): Promise<IrisState> {
+    if (!msg.text.trim() && !msg.images.length) throw new Error('empty message');
+    const folder = this.get('workFolder');
+    if (!folder) throw new Error('no work folder');
+    if (!this.proc) await this.startProcess(folder);
+    const agent = this.agent!;
+    this.busy = true;
+    this.log.push({ at: new Date().toISOString(), me: true, text: msg.text, images: msg.images.length });
+    this.proc!.stdin!.write(agent.chatInput!(msg));
+    this.changed();
+    return this.state();
+  }
+
+  private async startProcess(folder: string): Promise<void> {
+    const launch = await this.models.launch('important');
+    const agent = this.agents().find((a) => a.id === launch.agent);
+    if (!agent?.chatCommand || !agent.chatInput || !agent.readChat) throw new Error('this agent cannot hold a conversation without its own screen');
+    // A front desk loads none of the agent's MCP servers, so they are not listed for it.
+    const front = this.who.tools ? Object.keys(this.who.tools).map((n) => `mcp__${OWN_SERVER}__${n}`) : undefined;
+    const chosen = front ? [] : this.chosenTools();
+    const known = front ? [] : await this.knownTools(agent, folder);
+    const cmd = await agent.chatCommand({
+      cwd: folder,
+      modelArgs: launch.args,
+      resume: this.get(`${this.who.key}.session`) ?? undefined,
+      ask: { mcpConfig: this.mcpConfig, tool: `mcp__${OWN_SERVER}__ask` },
+      tools: { chosen, known },
+      name: this.who.name,
+      instructions: this.who.instructions?.(),
+      royalOnly: front,
+    });
+    const p = spawn(cmd.file, cmd.args, { cwd: cmd.cwd, env: cmd.env, stdio: ['pipe', 'pipe', 'pipe'] });
+    this.proc = p;
+    this.agent = agent;
+    this.loaded = { chosen: new Set(chosen), leftOut: new Set(known.filter((n) => !chosen.includes(n))) };
+    this.restartAfterTurn = false;
+    p.stdin!.on('error', () => undefined);
+    // Which MCP servers the conversation really has, names and states only.
+    if (agent.chatToolsRequest) p.stdin!.write(agent.chatToolsRequest());
+    // The agent's own complaints, kind only (the first words), never the conversation.
+    p.stderr!.on('data', (c: Buffer) => {
+      const first = c.toString('utf8').split('\n')[0]?.slice(0, 120);
+      if (first) console.error(`[${this.who.tag}] agent: ${first}`);
+    });
+    readline.createInterface({ input: p.stdout! }).on('line', (line) => {
+      for (const ev of agent.readChat!(line)) {
+        if (ev.type === 'tools') {
+          this.onTools(folder, ev.tools);
+          continue;
+        }
+        if (ev.type === 'started') {
+          if (ev.session) this.set(`${this.who.key}.session`, ev.session);
+          if (ev.commands.length) this.set(`${this.who.key}.commands`, JSON.stringify(ev.commands));
+          this.model = ev.model;
+        }
+        if (ev.type === 'done') this.busy = false;
+        this.record(ev);
+        this.emit(`${this.who.events}.event`, ev);
+        if (ev.type === 'started' || ev.type === 'done') this.changed();
+        if (ev.type === 'done' && this.restartAfterTurn && this.proc === p) {
+          this.end();
+          this.changed();
+        }
+      }
+    });
+    p.on('exit', (code) => {
+      if (this.proc !== p) return;
+      this.proc = null;
+      this.busy = false;
+      this.dropAsks('the conversation ended');
+      if (code && code !== 0) {
+        const ev: ChatEvent = { type: 'notice', text: `대화 프로세스가 끝났습니다(${code}). 다음 메시지에서 이어 갑니다.` };
+        this.record(ev);
+        this.emit(`${this.who.events}.event`, ev);
+      }
+      this.changed();
+    });
+  }
+
+  // Stops the reply under way. The process ends; the next message goes on with the same conversation.
+  stop(): IrisState {
+    if (this.proc) {
+      const ev: ChatEvent = { type: 'notice', text: '멈췄습니다. 다음 메시지에서 이어 갑니다.' };
+      this.record(ev);
+      this.emit(`${this.who.events}.event`, ev);
+      this.end();
+    }
+    return this.state();
+  }
+
+  // A new conversation: the old one stays in the agent's own list.
+  reset(): IrisState {
+    this.end();
+    this.set(`${this.who.key}.session`, null);
+    this.log = [];
+    this.changed();
+    return this.state();
+  }
+
+  // The app is closing: the conversation's process goes with it (the conversation can be resumed).
+  shutdown(): void {
+    this.end();
+  }
+
+  // The conversation is over for good (a board folded or done): its process,
+  // approval socket and config file go. What the agent keeps of it stays there.
+  close(): void {
+    this.end();
+    this.server.close();
+    fs.rmSync(this.socket, { force: true });
+    fs.rmSync(this.mcpConfig, { force: true });
+  }
+
+  // Whether a reply is under way.
+  isBusy(): boolean {
+    return this.busy;
+  }
+
+  // What the last conversation in this run of the app reported about its MCP servers.
+  seenTools(): FoundTool[] | null {
+    return this.seen;
+  }
+
+  // The MCP servers the agent has in this folder, as last seen: by listMcp the
+  // first time (it checks each server, a few seconds), then by each
+  // conversation's own report. Royal's own tool is not one of them.
+  private async knownTools(agent: AgentPlugin, folder: string): Promise<string[]> {
+    const saved = this.get(`mcp.known:${folder}`);
+    if (saved) {
+      try {
+        return JSON.parse(saved) as string[];
+      } catch {
+        // read again below
+      }
+    }
+    const listed = agent.listMcp ? (await agent.listMcp(folder).catch(() => [] as FoundTool[])).map((t) => t.name) : [];
+    const names = [...new Set(listed)].filter((n) => n !== OWN_SERVER).sort();
+    this.set(`mcp.known:${folder}`, JSON.stringify(names));
+    return names;
+  }
+
+  // The conversation's own list of its MCP servers. The names add to what is
+  // known for the folder, for the next start. A server neither chosen nor left
+  // out (added since the last look) is left out from the next message on: the
+  // process ends after the reply under way, and the next message goes on with
+  // the same conversation with that server named.
+  private onTools(folder: string, tools: FoundTool[]): void {
+    if (this.who.tools) return; // a front desk has Royal's server only
+    this.seen = tools.filter((t) => t.name !== OWN_SERVER);
+    const names = this.seen.map((t) => t.name);
+    let known: string[] = [];
+    try {
+      known = JSON.parse(this.get(`mcp.known:${folder}`) ?? '[]') as string[];
+    } catch {
+      known = [];
+    }
+    this.set(`mcp.known:${folder}`, JSON.stringify([...new Set([...known, ...names])].sort()));
+    const l = this.loaded;
+    if (!l) return;
+    const fresh = names.filter((n) => !l.chosen.has(n) && !l.leftOut.has(n));
+    if (!fresh.length) return;
+    const ev: ChatEvent = { type: 'notice', text: `고르지 않은 도구가 붙어 있어 다음 메시지부터 뺍니다: ${fresh.join(', ')}` };
+    this.record(ev);
+    this.emit(`${this.who.events}.event`, ev);
+    if (this.busy) this.restartAfterTurn = true;
+    else {
+      this.end();
+      this.changed();
+    }
+  }
+
+  private end(): void {
+    const p = this.proc;
+    if (!p) return;
+    this.proc = null;
+    this.loaded = null;
+    this.restartAfterTurn = false;
+    this.busy = false;
+    this.dropAsks('the conversation was stopped');
+    p.stdin?.end();
+    p.kill('SIGINT');
+    setTimeout(() => {
+      if (p.exitCode === null) p.kill('SIGKILL');
+    }, 3000).unref();
+  }
+
+  // ---- Approvals and questions
+
+  private onAsk(c: net.Socket): void {
+    let buf = '';
+    c.on('data', (d) => {
+      buf += d.toString('utf8');
+      const nl = buf.indexOf('\n');
+      if (nl === -1) return;
+      let msg: { token?: string; request?: Record<string, unknown>; call?: { name?: unknown; arguments?: unknown } };
+      try {
+        msg = JSON.parse(buf.slice(0, nl));
+      } catch {
+        return void c.destroy();
+      }
+      if (msg.token !== this.token) return void c.destroy();
+      if (msg.call) return void this.onCall(c, msg.call);
+      if (!msg.request) return void c.destroy();
+      const req = msg.request;
+      const tool = String(req.tool_name ?? '');
+      const input = (req.input ?? {}) as Record<string, unknown>;
+      const id = this.nextAsk++;
+      const ask: Ask =
+        tool === 'AskUserQuestion' && Array.isArray(input.questions)
+          ? { id, kind: 'question', tool, summary: '', questions: input.questions as Ask['questions'] }
+          : { id, kind: 'permission', tool, summary: askSummary(tool, input) };
+      this.asks.set(id, { ask, request: input, reply: (a) => c.end(`${JSON.stringify(a)}\n`) });
+      c.on('close', () => {
+        if (this.asks.delete(id)) this.changed();
+      });
+      this.emit(`${this.who.events}.ask`, ask);
+      this.changed();
+    });
+    c.on('error', () => undefined);
+  }
+
+  // One of Royal's own tools (a front desk's), called by the agent: the answer is text for it.
+  private onCall(c: net.Socket, call: { name?: unknown; arguments?: unknown }): void {
+    const run = typeof call.name === 'string' ? this.who.tools?.[call.name] : undefined;
+    const args = call.arguments && typeof call.arguments === 'object' ? (call.arguments as Record<string, unknown>) : {};
+    if (!run) return void c.end(`${JSON.stringify({ error: 'no such tool' })}\n`);
+    Promise.resolve()
+      .then(() => run(args))
+      .then(
+        (text) => c.end(`${JSON.stringify({ text })}\n`),
+        (e: unknown) => c.end(`${JSON.stringify({ error: (e as Error).message })}\n`),
+      );
+  }
+
+  // News on this conversation's screen that the agent does not see (a board's news on Iris's).
+  notice(ev: ChatEvent): void {
+    this.record(ev);
+    this.emit(`${this.who.events}.event`, ev);
+  }
+
+  // The person's answer: allow or deny a call, or the chosen labels for each question.
+  answer(id: number, allow: boolean, answers?: Record<string, string>, message?: string): IrisState {
+    const a = this.asks.get(id);
+    if (!a) throw new Error('no such question');
+    this.asks.delete(id);
+    if (!allow) a.reply({ behavior: 'deny', message: message || 'The person declined.' });
+    else if (a.ask.kind === 'question') a.reply({ behavior: 'allow', updatedInput: { ...a.request, answers: answers ?? {} } });
+    else a.reply({ behavior: 'allow', updatedInput: a.request });
+    this.changed();
+    return this.state();
+  }
+
+  private dropAsks(why: string): void {
+    for (const a of this.asks.values()) a.reply({ behavior: 'deny', message: why });
+    this.asks.clear();
+  }
+}
+
+// One line about what a call would do, for the person to decide on.
+function askSummary(tool: string, input: Record<string, unknown>): string {
+  const s = (v: unknown): string => (typeof v === 'string' ? v : '');
+  const line = s(input.command) || s(input.file_path) || s(input.notebook_path) || s(input.url) || s(input.pattern) || s(input.description) || s(input.prompt);
+  return (line || JSON.stringify(input)).slice(0, 600);
+}
+
+// The class was the Iris conversation first; boards (판) use it too.
+export { AgentChat as IrisChat };

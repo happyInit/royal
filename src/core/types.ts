@@ -1,0 +1,261 @@
+// Shared shapes between the core, the shell and the UI.
+
+export interface Command {
+  file: string;
+  args: string[];
+  cwd: string;
+  env: Record<string, string>;
+}
+
+export interface Install {
+  path: string;
+  realPath: string;
+  version: string;
+  source: string;
+}
+
+export interface Detection {
+  // In search order: the login shell's PATH first, then the usual folders.
+  installs: Install[];
+  // The first one found.
+  selected: Install | null;
+  checkedAt: string;
+}
+
+export type AuthState = 'loggedIn' | 'loggedOut' | 'unknown';
+
+// Sign-in state only. Account, organization and token fields are never kept.
+export interface AuthStatus {
+  state: AuthState;
+  method?: string;
+  expiresAt?: string;
+  detail?: string;
+  checkedAt: string;
+}
+
+export interface SessionOptions {
+  cwd: string;
+  // Built-in tools the session may use. Undefined means the agent's own default.
+  tools?: string[];
+}
+
+export interface RoyalRules {
+  appendSystemPrompt?: string;
+}
+
+export interface RoyalTools {
+  mcpConfigPath: string;
+}
+
+// An MCP server the agent already has, by name only. Its command, address and
+// keys stay with the agent.
+export interface FoundTool {
+  name: string;
+  state: 'ok' | 'auth' | 'failed' | 'pending' | 'off' | 'unknown';
+}
+
+// The two kinds of work the model window sets. Royal sorts its own work into
+// them: making lists and summing up content are simple (listing sources,
+// describing them); work that needs judgment is important (Iris's decisions,
+// the work of a hand's session).
+export type WorkKind = 'simple' | 'important';
+
+// What a run is launched with. Left out: the agent's own default.
+export interface ModelPick {
+  model?: string;
+  effort?: string;
+}
+
+// A model an agent offers, by the name its launcher takes.
+export interface ModelOption {
+  id: string;
+  label: string;
+  note?: string;
+  // The effort levels it takes, lowest first.
+  efforts: string[];
+  // A fixed version (not a name that moves to each new model).
+  fixed?: boolean;
+}
+
+// What the model window shows for one agent.
+export interface ModelMenu {
+  models: ModelOption[];
+  // The agent's suggestion for each kind of work.
+  suggested: Record<WorkKind, ModelPick>;
+  // Set on this computer and stronger than a pick made in Royal (for example
+  // an environment variable that fixes the effort level).
+  overriddenBy: string[];
+  // Where the list and the suggestion come from.
+  source: string;
+}
+
+// An agent plugin keeps five promises. Step 1 fills the first two.
+export interface AgentPlugin {
+  readonly id: string;
+  readonly name: string;
+  readonly publisher: string;
+  // 1. Find the agent on this computer, install it with its maker's official
+  //    installer when it is missing, and start a session with it.
+  detect(): Promise<Detection>;
+  installCommand(): Promise<Command>;
+  sessionCommand(opts: SessionOptions): Promise<Command>;
+  // 2. Report sign-in state and open the agent's own sign-in flow.
+  authStatus(): Promise<AuthStatus>;
+  loginCommand(): Promise<Command>;
+  // 3. Apply Royal rules to a session (step 2).
+  ruleArgs?(rules: RoyalRules): string[];
+  // 4. Attach Royal tools to a session (step 2), and list the MCP servers the
+  //    agent already has for a folder, so a hand can pick which ones to load.
+  toolArgs?(tools: RoyalTools): string[];
+  listMcp?(cwd: string): Promise<FoundTool[]>;
+  // 5. Offer its models and effort levels (the model window), and turn a pick
+  //    into launch arguments. A pick is given at launch only: nothing is
+  //    changed inside a running session.
+  modelMenu?(): Promise<ModelMenu>;
+  modelArgs?(pick: ModelPick): string[];
+  // 6. Run one piece of Royal's own work without a screen, and read the plan's
+  //    usage. Royal hands the run everything as text: the run gets no tools and
+  //    no MCP servers, so it cannot open a file or reach anything itself, and
+  //    it is not kept in the agent's own session list.
+  workCommand?(opts: WorkOptions): Promise<Command>;
+  readWork?(stdout: string): WorkResult;
+  usageCommand?(cwd: string): Promise<Command>;
+  readUsage?(stdout: string): PlanUsage;
+  // 7. A conversation without the agent's own screen, drawn by Royal (the
+  //    Iris window). One process per conversation: messages go in on stdin,
+  //    events come out on stdout, line by line. Approvals reach Royal through
+  //    a small MCP tool Royal runs, so a person answers them on Royal's screen.
+  chatCommand?(opts: ChatOptions): Promise<Command>;
+  chatInput?(msg: ChatMessage): string;
+  readChat?(line: string): ChatEvent[];
+  // The line that asks a running conversation which MCP servers it has. The
+  // answer comes back through readChat as a 'tools' event (names and state only).
+  chatToolsRequest?(): string;
+}
+
+// What a conversation loads. Everything the person chose on the first-run
+// screen is used; the agent's tools that were not chosen are left out. The
+// plugin turns this into launch arguments, and also keeps the session inside
+// Royal: no messages from other sessions, and none of the agent's own tools
+// that reach other sessions, the cloud or a schedule (Royal holds those).
+export interface ChatTools {
+  // The MCP servers the person chose, by the names listMcp gives.
+  chosen: string[];
+  // The MCP servers the agent was last seen to have in the work folder.
+  known: string[];
+}
+
+export interface ChatOptions {
+  // The work folder the person set (its rules and hooks apply to the conversation).
+  cwd: string;
+  modelArgs: string[];
+  // The conversation to go on with, if any.
+  resume?: string;
+  // Royal's approval tool: an MCP config file and the tool's full name.
+  ask?: { mcpConfig: string; tool: string };
+  tools: ChatTools;
+  // What Royal calls the session (Iris, a board's name), told to it at start.
+  name: string;
+  // Royal's instructions added to the agent's own (a board's way of working).
+  instructions?: string;
+  // A front desk (Iris), which does no work itself: none of the agent's own
+  // tools and none of its MCP servers, only Royal's tools named here (full
+  // names), which run without asking.
+  royalOnly?: string[];
+}
+
+export interface ChatMessage {
+  text: string;
+  images: { mediaType: string; data: string }[];
+}
+
+// What Royal draws of a conversation. Text stays on this computer: it is shown,
+// never logged.
+export type ChatEvent =
+  | { type: 'started'; session: string; model: string | null; commands: string[] }
+  | { type: 'delta'; text: string }
+  | { type: 'text'; text: string }
+  | { type: 'thinking'; text: string }
+  | { type: 'tool'; id: string; name: string; summary: string }
+  | { type: 'toolResult'; id: string; error: boolean; text: string }
+  | { type: 'done'; ok: boolean; costUsd: number | null; error?: string }
+  | { type: 'notice'; text: string }
+  // The plan's usage (/usage): its limits as numbers, and the agent's own text.
+  | { type: 'usage'; rows: UsageRow[]; text: string }
+  // The answer to chatToolsRequest. For the core only; the window never gets it.
+  | { type: 'tools'; tools: FoundTool[] }
+  // News of a board on Iris's screen (the live board). Royal writes it; the agent never sees it.
+  | { type: 'board'; id: number; title: string; text: string };
+
+// One limit of the plan's usage, from the agent's report (not from its text).
+export interface UsageRow {
+  label: string;
+  percent: number;
+  resetsAt: string | null;
+  // The agent marks it as near or past its limit.
+  warn: boolean;
+}
+
+export interface WorkOptions {
+  // An empty folder of Royal's: no project settings, hooks or instructions of
+  // the person's folders apply, and no session board sees the run.
+  cwd: string;
+  // From modelArgs: the model and effort level for this kind of work.
+  modelArgs: string[];
+  // Royal's instructions for the run, added to the agent's own.
+  instructions: string;
+}
+
+export interface WorkResult {
+  ok: boolean;
+  text: string;
+  // The agent's own count: a local estimate in dollars, and all tokens.
+  costUsd: number | null;
+  tokens: number | null;
+  error?: string;
+}
+
+// The plan's weekly usage as the agent reports it (whole percents). null: none
+// given (for example with an API key, which has no weekly limit).
+export interface PlanUsage {
+  weekPercent: number | null;
+  resetsAt: string | null;
+}
+
+export interface PluginInfo {
+  id: string;
+  name: string;
+  publisher: string;
+  // Registered: the user pressed the agent's button. Sign-in state is read and
+  // terminals are opened only for registered agents.
+  attached: boolean;
+}
+
+// 'aws-login' is the aws tool's own sign-in for one IAM Identity Center
+// session (named in `login`), 'gh-login' the gh tool's own sign-in for one
+// host (named in `login`); the others belong to an agent plugin.
+export type TerminalKind = 'session' | 'login' | 'install' | 'aws-login' | 'gh-login';
+
+// A sign-in of something the person chose on the first-run screen, for the
+// login list (12-21, the person: the list shows the state, and a signed-out
+// one is signed in again by pressing). State only: no account, no token.
+export interface LoginRow {
+  id: string;
+  group: 'github' | 'aws' | 'mcp';
+  name: string;
+  state: 'ok' | 'out' | 'unknown';
+  note?: string;
+  // How to sign in again from Royal: the gh or aws tool's own sign-in, or the
+  // agent's own screen in the work folder (its MCP menu signs a tool in).
+  login?: { kind: 'gh-login' | 'aws-login' | 'session'; arg: string };
+}
+
+export interface TerminalOpenParams {
+  id: string;
+  kind: TerminalKind;
+  plugin: string;
+  cwd?: string;
+  login?: string;
+  cols: number;
+  rows: number;
+}
