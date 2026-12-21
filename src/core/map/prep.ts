@@ -367,7 +367,15 @@ export interface ScanStats {
   keyPositions: number;
   definitions: number;
   skipped: { doc: number; lock: number; test: number };
+  // Comment lines passed over: prose, where a name is only mentioned.
+  comments: number;
 }
+
+// A line that is a comment: prose in a file, not a field or a statement.
+// Where a name is only mentioned in words it is no pointer (the sorting's
+// own rule); what a file says in words is the reading agent's to cite.
+const COMMENT_LINE = /^\s*(#|\/\/|\/\*|\*(\s|\/|$)|<!--)/;
+const SQL_COMMENT = /^\s*--/;
 
 const esc = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
@@ -377,7 +385,7 @@ const esc = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 // defines it; the item a line belongs to is no pointer to itself; nor is the
 // place's own name or the names it is deployed as (self).
 export function scan(texts: Map<string, string>, ranges: Map<string, Range[]>, index: NameIndex, self: Set<string>): { cands: Cand[]; stats: ScanStats } {
-  const stats: ScanStats = { lines: 0, pairs: 0, keyPositions: 0, definitions: 0, skipped: { doc: 0, lock: 0, test: 0 } };
+  const stats: ScanStats = { lines: 0, pairs: 0, keyPositions: 0, definitions: 0, skipped: { doc: 0, lock: 0, test: 0 }, comments: 0 };
   const cands: Cand[] = [];
   const own = new Set([...self].map((s) => s.toLowerCase()));
   for (const [file, text] of texts) {
@@ -394,9 +402,14 @@ export function scan(texts: Map<string, string>, ranges: Map<string, Range[]>, i
       continue;
     }
     const rs = ranges.get(file) ?? [];
+    const sql = /\.sql$/i.test(file);
     text.split('\n').forEach((line, i) => {
       const ln = i + 1;
       if (line.length > 2000 || isMark(line)) return; // minified code or data, or the program's own mark
+      if (COMMENT_LINE.test(line) || (sql && SQL_COMMENT.test(line))) {
+        stats.comments++;
+        return;
+      }
       const inside = rs.filter((r) => r.from <= ln && ln <= r.to);
       const found = new Map<string, Target[]>();
       for (const m of line.matchAll(/[A-Za-z0-9_./-]+/g)) {
@@ -435,11 +448,15 @@ export function scan(texts: Map<string, string>, ranges: Map<string, Range[]>, i
 // What a value's place in its file looks like: for YAML, the document's kind
 // and the key path (list positions folded); otherwise the format and the key
 // the line sets (for Terraform, with the kind of block it is in).
+// The shape of a line that sets no field (text, a script line): such lines
+// are not alike by where they sit, so they are asked about by name, as code is.
+export const FREE = '(글 줄)';
+
 export function shapesOf(file: string, text: string, ranges: Range[] | undefined): (line: number) => string {
   const lower = file.toLowerCase();
   const ext = lower.includes('.') ? lower.slice(lower.lastIndexOf('.') + 1) : (lower.split('/').pop() ?? '');
   const lines = text.split('\n');
-  const keyOf = (line: number): string => /^\s*-?\s*["']?([A-Za-z0-9_.-]+)["']?\s*[:=]/.exec(lines[line - 1] ?? '')?.[1] ?? '(글 줄)';
+  const keyOf = (line: number): string => /^\s*-?\s*["']?([A-Za-z0-9_.-]+)["']?\s*[:=]/.exec(lines[line - 1] ?? '')?.[1] ?? FREE;
   if (/^ya?ml$/.test(ext)) {
     const at = new Map<number, string>();
     try {
@@ -459,6 +476,9 @@ export function shapesOf(file: string, text: string, ranges: Range[] | undefined
           else if (isScalar(node) && node.range) {
             const l = lc.linePos(node.range[0]).line;
             if (!at.has(l)) at.set(l, `${kind || '-'} ${p.replace(/^\./, '')}`);
+            // The lines of a block of text or script held in one value are no fields.
+            const end = lc.linePos(Math.max(node.range[0], node.range[1] - 1)).line;
+            for (let k = l + 1; k <= end; k++) if (!at.has(k)) at.set(k, FREE);
           }
         };
         walk(doc.contents, '', 0);
@@ -533,10 +553,12 @@ export function units(cands: Cand[], texts: Map<string, string>, ranges: Map<str
     return f(line);
   };
   for (const c of cands) {
-    const code = CODE_FILE.test(c.file);
+    const sk = CODE_FILE.test(c.file) ? null : shape(c.file, c.line);
+    // Code, and a line of a config file that sets no field, is asked about once per name.
+    const code = sk === null || sk.endsWith(FREE);
     for (const n of c.names) {
       const kinds = [...new Set(n.targets.map((t) => t.kind))].sort().join('/');
-      const key = code ? `name ${n.name}` : `shape ${shape(c.file, c.line)} → ${kinds}`;
+      const key = code ? `name ${n.name}` : `shape ${sk} → ${kinds}`;
       const u = out.get(key) ?? { type: code ? 'name' : 'shape', key, members: [], examples: [] };
       u.members.push({ file: c.file, line: c.line, name: n.name, targets: n.targets });
       out.set(key, u);

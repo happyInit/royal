@@ -96,6 +96,7 @@ const ops = repo('gitops', {
   'apps/payments.yaml': 'apiVersion: v1\nkind: Service\nmetadata:\n  name: payments-api\nspec:\n  ports:\n    - port: 8080\n',
   'apps/route.yaml': 'apiVersion: networking.istio.io/v1\nkind: VirtualService\nmetadata:\n  name: shop-route\nspec:\n  http:\n    - route:\n        - destination:\n            host: svc-a\n    - route:\n        - destination:\n            host: payments-api\n',
   'apps/key.yaml': `apiVersion: v1\nkind: Secret\nmetadata:\n  name: shop-key\ndata:\n  password: ${SECRETMARK}\n`,
+  'apps/hook.yaml': '# payments-api gets the call below\napiVersion: batch/v1\nkind: Job\nmetadata:\n  name: charge-hook\nspec:\n  template:\n    spec:\n      containers:\n        - name: run\n          image: registry.example.invalid/team/hook:1.0\n          args:\n            - |\n              curl -s http://payments-api:8080/hook\n',
   'apps/sweep.yaml': 'apiVersion: batch/v1\nkind: Job\nmetadata:\n  name: nightly-sweep\n  namespace: default\nspec:\n  template:\n    spec:\n      restartPolicy: Never\n',
   'cluster/namespaces.yaml': 'apiVersion: v1\nkind: Namespace\nmetadata:\n  name: default\n---\napiVersion: v1\nkind: Namespace\nmetadata:\n  name: shop-data\n',
   '.env': `TOKEN=${ENVMARK}\n`,
@@ -169,7 +170,9 @@ try {
 
   const folders = readFileSync(join(rec, 'folders'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
   const opsFolder = folders.find((f) => f.files.includes('apps/route.yaml'));
-  expect('the config folder: no value file, no agent settings, the other files', opsFolder.files, ['README.md', 'apps/key.yaml', 'apps/payments.yaml', 'apps/route.yaml', 'apps/svc-a.yaml', 'apps/sweep.yaml', 'cluster/namespaces.yaml']);
+  expect('the config folder: no value file, no agent settings, the other files', opsFolder.files, ['README.md', 'apps/hook.yaml', 'apps/key.yaml', 'apps/payments.yaml', 'apps/route.yaml', 'apps/svc-a.yaml', 'apps/sweep.yaml', 'cluster/namespaces.yaml']);
+  expect('a comment line is no candidate', sort.some((r) => r.input.includes('apps/hook.yaml:1\n')), false);
+  expect('a line of a script held in a value is asked by name, not grouped as a shape', sort.some((r) => /코드의 이름 묶음: 'payments-api'[^]*?apps\/hook\.yaml:14/.test(r.input)), true);
   expect('a namespace every cluster has is no candidate (the Job in default is not tied to that file)', sort.some((r) => /Namespace default\b/.test(r.input)), false);
   const all = folders.map((f) => f.text).join('\n') + runs.map((r) => r.input).join('\n');
   expect('no secret value reached an agent (Secret blanked, value file left out, token masked)', [SECRETMARK, ENVMARK, GH].map((s) => all.includes(s)), [false, false, false]);
@@ -181,7 +184,8 @@ try {
   expect('finding an item by name', `${payments?.where} ${payments?.part}`, 'gitops apps/payments.yaml');
   const card = await call('map.item', { id: payments.id });
   const froms = card.in.map((l) => `${l.other?.kind} ${l.other?.name} ${l.origin} ${l.evidence?.where}:${l.evidence?.part}:${l.evidence?.line}`).sort();
-  expect('what leans on the service: the route (decided), the code repo (decided once for the name) and its README (a document says)', froms, [
+  expect('what leans on the service: the route (decided), the script line in a Job and the code repo (decided once for the name), and its README (a document says)', froms, [
+    'Job charge-hook ai gitops:apps/hook.yaml:14',
     'Repository svc-a ai svc-a:src/client.ts:1',
     'Repository svc-a doc svc-a:README.md:2',
     'VirtualService shop-route ai gitops:apps/route.yaml:12',
