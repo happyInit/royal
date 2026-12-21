@@ -118,6 +118,12 @@ export interface AgentPlugin {
   //    no MCP servers, so it cannot open a file or reach anything itself, and
   //    it is not kept in the agent's own session list.
   workCommand?(opts: WorkOptions): Promise<Command>;
+  // The same kind of run that may also read the folder it starts in (the
+  // map): the agent's own file tools that only read, and no others, kept
+  // inside that folder; none of the folder's own settings or hooks apply; room
+  // for several turns. The plugin picks the tools, since only it knows which
+  // of its tools only read. Its answer is read with readWork.
+  readCommand?(opts: ReadOptions): Promise<Command>;
   readWork?(stdout: string): WorkResult;
   usageCommand?(cwd: string): Promise<Command>;
   readUsage?(stdout: string): PlanUsage;
@@ -204,6 +210,14 @@ export interface WorkOptions {
   modelArgs: string[];
   // Royal's instructions for the run, added to the agent's own.
   instructions: string;
+}
+
+// A reading run (readCommand). Here cwd is the folder the run may read: a copy
+// Royal made of what it may see (secret values blanked), never the person's
+// own folder.
+export interface ReadOptions extends WorkOptions {
+  // How many turns it may take to look around before it answers (1 to 50).
+  maxTurns: number;
 }
 
 export interface WorkResult {

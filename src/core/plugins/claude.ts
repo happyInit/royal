@@ -5,7 +5,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import * as readline from 'node:readline';
 import { userEnv } from '../env';
-import type { AgentPlugin, AuthStatus, ChatEvent, ChatMessage, ChatOptions, ChatTools, Command, FoundTool, ModelMenu, ModelOption, ModelPick, PlanUsage, SessionOptions, UsageRow, WorkOptions, WorkResult } from '../types';
+import type { AgentPlugin, AuthStatus, ChatEvent, ChatMessage, ChatOptions, ChatTools, Command, FoundTool, ModelMenu, ModelOption, ModelPick, PlanUsage, ReadOptions, SessionOptions, UsageRow, WorkOptions, WorkResult } from '../types';
 import { CliAgent, compareVersions, installScript, run, usualPlaces, VERSION_RE, type Candidate } from './common';
 
 const BIN = process.platform === 'win32' ? 'claude.exe' : 'claude';
@@ -27,6 +27,10 @@ const ALONE = ['--settings', JSON.stringify({ crossSessionInbound: 'refuse' })];
 // (code.claude.com/docs/en/permissions). Names as the agent's start message
 // lists them (2.1.325); a name the agent does not have is no matter.
 const OUTSIDE_TOOLS = ['SendMessage', 'ListAgents', 'RemoteTrigger', 'Workflow', 'SendToProject', 'SendToProjectContext', 'CronCreate', 'CronDelete', 'CronList', 'ScheduleWakeup', 'PushNotification', 'DesignSync', 'EnterWorktree', 'ExitWorktree'];
+
+// The agent's file tools that only read: open a file, search inside files,
+// list files by name. A reading run (readCommand) gets these and no others.
+const READ_TOOLS = ['Read', 'Grep', 'Glob'];
 
 // The part of an MCP tool's name that names its server: characters other than
 // letters, digits, _ and - become _ (code.claude.com/docs/en/permissions,
@@ -299,16 +303,19 @@ export class ClaudePlugin extends CliAgent implements AgentPlugin {
   }
 
   // The flags every run of Royal's own work gets (code.claude.com/docs/en/cli-reference):
-  // `--tools ""` takes every built-in tool away and `--strict-mcp-config` with
-  // no config starts no MCP server, so the run answers only from the text it
-  // is given. `--no-session-persistence` keeps it out of the session list.
-  // `--permission-prompts none` (2.1.259 and later) denies anything that would
-  // wait for a person instead of waiting. Messages from other sessions are refused.
-  private async quiet(): Promise<{ file: string; args: string[] }> {
+  // `--tools ""` takes every built-in tool away (a reading run gets the read
+  // tools instead), `--strict-mcp-config` with no config starts no MCP server,
+  // and ENABLE_CLAUDEAI_MCP_SERVERS=false fetches no claude.ai connector
+  // (code.claude.com/docs/en/mcp; --tools leaves MCP tools as they are), so
+  // the run works only from what it is given. `--no-session-persistence` keeps
+  // it out of the session list. `--permission-prompts none` (2.1.259 and
+  // later) denies anything that would wait for a person instead of waiting.
+  // Messages from other sessions are refused.
+  private async quiet(tools: string[] = []): Promise<{ file: string; args: string[]; env: Record<string, string> }> {
     const inst = await this.current();
-    const args = ['--no-session-persistence', '--tools', '', '--strict-mcp-config', ...ALONE];
+    const args = ['--no-session-persistence', '--tools', tools.join(','), '--strict-mcp-config', ...ALONE];
     if (compareVersions(inst.version, '2.1.259') >= 0) args.push('--permission-prompts', 'none');
-    return { file: inst.path, args };
+    return { file: inst.path, args, env: { ...(await userEnv()), ENABLE_CLAUDEAI_MCP_SERVERS: 'false' } };
   }
 
   // Headless mode (code.claude.com/docs/en/headless): the prompt comes on
@@ -319,7 +326,26 @@ export class ClaudePlugin extends CliAgent implements AgentPlugin {
       file: q.file,
       args: ['-p', '--output-format', 'json', '--max-turns', '1', ...q.args, '--append-system-prompt', opts.instructions, ...opts.modelArgs],
       cwd: opts.cwd,
-      env: await userEnv(),
+      env: q.env,
+    };
+  }
+
+  // A run that may read the folder it starts in (the map): what quiet() gives,
+  // with the read tools and no others, room to look around for several turns,
+  // and --restricted (cli-reference): no user, project or local settings file
+  // is read, so the folder's own settings and hooks never apply, the file
+  // tools stay inside the working folder, and the tools that run commands or
+  // code stay off. Royal's own --settings (ALONE) still applies. A Claude Code
+  // too old for --restricted stops at its flags and the run fails, so nothing
+  // runs with less.
+  async readCommand(opts: ReadOptions): Promise<Command> {
+    if (!Number.isInteger(opts.maxTurns) || opts.maxTurns < 1 || opts.maxTurns > 50) throw new Error('maxTurns must be 1 to 50');
+    const q = await this.quiet(READ_TOOLS);
+    return {
+      file: q.file,
+      args: ['-p', '--restricted', '--output-format', 'json', '--max-turns', String(opts.maxTurns), ...q.args, '--append-system-prompt', opts.instructions, ...opts.modelArgs],
+      cwd: opts.cwd,
+      env: q.env,
     };
   }
 

@@ -61,8 +61,13 @@ export interface MapState {
   lines: { total: number; doc: number; file: number; ai: number; shape: number; several: number; outside: number };
   parts: number;
   failed: number;
-  // This start by the agent's own count.
-  spent: { calls: number; turns: number; costUsd: number; masked: number };
+  // This start by the agent's own count. ms is the runs' own time added up
+  // (waiting for a free run not counted), apiMs the part of it the agent says
+  // it waited on the model, outTokens what the model wrote, limited the runs
+  // a limit turned away.
+  spent: { calls: number; turns: number; costUsd: number; masked: number; ms: number; apiMs: number; outTokens: number; limited: number };
+  // Runs at once.
+  atOnce: number;
   week: { start: number | null; now: number | null; resetsAt: string | null };
   weekStop: number;
   agent: string | null;
@@ -106,9 +111,16 @@ export interface MapItem {
   inTotal: number;
 }
 
-const AT_ONCE = 3;
-// Places side by side in a sort step (their cards share the AT_ONCE runs).
-const SORT_PLACES = 2;
+// Runs at once. A check may try another number (ROYAL_MAP_AT_ONCE, 1 to 16).
+const AT_ONCE = Math.min(16, Math.max(1, Math.trunc(Number(process.env.ROYAL_MAP_AT_ONCE)) || 3));
+// Places side by side in a sort step. Their cards share the AT_ONCE runs, and
+// most places have few cards (code repos: 3 on average), so as many places as
+// runs keep every run busy.
+const SORT_PLACES = AT_ONCE;
+// An answer saying a limit (the plan's, or a busy server) turned the run away.
+// Only told apart and counted; the answer itself is never logged.
+const LIMITED = /rate[ _-]?limit|usage limit|limit reached|\b429\b|overloaded|\b529\b/i;
+const failKind = (r: WorkResult): string => (LIMITED.test(r.text) ? 'limited' : (r.error ?? 'failed'));
 const BROWSE_MS = 12 * 60_000;
 const CARD_MS = 4 * 60_000;
 const BROWSE_TURNS = 45;
@@ -141,28 +153,6 @@ function runCmd(cmd: Command, input: string, ms: number): Promise<{ code: number
     p.stdin.on('error', () => undefined);
     p.stdin.end(input);
   });
-}
-
-// The run that reads a place's folder: the agent's own headless work command
-// (no MCP server, no session kept, nothing waits for a person, no messages
-// from other sessions), with three file tools instead of none, confined to the
-// folder it starts in (--restricted: no settings files are read, so a repo's
-// own settings and hooks never apply, and file tools stay in the working
-// folder; code.claude.com/docs/en/cli-reference), with room for several turns
-// and no claude.ai connectors. Until the agent plugin offers such a run itself
-// (asked of its owner), only the Claude plugin's command is taken, and only
-// when it has every flag this relies on.
-export function readOnlyCommand(cmd: Command, agent: string, turns: number): Command {
-  if (agent !== 'claude') throw new Error('this agent cannot read for the map');
-  const a = [...cmd.args];
-  const tools = a.indexOf('--tools');
-  const max = a.indexOf('--max-turns');
-  const need = ['--strict-mcp-config', '--no-session-persistence', '--permission-prompts'];
-  if (a[0] !== '-p' || tools === -1 || a[tools + 1] !== '' || max === -1 || need.some((f) => !a.includes(f))) throw new Error('unexpected work command');
-  a[tools + 1] = 'Read,Grep,Glob';
-  a[max + 1] = String(turns);
-  a.splice(1, 0, '--restricted');
-  return { ...cmd, args: a, env: { ...cmd.env, ENABLE_CLAUDEAI_MCP_SERVERS: 'false' } };
 }
 
 // The one JSON object in an answer; anything around it is dropped. The
@@ -206,12 +196,15 @@ const str = (v: unknown, max = 300): string => (typeof v === 'string' ? v.trim()
 const arr = (v: unknown): Record<string, unknown>[] => (Array.isArray(v) ? v.filter((x): x is Record<string, unknown> => !!x && typeof x === 'object') : []);
 const int = (v: unknown): number | null => (typeof v === 'number' && Number.isInteger(v) ? v : typeof v === 'string' && /^\d+$/.test(v) ? Number(v) : null);
 
-function turnsOf(stdout: string): number {
+// What the agent's last line says of its own run (turns, the time it waited
+// on the model, what the model wrote), where it says so; else nothing.
+function runInfo(stdout: string): { turns: number; apiMs: number; outTokens: number } {
+  const num = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
   try {
-    const o = JSON.parse(stdout.trim().split('\n').pop() ?? '') as { num_turns?: unknown };
-    return typeof o.num_turns === 'number' ? o.num_turns : 0;
+    const o = JSON.parse(stdout.trim().split('\n').pop() ?? '') as { num_turns?: unknown; duration_api_ms?: unknown; usage?: { output_tokens?: unknown } };
+    return { turns: num(o.num_turns), apiMs: num(o.duration_api_ms), outTokens: num(o.usage?.output_tokens) };
   } catch {
-    return 0;
+    return { turns: 0, apiMs: 0, outTokens: 0 };
   }
 }
 
@@ -319,7 +312,7 @@ export class MapWork {
       running: false, held: false, blocked: null,
       places: { total: 0, config: 0, browsed: 0, sorted: 0, configBrowsed: 0, configSorted: 0 },
       now: [], run: { done: 0, total: 0 }, lines: { total: 0, doc: 0, file: 0, ai: 0, shape: 0, several: 0, outside: 0 }, parts: 0, failed: 0,
-      spent: { calls: 0, turns: 0, costUsd: 0, masked: 0 }, week: { start: null, now: null, resetsAt: null }, weekStop: WEEK_STOP, agent: null, model: null,
+      spent: { calls: 0, turns: 0, costUsd: 0, masked: 0, ms: 0, apiMs: 0, outTokens: 0, limited: 0 }, week: { start: null, now: null, resetsAt: null }, weekStop: WEEK_STOP, agent: null, model: null, atOnce: AT_ONCE,
     };
   }
 
@@ -449,7 +442,7 @@ export class MapWork {
       return this.state();
     }
     const agent = this.agents().find((a) => a.id === launch.agent);
-    if (!agent?.workCommand || !agent.readWork) {
+    if (!agent?.workCommand || !agent.readCommand || !agent.readWork) {
       this.st.blocked = '이 에이전트는 화면 없이 일을 돌리지 못합니다.';
       return this.state();
     }
@@ -463,7 +456,7 @@ export class MapWork {
     Object.assign(this.st, {
       running: true, failed: 0, agent: agent.id, run: { done: 0, total: jobs.length },
       model: launch.args.includes('--model') ? (launch.args[launch.args.indexOf('--model') + 1] ?? null) : null,
-      spent: { calls: 0, turns: 0, costUsd: 0, masked: 0 }, startedAt: new Date().toISOString(), endedAt: undefined,
+      spent: { calls: 0, turns: 0, costUsd: 0, masked: 0, ms: 0, apiMs: 0, outTokens: 0, limited: 0 }, startedAt: new Date().toISOString(), endedAt: undefined,
       week: { start: null, now: null, resetsAt: null },
     });
     this.paused = false;
@@ -554,16 +547,26 @@ export class MapWork {
 
   // One AI run through the gate, counted; the week is read now and then.
   private async ask(agent: AgentPlugin, cmd: Command, input: string, ms: number, run: number): Promise<{ r: WorkResult; turns: number }> {
-    const out = await this.gate.run(() => runCmd(cmd, input, ms));
+    const out = await this.gate.run(async () => {
+      const t = Date.now();
+      try {
+        return await runCmd(cmd, input, ms);
+      } finally {
+        this.st.spent.ms += Date.now() - t;
+      }
+    });
     const r = agent.readWork!(out.stdout);
-    const turns = turnsOf(out.stdout);
+    const { turns, apiMs, outTokens } = runInfo(out.stdout);
     this.tried++;
     this.st.spent.calls++;
     this.st.spent.turns += turns;
     this.st.spent.costUsd += r.costUsd ?? 0;
+    this.st.spent.apiMs += apiMs;
+    this.st.spent.outTokens += outTokens;
     this.db.prepare('UPDATE map_runs SET calls = calls + 1, turns = turns + ?, cost_usd = cost_usd + ?, tokens = tokens + ? WHERE id = ?').run(turns, r.costUsd ?? 0, r.tokens ?? 0, run);
     if (!r.ok) {
       this.st.failed++;
+      if (failKind(r) === 'limited') this.st.spent.limited++;
       if (this.tried >= FIRST_FAILS && this.st.failed === this.tried && this.st.spent.costUsd === 0) this.st.blocked = '지도 만들기가 잇달아 실패해 멈췄습니다. 에이전트 로그인을 확인해 주세요.';
     }
     if (++this.sinceUsage >= USAGE_EVERY) {
@@ -625,12 +628,13 @@ export class MapWork {
       this.st.spent.masked += f.stats.masked;
       const instructions = bundleText(this.texts.browse);
       if (!instructions) throw new Error('no map instructions in the bundles');
-      const cmd = readOnlyCommand(await agent.workCommand!({ cwd: dir, modelArgs: args, instructions }), agent.id, BROWSE_TURNS);
+      // The agent's own reading run: its read-only file tools, kept in this folder, no settings or hooks of the folder.
+      const cmd = await agent.readCommand!({ cwd: dir, modelArgs: args, instructions, maxTurns: BROWSE_TURNS });
       // Everything handed over goes through the net, the program's own text too.
       const input = net(`${P.countsText(place.name, parts, items)}\n\n위 지시대로 이 레포를 훑고, 마지막 메시지에 JSON 하나만 써라.\n`);
       this.st.spent.masked += input.masked;
       const { r } = await this.ask(agent, cmd, input.text, BROWSE_MS, run);
-      if (!r.ok) throw new Error(r.error ?? 'failed');
+      if (!r.ok) throw new Error(failKind(r));
       const o = jsonIn(r.text);
       if (!o) throw new Error('no map in the answer');
       const got = this.writeBrowse(place, o, f.texts, f.ranges, index, dir);
@@ -723,7 +727,7 @@ export class MapWork {
         try {
           const cmd = await agent.workCommand!({ cwd: this.workDir, modelArgs: args, instructions });
           const { r } = await this.ask(agent, cmd, card.text, CARD_MS, run);
-          if (!r.ok) throw new Error(r.error ?? 'failed');
+          if (!r.ok) throw new Error(failKind(r));
           const got = parseDecisions(r.text, list.length);
           if (!got.size) throw new Error('no decisions in the answer');
           list.forEach((u, k) => {
