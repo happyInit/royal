@@ -96,6 +96,8 @@ const ops = repo('gitops', {
   'apps/payments.yaml': 'apiVersion: v1\nkind: Service\nmetadata:\n  name: payments-api\nspec:\n  ports:\n    - port: 8080\n',
   'apps/route.yaml': 'apiVersion: networking.istio.io/v1\nkind: VirtualService\nmetadata:\n  name: shop-route\nspec:\n  http:\n    - route:\n        - destination:\n            host: svc-a\n    - route:\n        - destination:\n            host: payments-api\n',
   'apps/key.yaml': `apiVersion: v1\nkind: Secret\nmetadata:\n  name: shop-key\ndata:\n  password: ${SECRETMARK}\n`,
+  'apps/sweep.yaml': 'apiVersion: batch/v1\nkind: Job\nmetadata:\n  name: nightly-sweep\n  namespace: default\nspec:\n  template:\n    spec:\n      restartPolicy: Never\n',
+  'cluster/namespaces.yaml': 'apiVersion: v1\nkind: Namespace\nmetadata:\n  name: default\n---\napiVersion: v1\nkind: Namespace\nmetadata:\n  name: shop-data\n',
   '.env': `TOKEN=${ENVMARK}\n`,
   '.claude/settings.json': '{"permissions": {"allow": ["Bash"]}}\n',
 });
@@ -167,7 +169,8 @@ try {
 
   const folders = readFileSync(join(rec, 'folders'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
   const opsFolder = folders.find((f) => f.files.includes('apps/route.yaml'));
-  expect('the config folder: no value file, no agent settings, the other files', opsFolder.files, ['README.md', 'apps/key.yaml', 'apps/payments.yaml', 'apps/route.yaml', 'apps/svc-a.yaml']);
+  expect('the config folder: no value file, no agent settings, the other files', opsFolder.files, ['README.md', 'apps/key.yaml', 'apps/payments.yaml', 'apps/route.yaml', 'apps/svc-a.yaml', 'apps/sweep.yaml', 'cluster/namespaces.yaml']);
+  expect('a namespace every cluster has is no candidate (the Job in default is not tied to that file)', sort.some((r) => /Namespace default\b/.test(r.input)), false);
   const all = folders.map((f) => f.text).join('\n') + runs.map((r) => r.input).join('\n');
   expect('no secret value reached an agent (Secret blanked, value file left out, token masked)', [SECRETMARK, ENVMARK, GH].map((s) => all.includes(s)), [false, false, false]);
   expect('the Secret keeps its lines, blanked with a mark', opsFolder.text.includes('종류와 이름만 남김: Secret shop-key'), true);

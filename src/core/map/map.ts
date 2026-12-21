@@ -252,6 +252,11 @@ interface Decision {
 
 const VERDICT: Record<string, Decision['v']> = { 가리킨다: 'yes', 아니다: 'no', 모르겠다: 'unsure' };
 
+// Where a line is, as one of the five words the sorting is told to pick;
+// a shortened word is taken for the one it starts.
+const PLACES = ['도는 코드', '설정', '배포', '시험이나 보조 스크립트', '주석이나 글'];
+const placeOf = (at: string): string => PLACES.find((w) => w === at) ?? (at ? (PLACES.find((w) => w.startsWith(at.split(/\s/)[0]!)) ?? at) : at);
+
 export function parseDecisions(text: string, n: number): Map<number, Decision> {
   const o = jsonIn(text);
   const out = new Map<number, Decision>();
@@ -262,7 +267,7 @@ export function parseDecisions(text: string, n: number): Map<number, Decision> {
     const v = VERDICT[str(d.v)];
     if (!v) continue;
     const to = str(d.to) === '여럿' ? 'many' : int(d.to);
-    out.set(k, { v, to, ex: int(d.ex) ?? 1, rel: str(d.rel, 40), at: str(d.at, 40), why: str(d.why, 200) });
+    out.set(k, { v, to, ex: int(d.ex) ?? 1, rel: str(d.rel, 40), at: placeOf(str(d.at, 40)), why: str(d.why, 200) });
   }
   return out;
 }
@@ -756,11 +761,11 @@ export class MapWork {
       for (const [u, { d, shown }] of decided) {
         count[d.v]++;
         if (d.v !== 'yes') continue;
-        const line = (m: P.Member, t: P.Target | null, n: number, origin: MapOrigin): void => {
+        const line = (m: P.Member, t: P.Target | null, n: number, origin: MapOrigin, why = d.why): void => {
           lines.push({
             from: P.containing(f.ranges.get(m.file), m.line)?.id ?? place.item,
             to: t?.id ?? null, name: m.name, count: t ? 0 : n, rel: d.rel || '가리킴', part: m.file, line: m.line,
-            quote: (f.texts.get(m.file)?.split('\n')[m.line - 1] ?? '').trim().slice(0, 300), origin, at: d.at, why: d.why,
+            quote: (f.texts.get(m.file)?.split('\n')[m.line - 1] ?? '').trim().slice(0, 300), origin, at: d.at, why,
           });
         };
         const chosen = typeof d.to === 'number' ? shown[d.to - 1] : undefined;
@@ -768,10 +773,16 @@ export class MapWork {
           const ex = u.examples[d.ex - 1] ?? u.examples[0]!;
           line(ex, chosen ?? null, ex.targets.length, 'ai');
         } else {
+          // A line decided by its shape reaches no farther than the example's
+          // own pointer did: an example pointing inside this repo does not
+          // carry its members to a same-named item in another source.
+          const ex = u.examples[d.ex - 1] ?? u.examples[0]!;
+          const far = chosen ? P.nearness(place.id, u.examples[0]!.file, chosen)[0] : 2;
           for (const m of u.members) {
-            const ts = chosen ? m.targets.filter((t) => t.kind === chosen.kind) : m.targets;
+            const ts = (chosen ? m.targets.filter((t) => t.kind === chosen.kind) : m.targets).filter((t) => far === 2 || P.nearness(place.id, m.file, t)[0] < 2);
             const t = ts.length ? P.nearest(place.id, m.file, ts) : null;
-            line(m, t, ts.length, u.examples.includes(m) ? 'ai' : 'shape');
+            const own = u.examples.includes(m);
+            line(m, t, ts.length, own ? 'ai' : 'shape', own ? d.why : `같은 모양 · 보기 ${ex.file}:${ex.line}`);
           }
         }
       }

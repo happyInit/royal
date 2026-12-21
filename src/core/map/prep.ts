@@ -295,6 +295,8 @@ function tfAddress(kind: string, name: string): string | null {
 // at it: a place by its own name, a Kubernetes-shaped item by its name
 // (namespace aside), a Terraform block by its address, a cloud item by its
 // name and its name's last part. Short names and numbers are left out.
+const BUILT_IN_NAMESPACES = new Set(['default', 'kube-system', 'kube-public', 'kube-node-lease']);
+
 export function buildIndex(rows: IndexRow[]): NameIndex {
   const index: NameIndex = new Map();
   const add = (key: string, t: Target): void => {
@@ -304,6 +306,9 @@ export function buildIndex(rows: IndexRow[]): NameIndex {
     else index.set(key, [t]);
   };
   for (const r of rows) {
+    // Every cluster starts with these namespaces (kubernetes.io/docs/concepts/overview/working-with-objects/namespaces,
+    // "Initial namespaces"), so a manifest naming one says nothing of which file made it.
+    if (r.kind === 'Namespace' && BUILT_IN_NAMESPACES.has(r.name.split('/').pop()!)) continue;
     const t: Target = { id: r.id, source: r.source_id, where: r.sname, part: r.part, kind: r.kind, name: r.name, generated: r.generated === 1 };
     if (r.part === '') add(r.name, t);
     else if (r.part.toLowerCase().endsWith('.tf')) {
@@ -491,7 +496,8 @@ export function nearness(source: number, file: string, t: Target): [number, numb
   const b = t.part.split('/');
   let k = 0;
   while (k < a.length - 1 && k < b.length - 1 && a[k] === b[k]) k++;
-  return [1, -k];
+  // The same folder is nearer than any other folder sharing as much (a file at the top included).
+  return [1, -(k + (k === a.length - 1 && k === b.length - 1 ? 0.5 : 0))];
 }
 
 export function byNearness(source: number, file: string, ts: Target[]): Target[] {
