@@ -68,8 +68,14 @@ process.stdin.on('end', () => {
     const first = files[0];
     done({ summary: '시험용 레포', parts: [{ path: path.dirname(first) + '/', what: '시험용 폴더', place: '', file: first, line: 1, quote: fs.readFileSync(first, 'utf8').split('\\n')[0] }], links, followed: ['시험'], unknown: [] });
   } else if (input.startsWith('# 가려낼 것:')) {
-    const n = [...input.matchAll(/^## (\\d+) · /gm)].map((m) => m[1]);
-    done(Object.fromEntries(n.map((k) => [k, { v: '가리킨다', to: 1, ex: 1, rel: '가리킴', at: '설정', why: '시험' }])));
+    const n = [...input.matchAll(/^## 묶음 (\\d+) · /gm)].map((m) => m[1]);
+    // The first card is answered keyed by example (one key too many), as a model sometimes does.
+    const once = rec + '/keyed-past';
+    if (!fs.existsSync(once)) {
+      fs.writeFileSync(once, '1');
+      n.push(String(n.length + 1));
+    }
+    done(Object.fromEntries(n.map((k) => [k, { v: '가리킨다', to: 1, ex: '가', rel: '가리킴', at: '설정', why: '시험' }])));
   } else done({ what: '시험용', where: '모름' });
 });
 `,
@@ -172,7 +178,7 @@ try {
   const opsFolder = folders.find((f) => f.files.includes('apps/route.yaml'));
   expect('the config folder: no value file, no agent settings, the other files', opsFolder.files, ['README.md', 'apps/hook.yaml', 'apps/key.yaml', 'apps/payments.yaml', 'apps/route.yaml', 'apps/svc-a.yaml', 'apps/sweep.yaml', 'cluster/namespaces.yaml']);
   expect('a comment line is no candidate', sort.some((r) => r.input.includes('apps/hook.yaml:1\n')), false);
-  expect('a line of a script held in a value is asked by name, not grouped as a shape', sort.some((r) => /코드의 이름 묶음: 'payments-api'[^]*?apps\/hook\.yaml:14/.test(r.input)), true);
+  expect('a line of a script held in a value is asked by name, not grouped as a shape', sort.some((r) => /이름 묶음: 'payments-api'[^]*?apps\/hook\.yaml:14/.test(r.input)), true);
   expect('a namespace every cluster has is no candidate (the Job in default is not tied to that file)', sort.some((r) => /Namespace default\b/.test(r.input)), false);
   const all = folders.map((f) => f.text).join('\n') + runs.map((r) => r.input).join('\n');
   expect('no secret value reached an agent (Secret blanked, value file left out, token masked)', [SECRETMARK, ENVMARK, GH].map((s) => all.includes(s)), [false, false, false]);
@@ -194,11 +200,12 @@ try {
   const place = (await call('map.find', { q: 'svc-a' })).find((f) => f.kind === 'Repository' && f.name === 'svc-a');
   const pc = await call('map.item', { id: place.id });
   expect('the code repo: deployed as (the program), leans on the service', pc.out.map((l) => `${l.origin} ${l.rel} ${l.other?.kind} ${l.other?.name}`).sort(), ['ai 가리킴 Service payments-api', 'doc 부름 Service payments-api', 'program 배포됨 Deployment svc-a']);
-  expect('its own name in its code is not a pointer (self)', sort.some((r) => r.input.includes("코드의 이름 묶음: 'svc-a'")), false);
+  expect('its own name in its code is not a pointer (self)', sort.some((r) => r.input.includes("이름 묶음: 'svc-a'")), false);
   expect('the place card: what the reading agent said, the layout with evidence', `${pc.place.summary} ${pc.place.parts.length} ${pc.place.parts[0]?.part}:${pc.place.parts[0]?.line}`, '시험용 레포 1 README.md:1');
   const opsRuns = await call('map.state');
   expect('a cited line that is not there is dropped', opsRuns.lines.total > 0 && !JSON.stringify(card).includes('no such line'), true);
   expect('no text handed over reached the core log', [SECRETMARK, 'payments-api:8080'].some((s) => log.includes(s)), false);
+  expect('an answer keyed past its units is not kept, and the card is asked again', log.includes('keyed past the units'), true);
   void opsId;
   void svcId;
 } catch (e) {

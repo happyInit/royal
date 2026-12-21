@@ -252,6 +252,20 @@ interface Decision {
 
 const VERDICT: Record<string, Decision['v']> = { 가리킨다: 'yes', 아니다: 'no', 모르겠다: 'unsure' };
 
+// The examples of a unit go by letter (a unit has at most three).
+const EXAMPLE = ['가', '나', '다'];
+const exampleOf = (v: unknown): number => {
+  const k = EXAMPLE.indexOf(str(v).replace(/^보기\s*/, ''));
+  return k !== -1 ? k + 1 : (int(v) ?? 1);
+};
+
+// An answer with a key past the last unit was keyed by example, not by unit:
+// its decisions would land on the wrong units, so none of it is kept.
+export function pastUnits(text: string, n: number): boolean {
+  const o = jsonIn(text);
+  return !!o && Object.keys(o).some((k) => /^\d+$/.test(k) && Number(k) > n);
+}
+
 // Where a line is, as one of the five words the sorting is told to pick;
 // a shortened word is taken for the one it starts.
 const PLACES = ['도는 코드', '설정', '배포', '시험이나 보조 스크립트', '주석이나 글'];
@@ -267,7 +281,7 @@ export function parseDecisions(text: string, n: number): Map<number, Decision> {
     const v = VERDICT[str(d.v)];
     if (!v) continue;
     const to = str(d.to) === '여럿' ? 'many' : int(d.to);
-    out.set(k, { v, to, ex: int(d.ex) ?? 1, rel: str(d.rel, 40), at: placeOf(str(d.at, 40)), why: str(d.why, 200) });
+    out.set(k, { v, to, ex: exampleOf(d.ex), rel: str(d.rel, 40), at: placeOf(str(d.at, 40)), why: str(d.why, 200) });
   }
   return out;
 }
@@ -733,6 +747,7 @@ export class MapWork {
           const cmd = await agent.workCommand!({ cwd: this.workDir, modelArgs: args, instructions });
           const { r } = await this.ask(agent, cmd, card.text, CARD_MS, run);
           if (!r.ok) throw new Error(failKind(r));
+          if (pastUnits(r.text, list.length)) throw new Error('keyed past the units');
           const got = parseDecisions(r.text, list.length);
           if (!got.size) throw new Error('no decisions in the answer');
           list.forEach((u, k) => {
@@ -811,10 +826,11 @@ export class MapWork {
       const ex1 = u.examples[0]!;
       const ts = P.byNearness(place.id, ex1.file, ex1.targets);
       shown.push(ts.slice(0, 6));
-      out.push(u.type === 'name' ? `## ${k + 1} · 코드의 이름 묶음: '${ex1.name}' (${u.members.length}곳)` : `## ${k + 1} · 설정의 모양 묶음 (${u.members.length}곳)`);
-      out.push(`상대 후보(보기 1의 이름 '${ex1.name}'): ${ts.slice(0, 6).map((t, j) => `(${j + 1}) ${label(t)}`).join(' · ')}${ts.length > 6 ? ` 외 ${ts.length - 6}곳` : ''}`);
+      // Units by number, their examples by letter: an answer keyed by example shows as one.
+      out.push(u.type === 'name' ? `## 묶음 ${k + 1} · 이름 묶음: '${ex1.name}' (${u.members.length}곳)` : `## 묶음 ${k + 1} · 설정의 모양 묶음 (${u.members.length}곳)`);
+      out.push(`상대 후보(보기 가의 이름 '${ex1.name}'): ${ts.slice(0, 6).map((t, j) => `(${j + 1}) ${label(t)}`).join(' · ')}${ts.length > 6 ? ` 외 ${ts.length - 6}곳` : ''}`);
       u.examples.forEach((m, j) => {
-        out.push(`보기 ${j + 1}: ${m.file}:${m.line}${u.type === 'shape' && j > 0 ? ` (이름 '${m.name}')` : ''}`, ...P.around(texts.get(m.file), m.line, j === 0 ? 2 : 1));
+        out.push(`보기 ${EXAMPLE[j]}: ${m.file}:${m.line}${u.type === 'shape' && j > 0 ? ` (이름 '${m.name}')` : ''}`, ...P.around(texts.get(m.file), m.line, j === 0 ? 2 : 1));
       });
       out.push('');
     });
