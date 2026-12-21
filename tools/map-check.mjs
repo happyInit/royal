@@ -45,7 +45,9 @@ if (a[0] === '--version') { console.log('2.1.300 (Claude Code)'); process.exit(0
 if (a[0] === 'auth') { console.log('{"loggedIn": true, "authMethod": "claude.ai"}'); process.exit(0); }
 if (a.join(' ').includes('disableAllHooks')) process.exit(0);
 if (a[1] === '/usage') {
-  console.log(JSON.stringify({ type: 'assistant', message: { content: [] }, usage_report: { rate_limits: { limits: [{ kind: 'weekly_all', group: 'weekly', percent: 20, resets_at: '2026-12-27T06:00:00+00:00', is_active: true }] } } }));
+  // The week's usage: 20%, or what the check wrote down.
+  const week = fs.existsSync(rec + '/week') ? Number(fs.readFileSync(rec + '/week', 'utf8')) : 20;
+  console.log(JSON.stringify({ type: 'assistant', message: { content: [] }, usage_report: { rate_limits: { limits: [{ kind: 'weekly_all', group: 'weekly', percent: week, resets_at: '2099-12-27T06:00:00+00:00', is_active: true }] } } }));
   process.exit(0);
 }
 let input = '';
@@ -169,6 +171,16 @@ try {
   await call('map.pause');
   expect('held: a run that goes by itself does not run', (await call('map.run')).ended, 'paused');
   expect('a press lifts the hold', (await call('map.run', { press: true })).ended, 'done');
+  // A week at its stop: the run says why and nothing goes on by itself; a press later goes on.
+  writeFileSync(join(svc, 'src/notify.ts'), "export const hook = 'http://payments-api:8080/notify2';\n");
+  git(svc, 'add', '-A');
+  git(svc, 'commit', '-q', '-m', 'third');
+  await call('ssot.readAll');
+  writeFileSync(join(rec, 'week'), '75');
+  const full = await call('map.run', { press: true });
+  expect('a week at its stop: the run ends blocked and says why and when it can go on', `${full.ended} ${/75%라 멈췄습니다\(70%에서 멈춤\)/.test(full.why)} ${/최신화로 이어 갈 수 있습니다/.test(full.why)} ${full.state.run.done}`, 'blocked true true 0');
+  writeFileSync(join(rec, 'week'), '20');
+  expect('once the week has room, a press goes on', (await call('map.run', { press: true })).ended, 'done');
   const built = await call('map.built');
   expect('made: when, complete, not running', `${typeof built.builtAt} ${built.complete} ${built.running}`, 'string true false');
   expect('progress went to the screen', mapEvents > 0, true);

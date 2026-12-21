@@ -309,8 +309,6 @@ export class MapWork {
   private st: MapState;
   private starting = false;
   private paused = false;
-  private weekStopUntil: number | null = null;
-  private weekTimer: ReturnType<typeof setTimeout> | null = null;
   private gate = new Gate(AT_ONCE);
   private tried = 0;
   private sinceUsage = 0;
@@ -395,17 +393,7 @@ export class MapWork {
   // Lifts a hold and goes on with what is left.
   resume(): Promise<MapState> {
     this.setHeld(false);
-    if (!this.st.running && !this.starting) this.weekStopUntil = null;
     return this.start();
-  }
-
-  // Goes on by itself with what is left (for the work schedule to call):
-  // not while held, in a week stopped for usage, or while running.
-  auto(): void {
-    if (this.held() || this.st.running || this.starting) return;
-    if (this.weekStopUntil !== null && Date.now() < this.weekStopUntil) return;
-    if (!this.jobs().length) return;
-    void this.start();
   }
 
   private held(): boolean {
@@ -881,21 +869,15 @@ export class MapWork {
     }
   }
 
+  // Stops for the week when its usage reached WEEK_STOP. Nothing starts again
+  // by itself when the week starts again (J-75, as the describing does): the
+  // refresh button says why, and a press goes on (a new start reads the week again).
   private weekFull(): boolean {
     const now = this.st.week.now;
     if (now === null || now < WEEK_STOP) return false;
     const at = this.st.week.resetsAt ? Date.parse(this.st.week.resetsAt) : NaN;
     const when = Number.isFinite(at) && at > Date.now() ? new Date(at) : null;
-    this.st.blocked = `이번 주 사용량이 ${now}%라 멈췄습니다(${WEEK_STOP}%에서 멈춤).`;
-    this.weekStopUntil = when ? when.getTime() : Date.now() + 3600_000;
-    if (this.weekTimer) clearTimeout(this.weekTimer);
-    this.weekTimer = setTimeout(() => {
-      this.weekTimer = null;
-      this.weekStopUntil = null;
-      this.st.blocked = null;
-      this.auto();
-    }, Math.min(this.weekStopUntil - Date.now() + 60_000, 7 * 86_400_000));
-    this.weekTimer.unref?.();
+    this.st.blocked = `이번 주 사용량이 ${now}%라 멈췄습니다(${WEEK_STOP}%에서 멈춤).${when ? ` ${when.toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false })}에 사용량이 다시 차면 최신화로 이어 갈 수 있습니다.` : ''}`;
     return true;
   }
 
