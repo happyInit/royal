@@ -3,6 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "description": "Desktop app that runs AI coding agents with a decision flow and project memory.",
+  "license": "MIT",
   "main": "dist/shell/main.js",
   "scripts": {
     "build": "node build.mjs",
