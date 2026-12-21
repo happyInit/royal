@@ -332,6 +332,8 @@ const handlers: Record<string, (p: Params) => unknown> = {
     describer.auto();
   },
   'ssot.detail': (p) => catalog.detail(rowId(p.id)),
+  // Every source fetched and read again (the refresh button's first step, J-75): the ones that changed.
+  'ssot.readAll': () => catalog.readAll(),
   'ssot.remove': (p) => catalog.remove(rowId(p.id)),
   // What this computer has, by name only: the first step of setting up the
   // SSOT. Each group also goes out as an event as soon as it is found.
@@ -394,6 +396,7 @@ const handlers: Record<string, (p: Params) => unknown> = {
   'map.built': () => mapWork.built(),
   'map.jobs': () => mapWork.jobs(),
   'map.start': (p) => mapWork.start({ sources: Array.isArray(p.sources) ? p.sources.map(rowId) : undefined }),
+  'map.run': () => mapWork.run(),
   'map.resume': () => mapWork.resume(),
   'map.pause': () => mapWork.pause(),
   'map.find': (p) => mapWork.find(typeof p.q === 'string' ? p.q.slice(0, 200) : ''),

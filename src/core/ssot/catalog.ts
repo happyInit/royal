@@ -539,6 +539,33 @@ export class Catalog {
     return asked.length ? plugin.readFiles(src.location, asked, src.version) : new Map();
   }
 
+  // Every source fetched and read again, a few at a time, for the refresh
+  // button (J-75): a read reads only what changed when the part can tell.
+  // Says how far it is, and returns the sources whose version changed. A
+  // source that fails is left as it was (its error goes to the log only).
+  async readAll(progress: (p: { done: number; total: number; name: string | null }) => void = () => undefined, atOnce = 4): Promise<number[]> {
+    const rows = this.db.prepare('SELECT id, name, version FROM sources ORDER BY id').all() as unknown as { id: number; name: string; version: string | null }[];
+    const changed: number[] = [];
+    let done = 0;
+    let next = 0;
+    progress({ done, total: rows.length, name: null });
+    const worker = async (): Promise<void> => {
+      while (next < rows.length) {
+        const r = rows[next++]!;
+        try {
+          await this.read(r.id);
+          const now = this.db.prepare('SELECT version FROM sources WHERE id = ?').get(r.id) as unknown as { version: string | null } | undefined;
+          if (now && now.version !== r.version) changed.push(r.id);
+        } catch (e) {
+          console.error(`[ssot] reading source ${r.id} again failed: ${(e as Error).message.slice(0, 80)}`);
+        }
+        progress({ done: ++done, total: rows.length, name: r.name });
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(atOnce, rows.length) }, worker));
+    return changed;
+  }
+
   // ---- The map (J-69 ~ J-74).
 
   // The places the map reads: sources that hand over their text and have been

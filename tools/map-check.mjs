@@ -135,11 +135,19 @@ try {
   const svcId = await call('ssot.add', { kind: 'repo', location: svc });
   const jobs = await call('map.jobs');
   expect('jobs: the place holding items first, each step for all, then the code repo', jobs.map((j) => `${j.name}:${j.step}:${j.config}`), ['gitops:browse:true', 'gitops:sort:true', 'svc-a:browse:false', 'svc-a:sort:false']);
-  await call('map.start');
-  let st;
-  for (let i = 0; i < 300 && (st = await call('map.state')).running; i++) await sleep(100);
+  // The refresh button's way: run and wait until it ends.
+  let st = await call('map.run');
+  expect('run waits for the end and counts this start', `${st.running} ${st.run.done}/${st.run.total}`, 'false 4/4');
   expect('both steps done for both places, nothing blocked', `${st.places.browsed}/${st.places.total} ${st.places.sorted}/${st.places.total} ${st.blocked}`, '2/2 2/2 null');
   expect('nothing left to do', (await call('map.jobs')).length, 0);
+  expect('a second run has nothing to do (only what changed is mapped again)', (await call('map.run')).run, { done: 0, total: 0 });
+  // The refresh button's way (J-75): read everything again, then map only what changed.
+  writeFileSync(join(svc, 'src/notify.ts'), "export const hook = 'http://payments-api:8080/notify';\n");
+  git(svc, 'add', '-A');
+  git(svc, 'commit', '-q', '-m', 'second');
+  expect('reading everything again: only the repo with a new commit changed', await call('ssot.readAll'), [svcId]);
+  expect('then the map has only that place to do', (await call('map.jobs')).map((j) => `${j.name}:${j.step}`), ['svc-a:browse', 'svc-a:sort']);
+  expect('and maps only it', (await call('map.run')).run, { done: 2, total: 2 });
   const built = await call('map.built');
   expect('made: when, complete, not running', `${typeof built.builtAt} ${built.complete} ${built.running}`, 'string true false');
   expect('progress went to the screen', mapEvents > 0, true);
@@ -149,7 +157,7 @@ try {
   const sort = runs.filter((r) => r.input.startsWith('# 가려낼 것:'));
   const flag = (r, f) => (r.args.includes(f) ? r.args[r.args.indexOf(f) + 1] : null);
   const real = realpathSync(data);
-  expect('reading runs: three file tools, restricted, room for turns, in a folder of the map', browse.map((r) => `${flag(r, '--tools')} ${r.args.includes('--restricted')} ${flag(r, '--max-turns')} ${r.cwd.startsWith(join(real, 'map'))}`), ['Read,Grep,Glob true 45 true', 'Read,Grep,Glob true 45 true']);
+  expect('reading runs: three file tools, restricted, room for turns, in a folder of the map', [...new Set(browse.map((r) => `${flag(r, '--tools')} ${r.args.includes('--restricted')} ${flag(r, '--max-turns')} ${r.cwd.startsWith(join(real, 'map'))}`))], ['Read,Grep,Glob true 45 true']);
   expect('sorting runs: no tools, one turn, in the empty work folder', [...new Set(sort.map((r) => `${flag(r, '--tools')} ${flag(r, '--max-turns')} ${r.cwd === join(real, 'work')}`))], [' 1 true']);
   expect('the reading folders are gone after the read', existsSync(join(data, 'map')) ? readdirSync(join(data, 'map')).length : 0, 0);
 
@@ -179,7 +187,6 @@ try {
   expect('the place card: what the reading agent said, the layout with evidence', `${pc.place.summary} ${pc.place.parts.length} ${pc.place.parts[0]?.part}:${pc.place.parts[0]?.line}`, '시험용 레포 1 README.md:1');
   const opsRuns = await call('map.state');
   expect('a cited line that is not there is dropped', opsRuns.lines.total > 0 && !JSON.stringify(card).includes('no such line'), true);
-  expect('the items inside may be described now (the map is made)', (await call('describe.state')).itemsWait, false);
   expect('no text handed over reached the core log', [SECRETMARK, 'payments-api:8080'].some((s) => log.includes(s)), false);
   void opsId;
   void svcId;

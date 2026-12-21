@@ -45,8 +45,9 @@ export interface MapState {
   blocked: string | null;
   // Places the map reads (those holding items: config), and how far each step is.
   places: { total: number; config: number; browsed: number; sorted: number; configBrowsed: number; configSorted: number };
-  // What runs now.
+  // What runs now, and how far this start is (steps of places: done of total).
   now: { source: number; name: string; step: MapStep }[];
+  run: { done: number; total: number };
   // The lines drawn, by where they came from; those whose other end is a
   // name in several places, none nearer (unresolved), or outside the SSOT.
   lines: { total: number; doc: number; file: number; ai: number; shape: number; several: number; outside: number };
@@ -289,6 +290,8 @@ export class MapWork {
   private tried = 0;
   private sinceUsage = 0;
   private readonly running = new Map<string, { source: number; name: string; step: MapStep }>();
+  // The work going now, to wait for (the refresh button's flow, J-75).
+  private working: Promise<void> | null = null;
 
   constructor(
     private readonly db: DatabaseSync,
@@ -307,7 +310,7 @@ export class MapWork {
     this.st = {
       running: false, held: false, blocked: null,
       places: { total: 0, config: 0, browsed: 0, sorted: 0, configBrowsed: 0, configSorted: 0 },
-      now: [], lines: { total: 0, doc: 0, file: 0, ai: 0, shape: 0, several: 0, outside: 0 }, parts: 0, failed: 0,
+      now: [], run: { done: 0, total: 0 }, lines: { total: 0, doc: 0, file: 0, ai: 0, shape: 0, several: 0, outside: 0 }, parts: 0, failed: 0,
       spent: { calls: 0, turns: 0, costUsd: 0, masked: 0 }, week: { start: null, now: null, resetsAt: null }, weekStop: WEEK_STOP, agent: null, model: null,
     };
   }
@@ -386,6 +389,19 @@ export class MapWork {
     else this.db.prepare('DELETE FROM settings WHERE key = ?').run(HELD);
   }
 
+  // Runs what is left and waits until it ends: the places never mapped and
+  // those read at a new version since (a refresh maps only what changed).
+  async run(opts: { sources?: number[] } = {}): Promise<MapState> {
+    await this.start(opts);
+    await this.settled();
+    return this.state();
+  }
+
+  // Ends when the work going now ends (at once when none goes).
+  settled(): Promise<void> {
+    return this.working ?? Promise.resolve();
+  }
+
   // Runs what is left (or only the given places), in the background. Returns at once.
   async start(opts: { sources?: number[] } = {}): Promise<MapState> {
     if (this.st.running || this.starting) {
@@ -425,9 +441,10 @@ export class MapWork {
     this.relink();
     const only = opts.sources ? new Set(opts.sources) : null;
     const jobs = this.jobs().filter((j) => !only || only.has(j.source));
+    this.st.run = { done: 0, total: jobs.length };
     if (!jobs.length) return this.state();
     Object.assign(this.st, {
-      running: true, failed: 0, agent: agent.id,
+      running: true, failed: 0, agent: agent.id, run: { done: 0, total: jobs.length },
       model: launch.args.includes('--model') ? (launch.args[launch.args.indexOf('--model') + 1] ?? null) : null,
       spent: { calls: 0, turns: 0, costUsd: 0, masked: 0 }, startedAt: new Date().toISOString(), endedAt: undefined,
       week: { start: null, now: null, resetsAt: null },
@@ -441,7 +458,9 @@ export class MapWork {
       this.st.running = false;
       return this.state();
     }
-    void this.work(agent, launch.args, jobs);
+    this.working = this.work(agent, launch.args, jobs).finally(() => {
+      this.working = null;
+    });
     return this.state();
   }
 
@@ -476,6 +495,7 @@ export class MapWork {
               else await this.sort(agent, args, place, index);
             } finally {
               this.running.delete(key);
+              this.st.run.done++;
               this.emit(this.state());
             }
           }
