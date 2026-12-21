@@ -391,6 +391,7 @@ const handlers: Record<string, (p: Params) => unknown> = {
   // The map: what is left and running it, holding it, and asking it (an item
   // by name; one item with what it leans on and what leans on it).
   'map.state': () => mapWork.state(),
+  'map.built': () => mapWork.built(),
   'map.jobs': () => mapWork.jobs(),
   'map.start': (p) => mapWork.start({ sources: Array.isArray(p.sources) ? p.sources.map(rowId) : undefined }),
   'map.resume': () => mapWork.resume(),

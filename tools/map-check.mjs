@@ -140,6 +140,8 @@ try {
   for (let i = 0; i < 300 && (st = await call('map.state')).running; i++) await sleep(100);
   expect('both steps done for both places, nothing blocked', `${st.places.browsed}/${st.places.total} ${st.places.sorted}/${st.places.total} ${st.blocked}`, '2/2 2/2 null');
   expect('nothing left to do', (await call('map.jobs')).length, 0);
+  const built = await call('map.built');
+  expect('made: when, complete, not running', `${typeof built.builtAt} ${built.complete} ${built.running}`, 'string true false');
   expect('progress went to the screen', mapEvents > 0, true);
 
   const runs = readFileSync(join(rec, 'runs'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));

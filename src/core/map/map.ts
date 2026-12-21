@@ -802,6 +802,15 @@ export class MapWork {
 
   // ---- Asking the map (the screen, and later the boards' agents: J-73).
 
+  // Cheap enough for every question: when a step of the map last ended (null:
+  // never), whether every place has had both steps once (the map is made), and
+  // whether it runs now. An empty answer then tells 'not on the map' from 'not made yet'.
+  built(): { builtAt: string | null; complete: boolean; running: boolean } {
+    const r = this.db.prepare("SELECT max(ended_at) AS at FROM map_runs WHERE state = 'done'").get() as unknown as { at: string | null };
+    const complete = this.db.prepare('SELECT 1 FROM settings WHERE key = ?').get(MAP_READY) !== undefined;
+    return { builtAt: r.at, complete, running: this.st.running };
+  }
+
   // Items whose name holds the text, with how many lines each has.
   find(q: string, limit = 60): (MapEnd & { id: number; out: number; in: number })[] {
     const text = q.trim();
