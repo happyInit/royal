@@ -38,8 +38,60 @@ export function boardInstructions(flow: Flow): string {
     'Begin every report with a header line in square brackets: [Stage · Importance], for example [Flop · High Card]. Stage is one of Preflop, Flop, Turn, River, Showdown. Importance is one of:',
     levels,
     'End each report with your recommendation and what you need from the person.',
-    'The person answers with buttons. "Call": go on as recommended, within what was approved. "Check": later (stop and wait). "Fold": the board ends. Anything else they write is a Raise: a change or a question to answer before going on.',
+    'Close each report with a block Royal draws the board card from, fenced as ```royal, holding one JSON object: {"analysis": [["label", "text"], ...], "options": [["what to do", "why, in short"], ...], "run": [["what it does", "the command"], ...]}.',
+    '- analysis: two to six short rows in the person\'s language, such as what you understood, how heavy it is, what you found.',
+    '- options: what the person can choose next, your recommendation first, one to three. None at Showdown.',
+    '- run: each command the person is to run themselves (one you hand over rather than run), whole and exact, ready to paste. Leave it out when there is none.',
+    'Never shorten a command, a path, an address or a name, nor leave part of one out with "...": not in the block, not in the text. The person copies them from the card.',
+    'The card shows that block (the full text is one press away), so keep the text around it short.',
+    'The person answers with buttons. "Call" goes on as recommended, within what was approved; "Call: N. <option>" goes on with your option N; "Call: <their own words>" goes on with their plan. "Check": later (stop and wait). "Fold": the board ends. Anything else they write is a Raise: a change or a question to answer, then propose again at the same stage.',
   ].join('\n');
+}
+
+// The card a report closes with (the ```royal block): its rows and options,
+// and the report's own words without the header line and the block. A block
+// that is missing or does not read leaves the words alone.
+export interface Card {
+  analysis: [string, string][];
+  options: [string, string][];
+  lines: [string, string][];
+  // The commands the person runs themselves (what it does, the command), kept
+  // whole: never cut or shortened (12-21 user: "내가 cli를 받아야하는데 풀로 글이
+  // 다 안나오고 요약만 되니까 내가 cli를 받을 수 없는 현상이 나타나").
+  run: [string, string][];
+}
+
+export function readCard(text: string): { card: Card | null; words: string } {
+  const fence = /```royal[^\n]*\n([\s\S]*?)```/g;
+  let last: RegExpExecArray | null = null;
+  for (let m = fence.exec(text); m; m = fence.exec(text)) last = m;
+  const words = (last ? text.slice(0, last.index) + text.slice(last.index + last[0].length) : text).replace(/^\s*\[[^\]\n]{3,120}\]\s*/, '').trim();
+  if (!last) return { card: null, words };
+  let d: unknown;
+  try {
+    d = JSON.parse(last[1]!);
+  } catch {
+    return { card: null, words: text.replace(/^\s*\[[^\]\n]{3,120}\]\s*/, '').trim() };
+  }
+  const pairs = (v: unknown): [string, string][] =>
+    Array.isArray(v)
+      ? v
+          .filter((x): x is unknown[] => Array.isArray(x) && typeof x[0] === 'string' && !!x[0].trim())
+          .map((x): [string, string] => [String(x[0]).trim().slice(0, 200), typeof x[1] === 'string' ? x[1].trim().slice(0, 2000) : ''])
+          .slice(0, 12)
+      : [];
+  // A command is kept as written: only blank lines at its ends go.
+  const runs = (v: unknown): [string, string][] =>
+    Array.isArray(v)
+      ? v
+          .map((x): [string, string] | null => (typeof x === 'string' ? ['', x] : Array.isArray(x) && typeof x[1] === 'string' ? [typeof x[0] === 'string' ? x[0].trim().slice(0, 200) : '', x[1]] : null))
+          .filter((x): x is [string, string] => !!x && !!x[1].trim())
+          .map(([what, cmd]): [string, string] => [what, cmd.replace(/^\s*\n|\s+$/g, '')])
+          .slice(0, 10)
+      : [];
+  const o = (d ?? {}) as { analysis?: unknown; options?: unknown; lines?: unknown; run?: unknown };
+  const card = { analysis: pairs(o.analysis), options: pairs(o.options).slice(0, 5), lines: pairs(o.lines), run: runs(o.run) };
+  return { card: card.analysis.length || card.options.length || card.lines.length || card.run.length ? card : null, words };
 }
 
 // The header a report begins with, "[Stage · Importance ...]" (the stage may

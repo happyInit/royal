@@ -1,13 +1,14 @@
 // Describing the SSOT (step 3-나, J-55 · J-56). After the program's reading,
 // an AI writes what each place is and where it is deployed, then the items
 // inside the places, a file at a time, in the background, while work can
-// already start. It goes by itself (12-21 사용자: "이런건 자동으로 구성이
-// 되어야지"); the person can hold it, and it stops by itself when the week's
-// usage reaches WEEK_STOP. The items inside wait for the map (J-64: places,
-// then the map's rules and code reading, then the items, on the same week). The program picks and reads what is handed over and passes it through
-// the net; the AI run gets that text only: no tools, no MCP servers, in an
-// empty folder of Royal's (so no folder's settings, hooks or session board
-// apply to it).
+// already start. The refresh button runs it (J-75, refresh.ts): the places,
+// then the map, then the items; after the first build and after a source is
+// added or read again those steps follow without a press (12-21 사용자: "이런건
+// 자동으로 구성이 되어야지"). The person can hold it, and it stops by itself
+// when the week's usage reaches WEEK_STOP. The program picks and reads what is
+// handed over and passes it through the net; the AI run gets that text only:
+// no tools, no MCP servers, in an empty folder of Royal's (so no folder's
+// settings, hooks or session board apply to it).
 import { spawn } from 'node:child_process';
 import type { DatabaseSync } from 'node:sqlite';
 import type { WorkModels } from '../models';
@@ -41,10 +42,8 @@ export interface DescribeState {
   described: number;
   left: number;
   // The items inside the places (not machine-made, not kept by name only,
-  // in sources that can hand over their text): described after the map.
+  // in sources that can hand over their text): described after the places.
   items: { total: number; described: number; left: number; files: number; filesLeft: number };
-  // The items inside wait until the map is made (J-64).
-  itemsWait: boolean;
   // Failed in this run (places and files).
   failed: number;
   // Places that hold no item besides their own (J-55: mostly code repos).
@@ -74,11 +73,13 @@ export interface DescribeState {
 const AT_ONCE = 2;
 const RUN_MS = 180_000;
 // Describing stops by itself when the plan's weekly usage reaches this share,
-// so the person's own work keeps its room (12-21); it goes on when the week starts again.
+// so the person's own work keeps its room (12-21); a press of the refresh button goes on.
 export const WEEK_STOP = 70;
-const HELD = 'describe.held';
-// Set by the map work (J-60 2) once the map is made: the items inside go on then (J-64).
+// Set by the map work (J-60 2) once every place went through both of its
+// steps; the map work reads it to say the map is complete (MapWork.built).
+// Describing no longer waits for it (12-21 12:55, J-64 changed).
 export const MAP_READY = 'map.ready';
+const HELD = 'describe.held';
 const USAGE_EVERY = 10;
 // The first runs of a start all failing at no cost means something is wrong for all (sign-in, the agent).
 const FIRST_FAILS = 3;
@@ -199,20 +200,20 @@ function fileJobs(files: { source: number; part: string; items: { id: number; lo
 
 export class Describer {
   private st: DescribeState;
-  private run: number | null = null;
+  // The describe_runs row of the phase going now.
+  private runRow: number | null = null;
   private failedPlaces = new Set<number>();
   // Files tried since the app started (described in part, or failed): not
   // tried again by itself until the next start, so an answer that leaves
   // items out never makes describing go round (12-21).
   private triedFiles = new Set<string>();
-  // Stopped for the week: until it starts again (ms), and the timer that goes on then.
-  private weekStopUntil: number | null = null;
-  private weekTimer: ReturnType<typeof setTimeout> | null = null;
   private tokens = 0;
   private calls = 0;
   // Between a press and the run going: a second press then does not start a
   // second run (12-21: quick presses started eight runs side by side).
   private starting = false;
+  // The work going now, to wait for (the refresh button's steps, J-75).
+  private working: Promise<void> | null = null;
 
   constructor(
     private readonly db: DatabaseSync,
@@ -226,7 +227,7 @@ export class Describer {
     const none: Estimate = { percent: null, basis: 'unmeasured' };
     this.st = {
       running: false, starting: false, paused: false, held: false, phase: null, source: null,
-      places: 0, described: 0, left: 0, items: { total: 0, described: 0, left: 0, files: 0, filesLeft: 0 }, itemsWait: true,
+      places: 0, described: 0, left: 0, items: { total: 0, described: 0, left: 0, files: 0, filesLeft: 0 },
       failed: 0, empty: 0, links: { places: 0, confirmedPlaces: 0, confirmed: 0 }, agent: null, model: null,
       week: { start: null, now: null, resetsAt: null }, weekStop: WEEK_STOP, spent: { costUsd: 0, runs: 0, masked: 0 },
       estimate: none, itemsEstimate: none, blocked: null,
@@ -235,7 +236,6 @@ export class Describer {
 
   state(): DescribeState {
     this.st.held = this.held();
-    this.st.itemsWait = !this.mapReady();
     const c = this.catalog.placeCounts();
     this.st.places = c.places;
     this.st.described = c.described;
@@ -281,25 +281,36 @@ export class Describer {
     if (!this.st.running && !this.starting) {
       this.failedPlaces.clear();
       this.triedFiles.clear();
-      this.weekStopUntil = null;
     }
-    return this.start({ items: this.mapReady() });
+    return this.start({ items: true });
   }
 
-  // Describes what is left, by itself: after a reading, when the app starts,
-  // after a source is added or read again. Not while the person holds it, not
-  // in a week stopped for usage, and not while a run goes (that run takes up
-  // what was added when it ends).
-  auto(): void {
-    if (this.held() || this.st.running || this.starting) return;
-    if (this.weekStopUntil !== null && Date.now() < this.weekStopUntil) return;
-    const items = this.mapReady();
-    if (!this.placeJobs().length && !(items && this.itemJobs().length)) return;
-    void this.start({ items });
+  // Describes what is left and waits until it ends: the refresh button's steps
+  // (J-75), the places, or with items the places left and then the items
+  // inside. Describing no longer starts by itself (at start, after a reading,
+  // when the week starts again): the refresh button runs it. A press lifts a
+  // hold, and with retry tries again what failed (once in a refresh: its
+  // second describing step does not ask the same failed place again); a run
+  // that follows a reading by itself does not run while held. Says how it
+  // ended, and why when it could not run.
+  async run(opts: { items: boolean; press: boolean; retry?: boolean }): Promise<{ ended: 'done' | 'paused' | 'blocked'; why?: string }> {
+    if (opts.press) this.setHeld(false);
+    else if (this.held()) return { ended: 'paused' };
+    if (opts.retry && !this.st.running && !this.starting) {
+      this.failedPlaces.clear();
+      this.triedFiles.clear();
+    }
+    await this.start({ items: opts.items });
+    await this.settled();
+    const s = this.state();
+    if (s.blocked) return { ended: 'blocked', why: s.blocked };
+    if (s.held) return { ended: 'paused' };
+    return { ended: 'done' };
   }
 
-  private mapReady(): boolean {
-    return this.db.prepare('SELECT 1 FROM settings WHERE key = ?').get(MAP_READY) !== undefined;
+  // Ends when the work going now ends (at once when none goes).
+  settled(): Promise<void> {
+    return this.working ?? Promise.resolve();
   }
 
   private held(): boolean {
@@ -311,22 +322,15 @@ export class Describer {
     else this.db.prepare('DELETE FROM settings WHERE key = ?').run(HELD);
   }
 
-  // Stops for the week when its usage reached WEEK_STOP, and goes on by itself when it starts again.
+  // Stops for the week when its usage reached WEEK_STOP. Nothing starts again
+  // by itself when the week starts again (J-75): the refresh button says why,
+  // and a press goes on.
   private weekFull(): boolean {
     const now = this.st.week.now;
     if (now === null || now < WEEK_STOP) return false;
     const at = this.st.week.resetsAt ? Date.parse(this.st.week.resetsAt) : NaN;
     const when = Number.isFinite(at) && at > Date.now() ? new Date(at) : null;
-    this.st.blocked = `이번 주 사용량이 ${now}%라 멈췄습니다(${WEEK_STOP}%에서 멈춤).${when ? ` ${when.toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false })}에 사용량이 다시 차면 이어서 답니다.` : ''}`;
-    this.weekStopUntil = when ? when.getTime() : Date.now() + 3600_000;
-    if (this.weekTimer) clearTimeout(this.weekTimer);
-    this.weekTimer = setTimeout(() => {
-      this.weekTimer = null;
-      this.weekStopUntil = null;
-      this.st.blocked = null;
-      this.auto();
-    }, Math.min(this.weekStopUntil - Date.now() + 60_000, 7 * 86_400_000));
-    this.weekTimer.unref?.();
+    this.st.blocked = `이번 주 사용량이 ${now}%라 멈췄습니다(${WEEK_STOP}%에서 멈춤).${when ? ` ${when.toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false })}에 사용량이 다시 차면 최신화로 이어 갈 수 있습니다.` : ''}`;
     return true;
   }
 
@@ -388,13 +392,17 @@ export class Describer {
     this.st.week = { start: null, now: null, resetsAt: null };
     this.emit(this.state());
     await this.readWeek(agent, true);
-    if (this.weekFull()) {
+    // Stopped for the week, or held while it was starting (멈춤 in between: a
+    // hold is the person's newer word, so nothing runs).
+    if (this.weekFull() || this.held()) {
       this.st.running = false;
       this.st.phase = null;
       this.emit(this.state());
       return this.st;
     }
-    void this.work(agent, launch.args, phases, opts.source);
+    this.working = this.work(agent, launch.args, phases, opts.source).finally(() => {
+      this.working = null;
+    });
     return this.st;
   }
 
@@ -448,7 +456,7 @@ export class Describer {
       this.st.phase = phase;
       this.calls = 0;
       this.tokens = 0;
-      this.run = Number(
+      this.runRow = Number(
         this.db
           .prepare('INSERT INTO describe_runs (started_at, agent, model, week_start, phase, scope) VALUES (?, ?, ?, ?, ?, ?)')
           .run(new Date().toISOString(), agent.id, this.st.model, this.st.week.now, phase, source === undefined ? 'all' : String(source)).lastInsertRowid,
@@ -483,25 +491,22 @@ export class Describer {
     this.st.paused = false;
     this.st.phase = null;
     this.st.endedAt = new Date().toISOString();
-    // What was read meanwhile (a source added or read again) is described too;
-    // going on is marked before the screen is told, so it never looks stopped in between.
-    if (!this.st.blocked) this.auto();
     this.emit(this.state());
   }
 
   // What this phase's run did so far; `end` closes it.
   private save(end: boolean): void {
-    if (this.run === null) return;
-    const row = this.db.prepare('SELECT started_at FROM describe_runs WHERE id = ?').get(this.run) as unknown as { started_at: string };
+    if (this.runRow === null) return;
+    const row = this.db.prepare('SELECT started_at FROM describe_runs WHERE id = ?').get(this.runRow) as unknown as { started_at: string };
     const done = this.db.prepare('SELECT count(*) AS n FROM items WHERE described_at >= ?').get(row.started_at) as unknown as { n: number };
     this.db
       .prepare('UPDATE describe_runs SET done = ?, failed = ?, calls = ?, cost_usd = ?, tokens = ?, masked = ?, week_end = ?, ended_at = ? WHERE id = ?')
-      .run(done.n, this.st.failed, this.calls, this.costOfRun(), this.tokens, this.st.spent.masked, this.st.week.now, end ? new Date().toISOString() : null, this.run);
+      .run(done.n, this.st.failed, this.calls, this.costOfRun(), this.tokens, this.st.spent.masked, this.st.week.now, end ? new Date().toISOString() : null, this.runRow);
   }
 
   // The cost of the phase now running (the run's cost less earlier phases of the same start).
   private costOfRun(): number {
-    const earlier = this.db.prepare('SELECT coalesce(sum(cost_usd), 0) AS c FROM describe_runs WHERE started_at >= ? AND id <> ?').get(this.st.startedAt ?? '', this.run ?? 0) as unknown as { c: number };
+    const earlier = this.db.prepare('SELECT coalesce(sum(cost_usd), 0) AS c FROM describe_runs WHERE started_at >= ? AND id <> ?').get(this.st.startedAt ?? '', this.runRow ?? 0) as unknown as { c: number };
     return Math.max(0, this.st.spent.costUsd - earlier.c);
   }
 

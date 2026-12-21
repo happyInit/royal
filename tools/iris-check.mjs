@@ -10,7 +10,7 @@ import { createRequire } from 'node:module';
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { writeFakeClaude } from './fake-claude.mjs';
+import { FAKE_RUN, writeFakeClaude } from './fake-claude.mjs';
 
 const require = createRequire(import.meta.url);
 const electron = require('electron');
@@ -143,6 +143,7 @@ try {
   expect('a new conversation is not resumed', args.includes('--resume'), false);
   // Iris is the front desk (PLAN 12-19, 12-21): none of the agent's own tools,
   // none of its MCP servers, Royal's board tools allowed without asking.
+  expect('auto mode by default, the model taking it (12-21 user)', args.includes('--permission-mode auto'), true);
   const toolsAt = first.args.indexOf('--tools');
   expect('Iris has none of the agent’s own tools', toolsAt !== -1 && first.args[toolsAt + 1] === '', true);
   expect('Iris loads no MCP server but Royal’s, and no connector', `${first.args.includes('--strict-mcp-config')} ${first.connectors}`, 'true false');
@@ -211,6 +212,7 @@ try {
   expect('its own conversation in the work folder, named, told the way of working', `${bs.cwd === realpathSync(work)} ${bnote.includes(`calls it "판 ${bid} · BOARD 디스크 경보 보기"`)} ${bnote.includes('[Stage · Importance]')} ${bnote.includes('One Pair')}`, 'true true true true');
   expect('a board opens with a Preflop plan and waits for the person', bnote.includes('Open with a Preflop report and wait for the person'), true);
   expect('its own approval channel', bs.args[bs.args.indexOf('--mcp-config') + 1].endsWith(`b${bid}-mcp.json`), true);
+  expect('a board runs in auto mode too', bs.args.join(' ').includes('--permission-mode auto'), true);
   // A board does the work: the agent's tools and the chosen servers.
   const bdeny = denied(bs.args);
   expect('the chosen server loads on a board, the one not chosen is left out', `${bdeny.includes('mcp__alpha')} ${bdeny.includes('mcp__beta')}`, 'false true');
@@ -234,16 +236,32 @@ try {
   await until('a board that is not there', () => texts().at(-1)?.includes('no board 999'));
   expect('a board that is not there: said so, nothing opened', (await call('boards.list')).length, 1);
 
-  // Call goes on; at Showdown a Call ends the board, and the record stays.
-  await call('boards.press', { id: bid, button: 'call' });
+  // The card a report closes with (the mockup's analysis and options), its words without the header and the block.
+  let v = await call('boards.view', { id: bid });
+  expect('the card: analysis rows and options, the recommended first', `${v.card?.analysis.length} ${v.card?.options.map((o) => o[0]).join(' / ')}`, '4 이해한 대로 Flop으로 간다 / 범위를 줄여 다시 정한다');
+  expect('the report’s own words without the header and the block', v.words, '이해한 일: 시험 요청입니다. 기획: 상태를 보고 답합니다.');
+  // A command the person runs comes whole, never cut (12-21 user: a cut command could not be run).
+  expect('the card’s command to run, whole', JSON.stringify(v.card?.run), JSON.stringify([['노드 상태 보기', FAKE_RUN]]));
+  expect('a board is told to hand commands over whole, never shortened', `${bnote.includes('- run: each command the person is to run themselves')} ${bnote.includes('Never shorten a command, a path, an address or a name')}`, 'true true');
+  expect('its session by the start of its id, its importance with what it means', `${/^sess-\d+$/.test(v.session ?? '') || v.session?.length === 8} ${v.meaning?.startsWith('A light piece of work')}`, 'true true');
+  await refused('a Call with an option the card does not have', 'boards.press', { id: bid, button: 'call', pick: 9 }, 'no such option');
+  await refused('a Call with an empty plan of the person’s own', 'boards.press', { id: bid, button: 'call', pick: 'own', text: ' ' }, 'empty plan');
+  // Call with the recommended option goes on; at Showdown a Call ends the board, and the record stays.
+  await call('boards.press', { id: bid, button: 'call', pick: 1 });
   await until('the report after Call', () => reports(bid) === 2);
   b = (await call('boards.list')).find((x) => x.id === bid);
   expect('after Call: the next report and stage', `${b.state} ${b.stage}`, 'mine Showdown');
+  v = await call('boards.view', { id: bid });
+  expect('the Call named the option picked', v.card?.analysis.find((r) => r[0] === '받은 말')?.[1], 'Call: 1. 이해한 대로 Flop으로 간다');
   await call('boards.press', { id: bid, button: 'call' });
   const view = await call('boards.view', { id: bid });
   expect('Call at Showdown ends the board, its record kept', `${view.state} ${view.records.map((r) => r.kind).join(',')}`, 'done task,report,button,report,button');
   expect('the approval channel goes with it', existsSync(join(data, `b${bid}-mcp.json`)), false);
   await refused('an ended board takes nothing more', 'boards.raise', { id: bid, text: 'more' }, 'the board has ended');
+  // Today's briefing reads what the boards reported: each report by its stage and the end, newest first.
+  const reported = await call('boards.news', {});
+  expect('the briefing’s 받은 보고: reports by stage and the end, newest first', reported.filter((n) => n.id === bid).map((n) => n.text).join(' / '), '끝남 / Showdown 보고 / Preflop 보고');
+  expect('a time after them reads none', (await call('boards.news', { since: new Date(Date.now() + 60_000).toISOString() })).length, 0);
 
   // An approval on a board: asked on Royal's screen, allowed, then denied. Iris's screen says the board waits.
   const bevents = (id) => boardEvents.filter((e) => e.id === id).map((e) => e.ev);
@@ -292,6 +310,13 @@ try {
   await call('boards.raise', { id: g.id, text: 'once more' });
   await until('the reply once more', () => btext(g.id) === 'echo: once more');
   expect('no second restart once gamma is left out', starts().length - gammaStarts, 1);
+  // A Raise with a picture (12-21: the card's box takes pictures like the Iris window's): the
+  // picture reaches the board's session, and the board's record says how many went.
+  await untilAsync('the board to wait again', async () => (await call('boards.view', { id: g.id })).state === 'mine');
+  await call('boards.raise', { id: g.id, text: '', images: [{ mediaType: 'image/png', data: png }] });
+  await until('the picture on the board', () => btext(g.id) === `image image/png ${Buffer.from(png, 'base64').length}`);
+  expect('a Raise with a picture: on record with how many', (await call('boards.view', { id: g.id })).raised?.text, '사진 1장');
+  await refused('a Raise with no words and no picture', 'boards.raise', { id: g.id, text: ' ' }, 'empty message');
   rmSync(join(rec, 'gamma'));
   await call('boards.press', { id: g.id, button: 'fold' });
 
@@ -300,14 +325,58 @@ try {
   const c = await call('boards.open', { task: 'BOARD 두 번째' });
   await until('the second board report', () => reports(c.id) === 1);
   expect('a fixed version picked: the board runs with it', starts().at(-1).args.join(' ').includes('--model test-opus-8 --effort max'), true);
-  await call('boards.press', { id: c.id, button: 'check' });
-  expect('Check: later', (await call('boards.view', { id: c.id })).state, 'later');
+  await call('boards.press', { id: c.id, button: 'check', note: '다른 판이 끝나면' });
+  v = await call('boards.view', { id: c.id });
+  expect('Check: later, with when to look again', `${v.state} ${v.note}`, 'later 다른 판이 끝나면');
   await call('boards.raise', { id: c.id, text: '범위를 줄여서' });
   await until('the reply to a Raise', () => reports(c.id) === 2);
   expect('a Raise goes as written, then waits for the person', `${btext(c.id)} ${(await call('boards.view', { id: c.id })).state}`, 'echo: 범위를 줄여서 mine');
-  await call('boards.press', { id: c.id, button: 'fold' });
-  expect('Fold ends it', (await call('boards.view', { id: c.id })).state, 'folded');
+  await call('boards.press', { id: c.id, button: 'call', pick: 'own', text: '내 안으로 간다' });
+  await until('the report after a Call with the person’s own plan', () => reports(c.id) === 3);
+  expect('a Call with the person’s own plan sends it', (await call('boards.view', { id: c.id })).card?.analysis.find((r) => r[0] === '받은 말')?.[1], 'Call: 내 안으로 간다');
+  await call('boards.press', { id: c.id, button: 'fold', note: '이번에는 안 함' });
+  v = await call('boards.view', { id: c.id });
+  expect('Fold ends it, with the reason', `${v.state} ${v.note}`, 'folded 이번에는 안 함');
   await refused('a button Royal does not have', 'boards.press', { id: c.id, button: 'allin' }, 'bad button');
+
+  // Asked each time, when the person chooses so in the model window; and a model that does not take auto mode is asked each time too.
+  expect('the model window says the approval mode', (await call('models.window')).permissionMode, 'auto');
+  await refused('an approval mode Royal does not have', 'models.permission', { mode: 'yolo' }, 'bad permission mode');
+  await call('models.permission', { mode: 'manual' });
+  const m1 = await call('boards.open', { task: 'BOARD 매번 묻기' });
+  await until('the report asked each time', () => reports(m1.id) === 1);
+  expect('asked each time: no mode given (a -p run starts in Manual)', starts().at(-1).args.includes('--permission-mode'), false);
+  await call('models.permission', { mode: 'auto' });
+  await call('models.set', { work: 'important', agent: 'claude', model: 'test-haiku-7', effort: '' });
+  const m2 = await call('boards.open', { task: 'BOARD 자동 안 받는 모델' });
+  await until('the report with a model that does not take auto mode', () => reports(m2.id) === 1);
+  expect('a model that does not take auto mode: no mode given', `${starts().at(-1).args.join(' ').includes('--model test-haiku-7')} ${starts().at(-1).args.includes('--permission-mode')}`, 'true false');
+  await call('models.set', { work: 'important', agent: 'claude', model: 'test-opus-8', effort: 'max' });
+  for (const x of [m1, m2]) await call('boards.press', { id: x.id, button: 'fold' });
+
+  // A conversation's own model (the chip, 12-21 user): Iris keeps her own pick,
+  // apart from the first-run picks; a board opened after starts with it and
+  // keeps it; a board's own pick holds from its next reply, its conversation going on.
+  const firstRun = JSON.stringify((await call('models.window')).picks.important);
+  await refused('an effort level the model does not take', 'iris.pick', { model: 'test-opus-8', effort: 'xhigh' }, 'unknown effort level');
+  const ip = await call('iris.pick', { model: 'opus', effort: 'low' });
+  expect('Iris’s own pick; the first-run pick stays', `${ip.pick?.model} ${ip.pick?.effort} ${JSON.stringify((await call('models.window')).picks.important) === firstRun}`, 'opus low true');
+  const irisSession = (await call('iris.state')).session;
+  await call('iris.send', { text: 'picked' });
+  await until('Iris’s reply after the pick', () => texts().at(-1) === 'echo: picked');
+  const ia = starts().at(-1).args.join(' ');
+  expect('Iris goes on with the same conversation on her pick', `${ia.includes('--model opus --effort low')} ${ia.includes(`--resume ${irisSession}`)}`, 'true true');
+  const pb = await call('boards.open', { task: 'BOARD 고른 모델' });
+  await until('the report on Iris’s pick', () => reports(pb.id) === 1);
+  expect('a new board starts with Iris’s pick and keeps it', `${starts().at(-1).args.join(' ').includes('--model opus --effort low')} ${(await call('boards.view', { id: pb.id })).pick?.effort}`, 'true low');
+  const bp = await call('boards.pick', { id: pb.id, model: 'opus', effort: 'high' });
+  expect('the board’s own pick, Iris’s stays', `${bp.pick?.effort} ${(await call('iris.state')).pick?.effort}`, 'high low');
+  await call('boards.raise', { id: pb.id, text: '다시' });
+  await until('the reply on the board’s pick', () => reports(pb.id) === 2);
+  const pa = starts().at(-1).args.join(' ');
+  expect('the board goes on with its conversation on its own pick', `${pa.includes('--model opus --effort high')} ${pa.includes('--resume')}`, 'true true');
+  await call('boards.press', { id: pb.id, button: 'fold' });
+  await refused('an ended board’s model is not changed', 'boards.pick', { id: pb.id, effort: 'low' }, 'the board has ended');
 
   // Nothing chosen: none of the agent's MCP servers starts on a board (only Royal's own tool).
   await call('ssot.choose', { kind: 'mcp', name: 'alpha', on: false });

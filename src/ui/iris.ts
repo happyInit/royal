@@ -1,8 +1,16 @@
-// Iris: the floating circle and its chat window. Step 1 is the shell only:
-// messages stay on screen and Iris answers with a fixed note until step 2
-// connects it to an agent.
+// Iris as a chatbot (12-17 v12 · v13, and J-57 ①: "iris는 이제 챗봇형태로도
+// 대화를 할 수 있고"): the floating circle and its chat window. The circle stays
+// wherever it is dragged; pressing it opens the window beside it. The window
+// moves by its head, resizes from its edges and corners, and has three sizes:
+// small, big (a centred window) and full screen. At its top is today's
+// briefing, folded to a line; below it, the conversation with Iris (the same
+// one as the Iris window's, without its tool rows), her questions, and a line
+// to talk to her. A number on the circle counts what Iris said while the
+// window was closed and nothing else of hers was on the screen.
+import { briefEl, loadNews } from './brief';
+import { askEl, type Item, itemEl, workingEl } from './chatview';
 import { $, avatar, el, hm, load, onDrag, save } from './dom';
-import { changed } from './state';
+import { irisAnswer, irisAsks, irisBusy, irisItems, irisMainSend, irisMainShown, onIrisNews } from './irismain';
 
 type Mode = 'small' | 'big' | 'full';
 type Sized = 'small' | 'big';
@@ -12,86 +20,94 @@ interface Rect {
   w: number;
   h: number;
 }
-interface Msg {
-  me: boolean;
+interface Line {
   tm: string;
   text: string;
 }
 
-const TOP = 47; // top bar
-const BOTTOM = 0; // nothing below the window content
-// Iris cannot answer yet (step 2 connects her to the agent).
-const SHELL_NOTE = '잘 받았습니다. 바로 답해 드리는 기능은 곧 열립니다.';
+const TOP = 47; // the top bar
+const FAB = 58;
 
-const msgs: Msg[] = [];
+// Iris's own lines on this screen (a greeting, the day's start), not sent to the agent.
+const lines: Line[] = [];
 let open = false;
 let mode: Mode = 'small';
 let unread = 0;
-let summary: () => (string | Node)[] = () => [];
+let briefOpen = false;
+let drawn = '';
+let shown = 0;
 const rects: Record<Sized, Rect | null> = {
   small: load<Rect | null>('royal.iris.small', null),
   big: load<Rect | null>('royal.iris.big', null),
 };
 
+// The small window opens beside the circle, on the side with room (the mockup's v13);
+// the big one in the middle.
 function defaultRect(m: Sized): Rect {
   const W = window.innerWidth;
   const H = window.innerHeight;
-  if (m === 'small') {
-    const h = Math.min(520, H - 190);
-    return { x: W - 360 - 22, y: H - h - 112, w: 360, h };
+  if (m === 'big') {
+    const w = Math.min(1080, W - 120);
+    const h = Math.min(820, H - 90);
+    return { x: (W - w) / 2, y: Math.max(TOP, (H - h) / 2), w, h };
   }
-  return { x: 100, y: TOP + 2, w: Math.max(480, W - 200), h: Math.max(360, H - TOP - BOTTOM - 20) };
+  const f = $('fab').getBoundingClientRect();
+  const right = f.left + FAB / 2 > W / 2;
+  const low = f.top + FAB / 2 > H / 2;
+  const w = 360;
+  const h = Math.max(320, Math.min(540, low ? f.top - 20 - TOP : H - f.bottom - 20));
+  return { x: right ? f.right - w : f.left, y: low ? f.top - 12 - h : f.bottom + 12, w, h };
 }
 
 function clamp(r: Rect): Rect {
   const W = window.innerWidth;
   const H = window.innerHeight;
   const w = Math.min(Math.max(r.w, 300), W - 16);
-  const h = Math.min(Math.max(r.h, 320), H - TOP - BOTTOM - 8);
+  const h = Math.min(Math.max(r.h, 320), H - TOP - 8);
   return {
-    w,
-    h,
-    x: Math.min(Math.max(r.x, 8), W - w - 8),
-    y: Math.min(Math.max(r.y, TOP), H - BOTTOM - h),
+    w: Math.round(w),
+    h: Math.round(h),
+    x: Math.round(Math.min(Math.max(r.x, 8), W - w - 8)),
+    y: Math.round(Math.min(Math.max(r.y, TOP), H - h - 4)),
   };
 }
 
 function rectFor(m: Sized): Rect {
-  const r = clamp(rects[m] ?? defaultRect(m));
-  rects[m] = r;
-  return r;
+  return clamp(rects[m] ?? defaultRect(m));
 }
 
 function renderBadge(): void {
   const b = $('fabbadge');
   b.hidden = unread === 0;
-  b.textContent = String(unread);
+  b.textContent = unread > 9 ? '9+' : String(unread);
 }
 
 function renderHeaderButtons(): void {
   const box = $('chat-hb');
   box.replaceChildren();
-  const btn = (label: string, title: string, run: () => void): void => {
+  const btn = (id: string, label: string, title: string, run: () => void): void => {
     const b = el('button', 'x', label);
+    b.id = id;
     b.title = title;
     b.onclick = run;
     box.append(b);
   };
-  if (mode === 'small') btn('키우기', '조금 큰 창으로', () => setMode('big'));
+  if (mode === 'small') btn('cw-big', '키우기', '조금 큰 창으로', () => setMode('big'));
   if (mode === 'big') {
-    btn('전체화면', '화면 가득', () => setMode('full'));
-    btn('줄이기', '작은 대화창으로', () => setMode('small'));
+    btn('cw-full', '전체화면', '화면 가득', () => setMode('full'));
+    btn('cw-small', '줄이기', '작은 대화창으로', () => setMode('small'));
   }
-  if (mode === 'full') btn('창으로', '조금 큰 창으로 (Esc)', () => setMode('big'));
-  btn('✕', '닫기 (Esc)', () => setOpen(false));
+  if (mode === 'full') btn('cw-window', '창으로', '조금 큰 창으로 (Esc)', () => setMode('big'));
+  btn('cw-close', '✕', '닫기 (Esc)', () => setOpen(false));
 }
 
 function apply(): void {
   const w = $('chatw');
-  // The small shell window is retired: the floating circle opens the Iris
-  // window itself over an open board (app.ts), connected to the agent.
-  w.hidden = true;
-  $('fab').classList.toggle('open', open);
+  w.hidden = !open;
+  const fab = $('fab');
+  fab.classList.toggle('open', open);
+  // A big or full window has the circle's place; it comes back when the window is small or closed.
+  fab.classList.toggle('away', open && mode !== 'small');
   w.classList.toggle('wbig', mode === 'big');
   w.classList.toggle('wfull', mode === 'full');
   if (mode === 'full') {
@@ -106,44 +122,57 @@ function apply(): void {
   renderHeaderButtons();
 }
 
-function briefCard(): HTMLElement {
-  const card = el('div', 'bmsg bf');
-  const head = el('div', 'cs head');
-  const row = el('div', 'bf-h');
-  const text = el('div');
-  text.style.flex = '1';
-  text.style.minWidth = '0';
-  const when = new Date().toLocaleDateString('ko-KR', { month: '2-digit', day: '2-digit', weekday: 'short' });
-  text.append(el('div', 'tt', '오늘 브리핑'), el('div', 'sub', `${when} ${hm()}`));
-  row.append(avatar('iris-icon.svg', 26), text);
-  head.append(row);
-  const line = el('div', 'cs');
-  line.append(...summary());
-  card.append(head, line);
-  return card;
+// ---- What the window shows
+
+// Tool rows and thinking stay in the Iris window; here the words only.
+const shows = (it: Item): boolean => it.kind !== 'tool' && it.kind !== 'thinking';
+
+function lineEl(l: Line): HTMLElement {
+  const d = el('div', 'msg');
+  const mb = el('div', 'mb');
+  mb.append(el('div', 'tm', `Iris · ${l.tm}`), el('div', undefined, l.text));
+  d.append(avatar('iris-icon.svg', 20), mb);
+  return d;
 }
 
-function renderMsgs(): void {
+function toggleBrief(): void {
+  briefOpen = !briefOpen;
+  $('cw-brief').textContent = briefOpen ? '브리핑 접기' : '오늘 브리핑 펼치기';
+  drawn = '';
+  renderChat();
+  if (briefOpen) $('msgs').scrollTop = 0;
+}
+
+export function renderChat(): void {
+  if (!open) return;
+  const items = irisItems().filter(shows);
+  const asks = irisAsks();
+  const last = items[items.length - 1];
+  const working = irisBusy() && !asks.length && !(last?.kind === 'text' && last.live);
+  const brief = briefEl('side', briefOpen, toggleBrief);
+  const key = JSON.stringify([brief.textContent, lines, items, asks.map((a) => a.id), working]);
+  if (key === drawn) return;
+  drawn = key;
   const box = $('msgs');
-  box.replaceChildren(briefCard());
-  for (const m of msgs) {
-    if (m.me) {
-      const d = el('div', 'msg me');
-      d.append(el('div', 'tm', `나 · ${m.tm}`), el('div', undefined, m.text));
-      box.append(d);
-    } else {
-      const d = el('div', 'msg');
-      const mb = el('div', 'mb');
-      mb.append(el('div', 'tm', `Iris · ${m.tm}`), el('div', undefined, m.text));
-      d.append(avatar('iris-icon.svg', 20), mb);
-      box.append(d);
-    }
+  const nearEnd = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
+  const top = box.scrollTop;
+  // The seconds of a think go on across a redraw.
+  const since = box.querySelector<HTMLElement>('.imwork')?.dataset.since;
+  const nodes: HTMLElement[] = [brief, ...lines.map(lineEl), ...items.map(itemEl)];
+  nodes.push(...asks.map((a) => askEl(a, (id, allow, ans) => void irisAnswer(id, allow, ans), 'Iris', 'cw')));
+  if (working) {
+    const w = workingEl();
+    if (since) w.dataset.since = since;
+    nodes.push(w);
   }
-  box.scrollTop = box.scrollHeight;
+  box.replaceChildren(...nodes);
+  const count = lines.length + items.length + asks.length;
+  box.scrollTop = count > shown && nearEnd ? box.scrollHeight : top;
+  shown = count;
 }
 
 export function refreshBrief(): void {
-  if (open) renderMsgs();
+  renderChat();
 }
 
 function setMode(m: Mode): void {
@@ -151,43 +180,34 @@ function setMode(m: Mode): void {
   apply();
 }
 
-// Whether Iris floats over the open board (the circle was pressed).
-export function irisFloating(): boolean {
-  return open;
-}
-
 export function setOpen(on: boolean): void {
   open = on;
   if (open) {
     unread = 0;
     renderBadge();
+    void loadNews();
+    drawn = '';
   }
   apply();
-  changed();
-  if (open) setTimeout(() => $<HTMLTextAreaElement>('im-in').focus(), 0);
+  if (!open) return;
+  renderChat();
+  const box = $('msgs');
+  box.scrollTop = briefOpen ? 0 : box.scrollHeight;
+  setTimeout(() => $<HTMLInputElement>('irisin').focus(), 0);
+}
+
+export function toggleIris(): void {
+  setOpen(!open);
 }
 
 export function isOpen(): boolean {
   return open;
 }
 
-function send(text: string): void {
-  const t = text.trim();
-  if (!t) return;
-  msgs.push({ me: true, tm: hm(), text: t });
-  msgs.push({ me: false, tm: hm(), text: SHELL_NOTE });
-  renderMsgs();
-}
-
-// New work goes to Iris first (PLAN 4). In step 1 it only lands in the chat.
-export function irisTakeTask(text: string): void {
-  if (!open) setOpen(true);
-  send(text);
-}
-
+// A line of Iris's own on this screen (the greeting, the day's start).
 export function irisSay(text: string): void {
-  msgs.push({ me: false, tm: hm(), text });
-  if (open) renderMsgs();
+  lines.push({ tm: hm(), text });
+  if (open) renderChat();
   else {
     unread++;
     renderBadge();
@@ -234,6 +254,10 @@ function initFab(): void {
       if (!moved) return;
       const r = fab.getBoundingClientRect();
       save('royal.fab', { x: r.left, y: r.top });
+      // The small window opens beside the circle again.
+      rects.small = null;
+      save('royal.iris.small', null);
+      if (open && mode === 'small') apply();
       suppressClick = true;
     },
   });
@@ -242,9 +266,7 @@ function initFab(): void {
       suppressClick = false;
       return;
     }
-    // Over a board the circle opens Iris on top; on the first screen Iris is there already.
-    if (document.body.classList.contains('board-open')) setOpen(!open);
-    else $<HTMLTextAreaElement>('im-in').focus();
+    toggleIris();
   });
 }
 
@@ -267,6 +289,7 @@ function initWindow(): void {
   });
   for (const dir of ['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw']) {
     const h = el('div', `rz ${dir}`);
+    h.dataset.rz = dir;
     w.append(h);
     onDrag(h, {
       start: () => {
@@ -279,12 +302,14 @@ function initWindow(): void {
         if (dir.includes('e')) rw += dx;
         if (dir.includes('s')) rh += dy;
         if (dir.includes('w')) {
-          x += dx;
-          rw -= dx;
+          const nw = Math.max(300, rw - dx);
+          x += rw - nw;
+          rw = nw;
         }
         if (dir.includes('n')) {
-          y += dy;
-          rh -= dy;
+          const nh = Math.max(320, rh - dy);
+          y += rh - nh;
+          rh = nh;
         }
         rects[mode] = clamp({ x, y, w: rw, h: rh });
         apply();
@@ -296,19 +321,29 @@ function initWindow(): void {
   }
   const input = $<HTMLInputElement>('irisin');
   input.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter' && !e.isComposing) {
-      send(input.value);
-      input.value = '';
-    }
+    if (e.key !== 'Enter' || e.isComposing) return;
+    const t = input.value.trim();
+    // While Iris answers, the words wait in the line (the Iris window does the same).
+    if (!t || irisBusy()) return;
+    input.value = '';
+    void irisMainSend(t);
   });
+  $('cw-brief').onclick = toggleBrief;
   window.addEventListener('resize', () => {
     if (open) apply();
   });
 }
 
-export function initIris(opts: { summary: () => (string | Node)[] }): void {
-  summary = opts.summary;
+export function initIris(): void {
   initFab();
   initWindow();
+  // What Iris says while the window is closed and her other window is out of sight: a number on the circle.
+  onIrisNews(() => {
+    if (open) renderChat();
+    else if (!irisMainShown()) {
+      unread++;
+      renderBadge();
+    }
+  });
   apply();
 }

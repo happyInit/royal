@@ -167,6 +167,59 @@ export function quietWork(items: Item[], busy: boolean, asks: number): boolean {
   return true;
 }
 
+// Pictures for a message (the Iris window, a board's card): PNG · JPEG · GIF ·
+// WebP up to 5MB each, ten to a message, read as base64 for the agent.
+export interface Picture {
+  mediaType: string;
+  data: string;
+  name: string;
+}
+const PICTURE_KINDS = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
+const MAX_PICTURE = 5 << 20;
+export const MAX_PICTURES = 10;
+
+export function readPictures(files: Iterable<File>, have: number, refuse: (why: string) => void, add: (p: Picture) => void): void {
+  let n = have;
+  for (const f of files) {
+    if (!PICTURE_KINDS.includes(f.type)) {
+      refuse(`${f.name}: 붙일 수 있는 것은 PNG · JPEG · GIF · WebP 사진입니다.`);
+      continue;
+    }
+    if (f.size > MAX_PICTURE) {
+      refuse(`${f.name}: 사진은 5MB까지 붙일 수 있습니다.`);
+      continue;
+    }
+    if (n >= MAX_PICTURES) {
+      refuse(`사진은 한 번에 ${MAX_PICTURES}장까지 붙일 수 있습니다.`);
+      break;
+    }
+    n++;
+    const r = new FileReader();
+    r.onload = () => {
+      const url = String(r.result);
+      add({ mediaType: f.type, data: url.slice(url.indexOf(',') + 1), name: f.name });
+    };
+    r.readAsDataURL(f);
+  }
+}
+
+// The pictures waiting to go with a message, each with ✕ to take it off.
+export function thumbsEl(pics: Picture[], remove: (i: number) => void): HTMLElement {
+  const box = el('div', 'imatt');
+  pics.forEach((a, i) => {
+    const t = el('div', 'imthumb');
+    const img = document.createElement('img');
+    img.src = `data:${a.mediaType};base64,${a.data}`;
+    img.alt = a.name;
+    const x = el('button', 'x', '✕');
+    x.title = '이 사진 빼기';
+    x.onclick = () => remove(i);
+    t.append(img, x);
+    box.append(t);
+  });
+  return box;
+}
+
 export function workingEl(): HTMLElement {
   const w = el('div', 'imwork', '생각 중');
   w.dataset.since = String(Date.now());

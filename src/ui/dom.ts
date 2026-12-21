@@ -11,6 +11,45 @@ export function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, 
   return e;
 }
 
+// Makes a box show what freshly drawn nodes show, keeping each node already
+// in place (the same tag in the same spot) and changing only its words,
+// attributes and handlers. The screen is drawn again at every event (a
+// describing step, a board, Iris), and a node replaced under the mouse
+// loses the click, one moved under the caret the focus (12-21: a Raise could
+// not be typed). Handlers set as on… properties go over to the kept node;
+// nodes given listeners with addEventListener are not to be drawn this way.
+const HANDLERS = ['onclick', 'ondblclick', 'onmousedown', 'onmouseup', 'onkeydown', 'onkeyup', 'oninput', 'onchange', 'ontoggle', 'onfocus', 'onblur', 'ondragstart'] as const;
+
+export function patch(box: Element, kids: Node[]): void {
+  const old = [...box.childNodes];
+  kids.forEach((k, i) => {
+    const o = old[i];
+    if (!o) box.append(k);
+    else if (o.nodeType === k.nodeType && o.nodeName === k.nodeName) morph(o, k);
+    else box.replaceChild(k, o);
+  });
+  for (const o of old.slice(kids.length)) o.remove();
+}
+
+function morph(o: Node, k: Node): void {
+  if (!(o instanceof Element) || !(k instanceof Element)) {
+    if (o.nodeValue !== k.nodeValue) o.nodeValue = k.nodeValue;
+    return;
+  }
+  for (const a of [...o.attributes]) if (!k.hasAttribute(a.name)) o.removeAttribute(a.name);
+  for (const a of [...k.attributes]) if (o.getAttribute(a.name) !== a.value) o.setAttribute(a.name, a.value);
+  const oh = o as unknown as Record<string, unknown>;
+  const kh = k as unknown as Record<string, unknown>;
+  for (const h of HANDLERS) if (oh[h] !== kh[h]) oh[h] = kh[h];
+  // A box's words are its own while the person is in it.
+  if ((o instanceof HTMLInputElement || o instanceof HTMLTextAreaElement || o instanceof HTMLSelectElement) && o !== document.activeElement) {
+    const kv = (k as HTMLInputElement).value;
+    if (o.value !== kv) o.value = kv;
+    if (o instanceof HTMLInputElement && o.checked !== (k as HTMLInputElement).checked) o.checked = (k as HTMLInputElement).checked;
+  }
+  patch(o, [...k.childNodes]);
+}
+
 export function avatar(src: string, size: number): HTMLImageElement {
   const i = el('img', 'av');
   i.src = src;

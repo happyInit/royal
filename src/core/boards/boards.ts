@@ -7,10 +7,10 @@
 // later, Fold ends the board, and anything they write is a Raise. Royal does
 // not judge what words mean; it reads only the header a report begins with.
 import type { DatabaseSync } from 'node:sqlite';
-import type { WorkModels } from '../models';
+import type { ChatPick, WorkModels } from '../models';
 import { AgentChat, type Ask, type IrisState } from '../iris/chat';
-import type { AgentPlugin, ChatEvent, FoundTool } from '../types';
-import { boardInstructions, type Flow, readHeader } from './flow';
+import type { AgentPlugin, ChatEvent, FoundTool, ModelPick } from '../types';
+import { boardInstructions, type Card, type Flow, readCard, readHeader } from './flow';
 
 // going: the session is working · mine: a report waits for the person ·
 // later: Check · done: ended after Showdown · folded: Fold.
@@ -23,12 +23,46 @@ export interface Board {
   state: BoardState;
   stage: string | null;
   importance: string | null;
+  // What the importance means, from the bundle.
+  meaning: string | null;
+  // The agent's conversation, by the start of its id (as a session board shows it).
+  session: string | null;
   createdAt: string;
   updatedAt: string;
   endedAt: string | null;
   // Questions waiting for the person (approvals, the agent's own questions).
   asks: Ask[];
+  // The last report: its card (rows and options) and its own words.
+  card: Card | null;
+  words: string;
+  // The person's last Raise, and why the board was put off or folded.
+  raised: { at: string; text: string } | null;
+  note: string | null;
+  // The model and effort level it runs with (kept from Iris's when it opened); null: the first-run pick.
+  pick: ChatPick | null;
 }
+
+// A line of the briefing's 받은 보고: a board's report or its end.
+export interface BoardNews {
+  id: number;
+  title: string;
+  at: string;
+  text: string;
+}
+
+// How a Call goes on: with one of the report's options (its number) or the person's own plan.
+export interface CallHow {
+  pick?: number | 'own';
+  text?: string;
+  note?: string;
+  // Pictures that go with the person's own plan (a Call with their words).
+  images?: { mediaType: string; data: string }[];
+}
+
+// The board's record says how many pictures went with the words (12-21: the
+// card's box takes pictures like the Iris window's); the pictures themselves go
+// to the session only.
+const withPictures = (text: string, n: number): string => (n ? `${text}${text ? ' · ' : ''}사진 ${n}장` : text);
 
 export interface BoardView extends Board {
   // What the card shows of the conversation in this run of the app.
@@ -82,6 +116,8 @@ export class Boards {
     const now = new Date().toISOString();
     const id = Number(this.db.prepare("INSERT INTO boards (title, task, state, created_at, updated_at) VALUES (?, ?, 'going', ?, ?)").run(title, text, now, now).lastInsertRowid);
     this.record(id, 'task', text);
+    // The board keeps the model Iris has now; its card's chip changes it later.
+    await this.models.pin(`board.${id}`);
     this.send('board.opened', { id, by });
     this.say(id, '일하는 중');
     try {
@@ -110,6 +146,26 @@ export class Boards {
         return [`Board ${b.id} · "${b.title}" · ${this.standing(b)} · ${[b.stage, b.importance].filter(Boolean).join(' · ') || 'no report yet'} · changed ${clock(b.updatedAt)}`, last ? `  last report: ${firstLine(last)}` : ''].filter(Boolean).join('\n');
       })
       .join('\n');
+  }
+
+  // What the boards reported lately, newest first, for today's briefing: each
+  // report (its stage from the header) and each board that ended, since a time.
+  reported(since: string, limit = 20): BoardNews[] {
+    const reports = this.db
+      .prepare("SELECT l.board_id AS id, b.title, l.at, l.text FROM board_log l JOIN boards b ON b.id = l.board_id WHERE l.kind = 'report' AND l.at >= ? ORDER BY l.id DESC LIMIT ?")
+      .all(since, limit) as unknown as { id: number; title: string; at: string; text: string }[];
+    const ended = this.db
+      .prepare('SELECT id, title, state, ended_at FROM boards WHERE ended_at IS NOT NULL AND ended_at >= ? ORDER BY ended_at DESC LIMIT ?')
+      .all(since, limit) as unknown as { id: number; title: string; state: BoardState; ended_at: string }[];
+    return [
+      ...reports.map((r) => {
+        const stage = readHeader(r.text, this.flow())?.stage;
+        return { id: r.id, title: r.title, at: r.at, text: stage ? `${stage} 보고` : '보고' };
+      }),
+      ...ended.map((e) => ({ id: e.id, title: e.title, at: e.ended_at, text: e.state === 'done' ? '끝남' : '접음' })),
+    ]
+      .sort((a, b) => b.at.localeCompare(a.at))
+      .slice(0, limit);
   }
 
   // One board in full: the request, its last reports, the person's buttons and Raises, what it waits for.
@@ -149,27 +205,45 @@ export class Boards {
     return seen;
   }
 
-  // A Raise: the person's own words, sent to the board's conversation.
-  async raise(id: number, text: string): Promise<Board> {
+  // A Raise: the person's own words, and the pictures they put with them, sent to the board's conversation.
+  async raise(id: number, text: string, images: { mediaType: string; data: string }[] = []): Promise<Board> {
     const t = text.trim();
-    if (!t) throw new Error('empty message');
+    if (!t && !images.length) throw new Error('empty message');
     this.workable(id);
-    this.record(id, 'raise', t);
+    this.record(id, 'raise', withPictures(t, images.length));
     this.setState(id, 'going');
-    await this.chat(id).send({ text: t, images: [] });
+    await this.chat(id).send({ text: t, images });
     return this.board(this.row(id));
   }
 
-  // Call · Check · Fold.
-  async press(id: number, button: 'call' | 'check' | 'fold'): Promise<Board> {
+  // Call · Check · Fold. A Call names the option picked on the card or the
+  // person's own plan; Check and Fold keep the person's reason with them.
+  async press(id: number, button: 'call' | 'check' | 'fold', how: CallHow = {}): Promise<Board> {
     const b = this.workable(id);
-    this.record(id, 'button', button === 'call' ? 'Call' : button === 'check' ? 'Check' : 'Fold');
-    if (button === 'check') this.setState(id, 'later');
-    else if (button === 'fold') this.end(id, 'folded');
-    else if (b.stage === 'Showdown') this.end(id, 'done');
+    const note = how.note?.trim().slice(0, 500) ?? '';
+    if (button === 'check' || button === 'fold') {
+      this.record(id, 'button', `${button === 'check' ? 'Check' : 'Fold'}${note ? ` · ${note}` : ''}`);
+      if (button === 'check') this.setState(id, 'later');
+      else this.end(id, 'folded');
+      return this.board(this.row(id));
+    }
+    let said = 'Call';
+    let images: { mediaType: string; data: string }[] = [];
+    if (how.pick === 'own') {
+      const own = how.text?.trim();
+      if (!own) throw new Error('empty plan');
+      said = `Call: ${own.slice(0, 20_000)}`;
+      images = how.images ?? [];
+    } else if (typeof how.pick === 'number') {
+      const option = b.card?.options[how.pick - 1];
+      if (!option) throw new Error('no such option');
+      said = `Call: ${how.pick}. ${option[0]}`;
+    }
+    this.record(id, 'button', withPictures(said, images.length));
+    if (b.stage === 'Showdown') this.end(id, 'done');
     else {
       this.setState(id, 'going');
-      await this.chat(id).send({ text: 'Call', images: [] });
+      await this.chat(id).send({ text: said, images });
     }
     return this.board(this.row(id));
   }
@@ -192,6 +266,15 @@ export class Boards {
     return this.board(this.row(id));
   }
 
+  // A board's own model (the chip on its card): used from its next reply.
+  async setPick(id: number, pick: ModelPick): Promise<Board> {
+    const b = this.board(this.row(id));
+    if (b.state === 'done' || b.state === 'folded') throw new Error('the board has ended');
+    await this.chat(id).setPick(pick);
+    this.changed(id);
+    return this.board(this.row(id));
+  }
+
   shutdown(): void {
     for (const c of this.chats.values()) c.shutdown();
   }
@@ -205,9 +288,18 @@ export class Boards {
   }
 
   private board(r: Row): Board {
+    const report = this.lastReport(r.id);
+    const { card, words } = report ? readCard(report) : { card: null, words: '' };
+    const raised = this.db.prepare("SELECT at, text FROM board_log WHERE board_id = ? AND kind = 'raise' ORDER BY id DESC LIMIT 1").get(r.id) as unknown as { at: string; text: string } | undefined;
+    const last = this.db.prepare("SELECT text FROM board_log WHERE board_id = ? AND kind = 'button' ORDER BY id DESC LIMIT 1").get(r.id) as unknown as { text: string } | undefined;
+    const note = last && /^(Check|Fold) · /.test(last.text) ? last.text.replace(/^(Check|Fold) · /, '') : null;
+    const session = this.db.prepare('SELECT value FROM settings WHERE key = ?').get(`board.${r.id}.session`) as unknown as { value: string } | undefined;
     return {
       id: r.id, title: r.title, task: r.task, state: r.state, stage: r.stage, importance: r.importance,
+      meaning: this.flow().importance.find((l) => l.name === r.importance)?.meaning ?? null,
+      session: session ? session.value.slice(0, 8) : null,
       createdAt: r.created_at, updatedAt: r.updated_at, endedAt: r.ended_at, asks: this.chats.get(r.id)?.state().asks ?? [],
+      card, words, raised: raised ?? null, note, pick: this.models.chatPick(`board.${r.id}`),
     };
   }
 
@@ -226,7 +318,7 @@ export class Boards {
   private setState(id: number, state: BoardState): void {
     this.db.prepare('UPDATE boards SET state = ?, updated_at = ? WHERE id = ?').run(state, new Date().toISOString(), id);
     if (state === 'going') this.say(id, '일하는 중');
-    if (state === 'later') this.say(id, '미룸');
+    if (state === 'later') this.say(id, '보류');
     this.changed(id);
   }
 

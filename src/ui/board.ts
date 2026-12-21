@@ -1,49 +1,221 @@
-// Boards (판, step 2) on the screen: the lists on the left (내 차례 · 진행 중 ·
-// 미룸 · 오늘 끝남 · 접음) and the open board's card in the middle, with its
-// stage bar, its conversation, and the buttons the person answers with
-// (Call · Raise · Check · Fold). With no board open, the middle is Iris.
+// Boards (판) on the screen, as the decided mockup draws them
+// (royal-app-v17, 12-17 '1차 화면'): the lists on the left, and in the middle
+// each open board as a card, side by side in columns and stacked in a column,
+// as many as the person opens. A card shows the board: its head (title ·
+// state · session · importance · stages), the person's prompt, the session's
+// analysis and options from its last report, and the buttons (Call · Raise ·
+// Check · Fold). What the session did step by step (its tools) is in the
+// card's 터미널 panel, not on the card. With no card open, the middle is Iris.
 import type { Board, BoardView } from '../core/boards/boards';
 import type { ChatEvent } from '../core/types';
 import { call, onEvent } from './bridge';
-import { applyEvent, askEl, type Item, itemEl, itemsFromLog, quietWork, workingEl } from './chatview';
-import { $, el, errText } from './dom';
+import { applyEvent, askEl, type Item, itemEl, itemsFromLog, markdown, type Picture, readPictures, thumbsEl, workingEl } from './chatview';
+import { $, el, errText, load, patch, save } from './dom';
+import { modelWindow, openPicker, pickLabel } from './pickmodel';
 import { changed } from './state';
 import { toast } from './toasts';
 
 const STAGES = ['Preflop', 'Flop', 'Turn', 'River', 'Showdown'];
-const STATE_TEXT: Record<Board['state'], string> = { going: '진행 중', mine: '내 차례', later: '미룸', done: '끝남', folded: '접음' };
+const LAYOUT = 'royal.boards.layout';
+// A column's width at first, and the narrowest a column gets (the mockup's).
+const COL_W = 560;
+const COL_MIN = 320;
 
-let boards: Board[] = [];
-let openId: number | null = null;
-let view: BoardView | null = null;
-let items: Item[] = [];
-const unfolded = new Set<string>();
-let stick = true;
-let drawn = '';
+type Zone = 'left' | 'right' | 'top' | 'bottom' | 'center' | 'end';
+const ZONE_TEXT: Record<Zone, string> = { left: '왼쪽에 열기', right: '오른쪽에 열기', top: '위에 열기', bottom: '아래에 열기', center: '이 판과 바꾸기', end: '오른쪽 끝에 열기' };
 
-export function openBoardId(): number | null {
-  return openId;
+// What the person has on a card and has not sent yet.
+interface CardUi {
+  pick: string; // an option's number, or 'own'
+  own: string;
+  // Pictures put with the own words (pasted, dropped or picked with +).
+  pics: Picture[];
+  ask: '' | 'check' | 'fold';
+  note: string;
+  more: boolean;
+  prompt: boolean;
+  result: string;
 }
 
-// A new board for the request typed in '새 작업'; its card opens.
+let boards: Board[] = [];
+// The cards open: columns of board ids, each column's width, the chosen card.
+let cols: number[][] = [];
+let colW: number[] = [];
+let focusId: number | null = null;
+// Each open board's record, and what its conversation has drawn in this run of the app.
+const open = new Map<number, { view: BoardView; items: Item[] }>();
+const uis = new Map<number, CardUi>();
+const unfolded = new Set<string>();
+let termId: number | null = null;
+let drawn = '';
+// Each card as drawn, with what it was drawn from: the board's side and the
+// person's choices on it (base · ui, see cardFor).
+const cardNodes = new Map<number, { base: string; ui: string; node: HTMLElement }>();
+// A Korean syllable being put together (IME composition) in a box, and a
+// card that waits for it to be drawn again.
+let composing = false;
+let late = false;
+
+const uiOf = (id: number): CardUi => {
+  let u = uis.get(id);
+  if (!u) uis.set(id, (u = { pick: '1', own: '', pics: [], ask: '', note: '', more: false, prompt: false, result: '' }));
+  return u;
+};
+const openIds = (): number[] => cols.flat();
+const isOpen = (id: number): boolean => openIds().includes(id);
+const byId = (id: number): Board | undefined => open.get(id)?.view ?? boards.find((b) => b.id === id);
+
+// Whether any card is open (the middle is then the cards, not Iris).
+export function anyOpen(): boolean {
+  return cols.length > 0;
+}
+
+// The boards as the list has them (today's briefing reads them).
+export const boardList = (): Board[] => boards;
+
+// The morning (brief.ts): today's greeting comes over an empty board, and the
+// cards of last time wait here until the person picks how the day starts.
+let held: number[][] | null = null;
+let heldW: number[] = [];
+let heldFocus: number | null = null;
+
+export const heldCount = (): number => (held ? held.flat().length : 0);
+
+// The day starts with the boards Iris picked (each in a column, as many as
+// fit), or with the cards of last time in their places. A card opened while
+// the greeting was up stays, at the end.
+export async function startDay(how: 'start' | 'last', picks: number[]): Promise<number> {
+  const extra = openIds();
+  if (how === 'last' && held) {
+    cols = held;
+    colW = heldW.length === cols.length ? heldW : cols.map(() => COL_W);
+  } else {
+    cols = picks.slice(0, maxCols()).map((id) => [id]);
+    colW = cols.map(() => COL_W);
+  }
+  const n = openIds().length;
+  for (const id of extra) if (!isOpen(id)) cols.push([id]);
+  if (colW.length !== cols.length) equalize();
+  focusId = how === 'last' && heldFocus !== null && isOpen(heldFocus) ? heldFocus : (openIds()[0] ?? null);
+  held = null;
+  keep();
+  for (const id of openIds()) await loadView(id);
+  drawn = '';
+  changed();
+  return n;
+}
+
+// ---- Where the cards go (the mockup's rules)
+
+function keep(): void {
+  save(LAYOUT, { cols, colW, focus: focusId });
+}
+
+function equalize(): void {
+  colW = cols.map(() => COL_W);
+}
+
+function maxCols(): number {
+  const w = document.getElementById('board-main')?.clientWidth || window.innerWidth - 260;
+  return Math.max(1, Math.floor((w - 32) / 310));
+}
+
+function shortestCol(): number {
+  const hs = [...document.querySelectorAll<HTMLElement>('#board-main > .colx')].map((c) => c.getBoundingClientRect().height);
+  if (hs.length !== cols.length) {
+    let k = 0;
+    cols.forEach((c, i) => {
+      if (c.length < cols[k]!.length) k = i;
+    });
+    return k;
+  }
+  return hs.indexOf(Math.min(...hs));
+}
+
+function removeId(id: number): void {
+  cols = cols.map((c) => c.filter((x) => x !== id)).filter((c) => c.length);
+  equalize();
+}
+
+// Puts a board's card beside, above, below or in place of another card, or at the end.
+function placeAt(id: number, target: number | null, zone: Zone): void {
+  if (id === target) {
+    focusId = id;
+    return;
+  }
+  removeId(id);
+  let ci = -1;
+  let ri = -1;
+  cols.forEach((c, i) => {
+    const r = target === null ? -1 : c.indexOf(target);
+    if (r >= 0) {
+      ci = i;
+      ri = r;
+    }
+  });
+  const newCol = ci < 0 || zone === 'end' || zone === 'left' || zone === 'right';
+  if (newCol && cols.length >= maxCols()) cols[shortestCol()]!.push(id);
+  else if (ci < 0 || zone === 'end') cols.push([id]);
+  else if (zone === 'left') cols.splice(ci, 0, [id]);
+  else if (zone === 'right') cols.splice(ci + 1, 0, [id]);
+  else if (zone === 'top') cols[ci]!.splice(ri, 0, id);
+  else if (zone === 'bottom') cols[ci]!.splice(ri + 1, 0, id);
+  else cols[ci]![ri] = id;
+  equalize();
+  focusId = id;
+}
+
+// From the list: an open card is chosen; otherwise it opens in place of the
+// chosen card, or as a new column (Shift, or when none is open).
+async function openBoard(id: number, add: boolean): Promise<void> {
+  if (isOpen(id)) focusId = id;
+  else {
+    const first = add || !openIds().length;
+    placeAt(id, first ? null : (focusId ?? openIds()[0]!), first ? 'end' : 'center');
+  }
+  keep();
+  await loadView(id);
+  await loadList();
+  drawn = '';
+  changed();
+  document.querySelector(`#board-main .pane[data-id="${id}"]`)?.scrollIntoView({ block: 'nearest' });
+}
+
+function closeCard(id: number): void {
+  removeId(id);
+  if (focusId === id) focusId = openIds()[0] ?? null;
+  if (termId === id) termId = null;
+  open.delete(id);
+  cardNodes.delete(id);
+  keep();
+  drawn = '';
+  changed();
+}
+
+function setFocus(id: number): void {
+  if (focusId === id) return;
+  focusId = id;
+  keep();
+  drawn = '';
+  changed();
+}
+
+// A new board for the request typed in '새 작업': its card opens at the end.
 export async function openNewBoard(task: string): Promise<void> {
   try {
     const b = await call<Board>('boards.open', { task });
-    await showBoard(b.id);
+    await openBoard(b.id, true);
   } catch (e) {
     toast('판', errText(e) === 'no work folder' ? 'Iris 창에서 작업 폴더를 먼저 정해 주세요.' : errText(e), 'red');
   }
 }
 
-export async function showBoard(id: number | null): Promise<void> {
-  openId = id;
-  view = null;
-  items = [];
-  stick = true;
-  if (id !== null) await loadView();
-  await loadList();
-  changed();
+// A board's card from elsewhere (Iris's line for it): chosen, or opened in place of the chosen card.
+export async function showBoard(id: number): Promise<void> {
+  await openBoard(id, false);
 }
+
+// ---- Loading
 
 async function loadList(): Promise<void> {
   try {
@@ -53,38 +225,102 @@ async function loadList(): Promise<void> {
   }
 }
 
-async function loadView(): Promise<void> {
-  if (openId === null) return;
+async function loadView(id: number): Promise<void> {
   try {
-    view = await call<BoardView>('boards.view', { id: openId });
-    items = view.log.length ? itemsFromLog(view.log) : fromRecords(view);
+    const view = await call<BoardView>('boards.view', { id });
+    const had = open.get(id);
+    // The conversation drawn so far stays when the core's copy is not newer.
+    const items = view.log.length ? itemsFromLog(view.log) : had && had.items.length ? had.items : fromRecords(view);
+    open.set(id, { view, items });
   } catch {
-    view = null;
+    removeId(id);
+    open.delete(id);
   }
 }
 
-// After a restart the conversation on screen is gone (it stays on this
-// computer only while the app runs); the board's record stands in for it.
+// After a restart the conversation is gone (it stays on this computer only
+// while the app runs); the board's record stands in for it.
 function fromRecords(v: BoardView): Item[] {
   return v.records.map((r): Item => (r.kind === 'report' ? { kind: 'text', text: r.text } : { kind: 'me', text: r.text, images: 0 }));
 }
 
+// ---- Words
+
 const today = (iso: string | null): boolean => !!iso && new Date(iso).toDateString() === new Date().toDateString();
+
+export function clock(iso: string): string {
+  const d = new Date(iso);
+  const p = (n: number): string => String(n).padStart(2, '0');
+  return `${today(iso) ? '' : `${p(d.getMonth() + 1)}-${p(d.getDate())} `}${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+export function ago(iso: string): string {
+  const m = Math.floor((Date.now() - new Date(iso).getTime()) / 60_000);
+  if (m < 1) return '방금';
+  if (m < 60) return `${m}분`;
+  const h = Math.floor(m / 60);
+  return h < 24 ? `${h}시간` : `${Math.floor(h / 24)}일`;
+}
+
+// The state as a label and its kind (the mockup's colours: amber waits for a decision, blue for the person's hand).
+export function label(b: Board): { text: string; cls: string; dot: string } {
+  if (b.asks.length) return { text: '사람 차례', cls: 'l-run', dot: 'd-blue' };
+  switch (b.state) {
+    case 'mine':
+      return { text: '결정 기다림', cls: 'l-decide', dot: 'd-amber' };
+    case 'going':
+      return { text: '진행 중', cls: 'l-other', dot: '' };
+    case 'later':
+      return { text: '보류', cls: 'l-other', dot: '' };
+    case 'done':
+      return { text: '끝남', cls: 'l-other', dot: '' };
+    default:
+      return { text: '접음', cls: 'l-other', dot: '' };
+  }
+}
+
+export const waits = (b: Board): boolean => b.asks.length > 0 || b.state === 'mine';
+// A bundle's meaning starts with its short name ('가벼운 일: …'); the chip shows that, the whole meaning on hover.
+const short = (meaning: string | null): string => {
+  if (!meaning) return '';
+  const head = meaning.split(':')[0]!.trim();
+  return head.length <= 24 ? head : `${meaning.slice(0, 20)}…`;
+};
+export const rankText = (b: Board): string => (b.importance ? `${b.importance}${b.meaning ? ` · ${short(b.meaning)}` : ''}` : '중요도 정하는 중');
+const who = (b: Board): string => (b.session ? b.session : '세션 여는 중');
+const nextStage = (b: Board): string | null => {
+  const i = b.stage ? STAGES.indexOf(b.stage) : -1;
+  return i >= 0 && i < STAGES.length - 1 ? STAGES[i + 1]! : null;
+};
 
 // ---- The lists on the left
 
-function row(b: Board): HTMLButtonElement {
-  const r = el('button', `bdrow${b.id === openId ? ' on' : ''}`);
+function li(b: Board): HTMLElement {
+  const sel = isOpen(b.id) && b.id === focusId;
+  const r = el('div', `li${sel ? ' sel' : isOpen(b.id) ? ' open' : ''}`);
   r.id = `board-${b.id}`;
-  r.append(el('span', 'bdrt', b.title), el('span', 'bdrs', [b.stage, b.importance].filter(Boolean).join(' · ') || STATE_TEXT[b.state]));
-  r.onclick = () => void showBoard(b.id === openId ? null : b.id);
+  r.dataset.id = String(b.id);
+  r.draggable = true;
+  const l = label(b);
+  const m = el('div', 'm');
+  m.append(el('span', `dot ${l.dot || 'd-mut'}`), el('span', undefined, l.text));
+  if (waits(b)) m.append(el('span', undefined, `· ${ago(b.updatedAt)}`));
+  r.append(el('div', 't', b.title), m, el('div', 'm m2', `${b.stage ?? 'Preflop 준비'} · ${rankText(b)}`));
+  r.onclick = (e) => void openBoard(b.id, e.shiftKey);
   return r;
 }
 
-function group(box: HTMLElement, key: string, label: string, list: Board[], open: boolean): void {
-  const head = el('div', `gl${open ? '' : ' tog'}`);
-  head.append(el('span', undefined, `${label} ${list.length}${open ? '' : unfolded.has(key) ? ' ▾' : ' ▸'}`));
-  if (!open) {
+function group(box: HTMLElement, key: string, name: string, list: Board[], always: boolean): void {
+  const head = el('div', `gl${always ? '' : ' tog'}`);
+  head.append(el('span', undefined, `${name} ${list.length}${always ? '' : unfolded.has(key) ? ' ▾' : ' ▸'}`));
+  if (always) {
+    const c = el('span', 'cnt');
+    const decide = list.filter((b) => !b.asks.length).length;
+    const hand = list.length - decide;
+    if (decide) c.append(el('span', 'dot d-amber'), `결정 ${decide}`);
+    if (hand) c.append(el('span', 'dot d-blue'), `사람 차례 ${hand}`);
+    head.append(c);
+  } else {
     head.onclick = () => {
       if (unfolded.has(key)) unfolded.delete(key);
       else unfolded.add(key);
@@ -93,170 +329,899 @@ function group(box: HTMLElement, key: string, label: string, list: Board[], open
     };
   }
   box.append(head);
-  if (open || unfolded.has(key)) for (const b of list) box.append(row(b));
+  if (always || unfolded.has(key)) for (const b of list) box.append(li(b));
 }
 
 function renderList(): void {
-  const box = $('boards-side');
-  box.replaceChildren();
-  const mine = boards.filter((b) => b.state === 'mine' || b.asks.length > 0);
+  // Drawn aside, then laid over what is there (a row under the mouse stays the same row).
+  const box = el('div');
+  const mine = boards.filter(waits).sort((a, b) => a.updatedAt.localeCompare(b.updatedAt));
   group(box, 'mine', '내 차례', mine, true);
   if (!mine.length) box.append(el('div', 'emptyl', '지금 내 차례인 판이 없습니다.'));
   group(box, 'going', '진행 중', boards.filter((b) => b.state === 'going' && !b.asks.length), false);
-  group(box, 'later', '미룸', boards.filter((b) => b.state === 'later'), false);
+  group(box, 'later', '보류', boards.filter((b) => b.state === 'later' && !b.asks.length), false);
   group(box, 'done', '오늘 끝남', boards.filter((b) => b.state === 'done' && today(b.endedAt)), false);
   group(box, 'folded', '접음', boards.filter((b) => b.state === 'folded'), false);
+  patch($('boards-side'), [...box.childNodes]);
 }
 
-// ---- The card
+// ---- A card
 
-function stagesEl(stage: string | null): HTMLDivElement {
-  const bar = el('div', 'bdstages');
-  const at = stage ? STAGES.indexOf(stage) : -1;
+// Each stage carries its name and its first letter: a narrow card names only
+// the stage now and gives the others by their letter (J-78, style.css).
+function stepsEl(b: Board): HTMLElement {
+  const bar = el('div', 'steps');
+  const at = b.stage ? STAGES.indexOf(b.stage) : 0;
   STAGES.forEach((s, i) => {
-    const step = el('div', `bdst${i < at ? ' past' : i === at ? ' now' : ''}`, s);
-    // One colour that deepens as the board goes (PLAN 8).
-    if (i <= at) step.style.setProperty('--depth', String(0.35 + (0.65 * i) / (STAGES.length - 1)));
-    bar.append(step);
+    const done = i < at || (b.state === 'done' && i <= at);
+    const cur = !done && i === at;
+    const st = el('div', `st s${i}${done ? ' done on' : cur ? ' cur on' : ''}`);
+    st.title = s;
+    st.append(el('span', 'ln', s), el('span', 'sn', s[0]!));
+    bar.append(st);
   });
   return bar;
 }
 
-async function press(button: 'call' | 'check' | 'fold'): Promise<void> {
-  if (openId === null) return;
-  try {
-    await call('boards.press', { id: openId, button });
-  } catch (e) {
-    toast('판', errText(e), 'red');
-  }
-  await loadView();
-  await loadList();
-  changed();
+// The stage now as one word by the state, for a card too narrow for the
+// stages (J-78): the CSS shows it only then.
+function stageWord(b: Board): HTMLElement {
+  const at = Math.max(0, b.stage ? STAGES.indexOf(b.stage) : 0);
+  return el('span', `stw s${at}`, STAGES[at]!);
 }
 
-async function raise(): Promise<void> {
-  const input = $<HTMLTextAreaElement>('bd-in');
-  const text = input.value.trim();
-  if (openId === null || !text) return;
-  try {
-    await call('boards.raise', { id: openId, text });
-    input.value = '';
-    stick = true;
-  } catch (e) {
-    toast('판', errText(e), 'red');
-  }
-  await loadView();
-  await loadList();
-  changed();
+function section(cls: string, title: string, ...body: (HTMLElement | string)[]): HTMLElement {
+  const s = el('div', `cs ${cls}`.trim());
+  const sl = el('div', 'sl');
+  sl.append(el('span', undefined, title));
+  s.append(sl, ...body);
+  return s;
 }
 
-async function stop(): Promise<void> {
-  if (openId === null) return;
-  await call('boards.stop', { id: openId }).catch((e: unknown) => toast('판', errText(e), 'red'));
-  await loadView();
-  changed();
-}
+function cardEl(b: Board, items: Item[]): HTMLElement {
+  const u = uiOf(b.id);
+  const ended = b.state === 'done' || b.state === 'folded';
+  const going = b.state === 'going';
+  // The chosen card's ring is put on in place (renderPanes): choosing is a press on the card.
+  const pane = el('div', 'pane');
+  pane.dataset.id = String(b.id);
+  pane.addEventListener('mousedown', () => setFocus(b.id));
 
-async function answer(askId: number, allow: boolean, answers?: Record<string, string>): Promise<void> {
-  if (openId === null) return;
-  try {
-    await call('boards.answer', { id: openId, ask: askId, allow, answers });
-  } catch (e) {
-    toast('판', errText(e), 'red');
-  }
-  await loadView();
-  changed();
-}
-
-function renderCard(): void {
-  const v = view;
-  if (!v) return;
-  $('bd-title').textContent = v.title;
-  $('bd-state').textContent = STATE_TEXT[v.state];
-  $('bd-imp').textContent = v.importance ?? '';
-  $('bd-imp').hidden = !v.importance;
-  $('bd-stages').replaceChildren(stagesEl(v.stage));
-  const msgs = $('bd-msgs');
-  msgs.replaceChildren(...items.map(itemEl), ...(quietWork(items, v.state === 'going', v.asks.length) ? [workingEl()] : []));
-  if (stick) msgs.scrollTop = msgs.scrollHeight;
-  $('bd-asks').replaceChildren(...v.asks.map((a) => askEl(a, (id, allow, ans) => void answer(id, allow, ans), `판 ${v.id}`, 'bd')));
-  const ended = v.state === 'done' || v.state === 'folded';
-  const going = v.state === 'going';
-  $('bd-box').hidden = ended;
-  $('bd-ended').hidden = !ended;
-  $('bd-ended').textContent = ended ? `${STATE_TEXT[v.state]} 판입니다. 기록은 남아 있습니다.` : '';
-  const btn = (id: string, on: boolean): void => {
-    $<HTMLButtonElement>(id).disabled = !on;
+  // The head: title, state and session; importance, 터미널, ✕; the stages.
+  const head = el('div', 'cs head');
+  const dh = el('div', 'dh');
+  dh.draggable = true;
+  dh.dataset.id = String(b.id);
+  dh.title = '끌어서 다른 자리로 옮기기';
+  const left = el('div');
+  const l = label(b);
+  const w = el('div', 'who');
+  // The board's own model and effort level (12-21 user: "모델은 판마다 달라질 수 있으니까"), picked in place.
+  const mc = el('button', 'mchip', pickLabel(b.pick));
+  mc.dataset.act = 'model';
+  mc.title = ended ? '이 판이 쓴 모델' : '이 판의 모델과 effort 고르기(다음 답부터)';
+  mc.disabled = ended;
+  mc.onclick = (e) => {
+    e.stopPropagation();
+    void openPicker(e.currentTarget as HTMLElement, b.pick, '이 판에만 걸립니다. 다음 답부터(답하는 중이면 그 답 뒤부터).', async (p) => {
+      const nb = await call<Board>('boards.pick', { id: b.id, model: p.model ?? '', effort: p.effort ?? '' });
+      await loadView(b.id);
+      await loadList();
+      drawn = '';
+      changed();
+      return nb.pick;
+    }, { who: `판 ${b.id}`, busy: () => (open.get(b.id)?.view ?? b).state === 'going' });
   };
-  const call_ = $<HTMLButtonElement>('bd-call');
-  call_.textContent = going ? '멈춤' : v.stage === 'Showdown' ? 'Call · 끝내기' : 'Call';
-  call_.classList.toggle('stop', going);
-  btn('bd-call', true);
-  btn('bd-raise', !going);
-  btn('bd-check', v.state === 'mine');
-  btn('bd-fold', !going);
+  w.append(el('span', `lbl ${l.cls}`, `${l.text}${waits(b) ? ` · ${ago(b.updatedAt)}` : ''}`), stageWord(b), el('span', 'mono', who(b)), mc);
+  left.append(el('div', 'title', b.title), w);
+  const hb = el('div', 'hbtn');
+  const rank = el('span', 'rank', b.importance ?? '중요도 정하는 중');
+  rank.title = b.meaning ? `중요도: ${b.meaning}` : '중요도';
+  if (b.meaning) rank.append(el('span', 'rm', ` · ${short(b.meaning)}`));
+  hb.append(rank);
+  if (going) {
+    const stop = el('button', 'x', '멈춤');
+    stop.dataset.act = 'stop';
+    stop.title = '도는 답을 멈춥니다(판은 그대로, 다음 단추에서 같은 대화를 이어 감)';
+    stop.onclick = () => void stopBoard(b.id);
+    hb.append(stop);
+  }
+  const term = el('button', `x${termId === b.id ? ' on' : ''}`, '터미널');
+  term.dataset.act = 'term';
+  term.title = '이 판 세션이 한 일(도구 줄까지)을 아래에 엽니다';
+  term.onclick = () => {
+    termId = termId === b.id ? null : b.id;
+    drawn = '';
+    changed();
+  };
+  const x = el('button', 'x', '✕');
+  x.dataset.act = 'close';
+  x.title = '카드 닫기(판은 그대로 남음)';
+  x.onclick = (e) => {
+    e.stopPropagation();
+    closeCard(b.id);
+  };
+  hb.append(term, x);
+  dh.append(left, hb);
+  head.append(dh, stepsEl(b));
+  pane.append(head);
+
+  // The person's prompt (and their last Raise), two lines until opened.
+  const prompt = el('div', `prompt${u.prompt ? ' open' : ''}`, `${clock(b.createdAt)} · 사용자: ${b.task}`);
+  prompt.title = '눌러서 다 보기';
+  prompt.onclick = () => {
+    u.prompt = !u.prompt;
+    drawn = '';
+    changed();
+  };
+  const ps = section('ps', '내 프롬프트', prompt);
+  if (b.raised) ps.append(el('div', 'prompt raised', `${clock(b.raised.at)} · Raise: ${b.raised.text}`));
+  pane.append(ps);
+
+  // While the session works: what it says it is doing now, and how long it has been quiet.
+  if (going) {
+    const lastMe = items.map((i) => i.kind).lastIndexOf('me');
+    const now = items.slice(lastMe + 1).filter((i): i is Extract<Item, { kind: 'text' }> => i.kind === 'text').at(-1);
+    pane.append(section('ana', `지금 · ${who(b)}`, ...(now ? [markdown(now.text)] : [el('div', 'muted', '맡은 세션이 일하는 중입니다.')]), workingEl()));
+  }
+
+  // The analysis from the last report's card (its first rows), or the
+  // report's words when it had no card, folded. 더 보기 opens what the agent
+  // wrote, whole, not the rest of the summary (J-75 3, 12-21 user: "더 보기는
+  // 원본"); with no words of its own, the whole summary.
+  const moreLink = (): HTMLElement => {
+    const more = el('a', undefined, u.more ? '접기' : '더 보기');
+    more.dataset.act = 'more';
+    more.onclick = () => {
+      u.more = !u.more;
+      drawn = '';
+      changed();
+    };
+    return more;
+  };
+  const whole = b.words.trim();
+  if (b.card?.analysis.length) {
+    const s = section('ana', `분석 · ${who(b)}`);
+    if (whole || b.card.analysis.length > 3) s.querySelector('.sl')!.append(moreLink());
+    if (u.more && whole) {
+      const md = markdown(whole);
+      md.classList.add('orig');
+      s.append(md);
+    } else {
+      const dl = el('dl');
+      for (const [k, v] of u.more ? b.card.analysis : b.card.analysis.slice(0, 3)) dl.append(el('dt', undefined, k), el('dd', undefined, v));
+      s.append(dl);
+    }
+    pane.append(s);
+  } else if (whole && !going) {
+    const s = section('ana', `보고 · ${who(b)}`);
+    const md = markdown(whole);
+    // A long report shows its start until it is opened.
+    if (whole.length > 360 || whole.split('\n').length > 6) {
+      s.querySelector('.sl')!.append(moreLink());
+      if (!u.more) md.classList.add('folded');
+    }
+    s.append(md);
+    pane.append(s);
+  }
+  // The commands the person runs themselves, whole and never folded, each with
+  // a copy button (12-21 user: "내가 cli를 받아야하는데 풀로 글이 다 안나오고
+  // 요약만 되니까 내가 cli를 받을 수 없는 현상이 나타나").
+  if (b.card?.run.length) {
+    const s = section('run', `실행할 명령 · ${who(b)}`);
+    b.card.run.forEach(([what, cmd], i) => {
+      const row = el('div', 'runrow');
+      const head = el('div', 'runh');
+      const copy = el('button', 'x', '복사');
+      copy.dataset.act = `copy-${i}`;
+      copy.title = '이 명령을 통째로 복사';
+      copy.onclick = () =>
+        void copyText(cmd).then((ok) => {
+          copy.textContent = ok ? '복사함' : '복사 못 함';
+          setTimeout(() => (copy.textContent = '복사'), 1500);
+        });
+      head.append(el('span', undefined, what || `명령 ${i + 1}`), copy);
+      row.append(head, el('pre', 'runcmd', cmd));
+      s.append(row);
+    });
+    pane.append(s);
+  }
+  if (b.card?.lines.length) {
+    const ul = el('ul', 'lines');
+    for (const [k, v] of b.card.lines) {
+      const row = el('li');
+      row.append(el('b', undefined, k), v);
+      ul.append(row);
+    }
+    pane.append(section('ana', '단계마다 한 줄', ul));
+  }
+
+  // Why it is put off, folded or over.
+  if (b.state === 'later') pane.append(section('', '상태', el('div', undefined, `보류(Check) · 다시 볼 조건: ${b.note || '(적지 않음)'}`)));
+  if (b.state === 'folded') pane.append(section('', '상태', el('div', undefined, `접음(Fold) · 이유: ${b.note || '(적지 않음)'}`)));
+  if (b.state === 'done') pane.append(section('', '상태', el('div', undefined, 'Showdown: 끝남. 기록은 남아 있습니다.')));
+
+  // The session waits for the person's hand: an approval or its own question.
+  if (b.asks.length) pane.append(section('rec', `사람 차례 · ${who(b)}`, ...b.asks.map((a) => askEl(a, (id, allow, ans) => void answer(b.id, id, allow, ans), `판 ${b.id}`, `bd${b.id}`))));
+
+  // The options to choose from, the recommended first, and the person's own words.
+  if (!ended && !going && !b.asks.length) pane.append(optionsEl(b, u));
+
+  // The buttons, and what the person is asked for Check and Fold.
+  if (!ended) pane.append(footEl(b, u, going));
+  return pane;
+}
+
+function optionsEl(b: Board, u: CardUi): HTMLElement {
+  const opts = b.card?.options ?? [];
+  const s = section('rec', opts.length ? `추천 · ${who(b)}` : '직접 입력');
+  const radios: HTMLInputElement[] = [];
+  const pickRow = (value: string, on: boolean, body: HTMLElement): HTMLLabelElement => {
+    const o = el('label', `opt${on ? ' sel' : ''}`);
+    const r = el('input');
+    r.type = 'radio';
+    r.name = `pick-${b.id}`;
+    r.value = value;
+    r.checked = on;
+    r.onchange = () => {
+      u.pick = value;
+      drawn = '';
+      changed();
+    };
+    radios.push(r);
+    o.append(r, body);
+    return o;
+  };
+  opts.forEach(([what, why], i) => {
+    const n = String(i + 1);
+    const t = el('div');
+    const top = el('div');
+    if (i === 0) top.append(el('span', 'badge', '추천'));
+    top.append(el('b', undefined, `${n}. `), what);
+    t.append(top);
+    if (why) t.append(el('div', 'why', why));
+    s.append(pickRow(n, u.pick === n, t));
+  });
+  // The own words: a box like the Iris window's (12-21 user: "지금 내가 쓰는 이런
+  // 창 같으면 좋겠어 이건 사진첨부도 되니까"): several lines (Enter = Raise,
+  // Shift+Enter = a new line), and pictures pasted, dropped or picked with +,
+  // shown small with ✕. They go with Raise and with Call on the own plan.
+  const free = el('textarea', 'free');
+  free.dataset.id = String(b.id);
+  free.dataset.act = 'own';
+  free.rows = 1;
+  free.value = u.own;
+  free.placeholder = '직접 입력: 생각 · 질문 · 다른 안 · 사진';
+  free.title = 'Enter = Raise, Shift+Enter = 줄바꿈. 사진은 붙여 넣기 · 끌어 놓기 · +';
+  free.spellcheck = false;
+  const addPics = (files: File[]): void =>
+    readPictures(files, u.pics.length, (why) => toast(`판 ${b.id}`, why, 'red'), (p) => {
+      u.pics.push(p);
+      changed();
+    });
+  const plus = el('button', 'x pplus', '+');
+  plus.dataset.act = 'pics';
+  plus.title = '사진 붙이기(붙여 넣기 · 끌어 놓기도 됨)';
+  const file = el('input');
+  file.type = 'file';
+  file.accept = 'image/png,image/jpeg,image/gif,image/webp';
+  file.multiple = true;
+  file.hidden = true;
+  file.onchange = () => {
+    if (file.files) addPics([...file.files]);
+    file.value = '';
+  };
+  plus.onclick = () => file.click();
+  const line = el('div', 'freeline');
+  line.append(free, plus, file);
+  const fw = el('div');
+  fw.style.flex = '1';
+  fw.style.minWidth = '0';
+  if (u.pics.length)
+    fw.append(
+      thumbsEl(u.pics, (i) => {
+        u.pics.splice(i, 1);
+        changed();
+      }),
+    );
+  fw.append(line);
+  const own = pickRow('own', u.pick === 'own' || !opts.length, fw);
+  // One line until the words need more, up to about ten; the bar shows only past that.
+  const grow = (): void => {
+    free.style.height = 'auto';
+    free.style.height = `${Math.min(free.scrollHeight, 220)}px`;
+    free.style.overflowY = free.scrollHeight > 220 ? 'auto' : 'hidden';
+  };
+  requestAnimationFrame(grow);
+  free.onpaste = (e) => {
+    const files = [...(e.clipboardData?.files ?? [])];
+    if (!files.length) return;
+    e.preventDefault();
+    addPics(files);
+  };
+  // A picture dropped on the options goes with the own words (not taken for a board dragged in).
+  s.ondragover = (e) => {
+    if (e.dataTransfer?.types.includes('Files')) e.preventDefault();
+  };
+  s.ondrop = (e) => {
+    if (!e.dataTransfer?.files.length) return;
+    e.preventDefault();
+    e.stopPropagation();
+    addPics([...e.dataTransfer.files]);
+  };
+  free.oninput = () => {
+    u.own = free.value;
+    grow();
+    if (u.pick !== 'own' && free.value.trim() && opts.length) {
+      u.pick = 'own';
+      s.querySelectorAll('.opt').forEach((x) => x.classList.toggle('sel', x === own));
+      radios.forEach((r) => {
+        r.checked = r.value === 'own';
+      });
+      // The card shows the choice already: it is not drawn again under the caret for it.
+      const callSub = s.closest('.pane')?.querySelector('[data-act="call"] span');
+      if (callSub) callSub.textContent = callText(b, u, false);
+      const c = cardNodes.get(b.id);
+      if (c) c.ui = uiKey(u);
+    }
+  };
+  free.onkeydown = (e) => {
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+      e.preventDefault();
+      void raise(b);
+    }
+  };
+  s.append(own);
+  return s;
+}
+
+// A command onto the clipboard, whole.
+async function copyText(text: string): Promise<boolean> {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    const t = el('textarea');
+    t.value = text;
+    t.style.cssText = 'position:fixed;opacity:0';
+    document.body.append(t);
+    t.select();
+    const ok = document.execCommand('copy');
+    t.remove();
+    return ok;
+  }
+}
+
+// Call's small words: where the chosen option takes the board ('1번으로 Flop').
+function callText(b: Board, u: CardUi, going: boolean): string {
+  const opts = b.card?.options ?? [];
+  const how = u.pick === 'own' ? '입력한 안으로 ' : opts.length ? `${u.pick}번으로 ` : '';
+  return going ? '진행 중' : b.stage === 'Showdown' ? '끝내기' : `${how}${nextStage(b) ?? '이어 가기'}`;
+}
+
+function footEl(b: Board, u: CardUi, going: boolean): HTMLElement {
+  const foot = el('div', 'cs foot');
+  const btns = el('div', 'btns');
+  const canCall = !going && !b.asks.length;
+  const sub = callText(b, u, going);
+  const mk = (act: string, name: string, small: string, cls: string, on: boolean, run: () => void): void => {
+    const x = el('button', `btn ${cls}`.trim());
+    x.dataset.act = act;
+    x.disabled = !on;
+    // The key that presses it on the chosen card (cardKey).
+    const key = Object.keys(KEY_ACT).find((k) => KEY_ACT[k] === act);
+    if (key) x.title = `${name}: 키 ${key}(고른 판에서)`;
+    x.append(el('b', undefined, name), el('span', undefined, small), ...(key ? [el('i', 'kn', key)] : []));
+    x.onclick = run;
+    btns.append(x);
+  };
+  mk('call', 'Call', sub, 'call', canCall, () => void callBoard(b));
+  mk('raise', 'Raise', '고쳐서 다시', 'raise', canCall, () => void raise(b));
+  mk('check', 'Check', '보류', '', canCall && b.state !== 'later', () => askFor(b.id, 'check'));
+  mk('fold', 'Fold', '접는다', 'fold', !going, () => askFor(b.id, 'fold'));
+  foot.append(btns);
+  if (u.ask) {
+    const a = el('div', 'ask');
+    const inp = el('input');
+    inp.id = `ask-${b.id}`;
+    inp.value = u.note;
+    inp.placeholder = u.ask === 'check' ? '예: 12-23 오전 · 다른 판이 끝나면' : '예: 이번에는 안 하기로 함';
+    inp.oninput = () => {
+      u.note = inp.value;
+    };
+    const which = u.ask;
+    const go = el('button', 'sb pri', which === 'check' ? '보류' : '접기');
+    go.dataset.act = which === 'check' ? 'checkOk' : 'foldOk';
+    go.onclick = () => void putAside(b, which === 'check' ? 'check' : 'fold');
+    inp.onkeydown = (e) => {
+      if (e.key === 'Enter' && !e.isComposing) go.click();
+      if (e.key === 'Escape') askFor(b.id, '');
+    };
+    a.append(which === 'check' ? '다시 볼 날짜 · 조건 ' : '접는 이유 ', inp, go);
+    foot.append(a);
+  }
+  if (u.result) foot.append(el('div', 'result', u.result));
+  return foot;
+}
+
+// What a card is drawn from: the board's side (its record, what its session
+// said, the model, the 터미널 button) and the person's choices on the card.
+// The words being typed are in neither: the boxes keep them, so typing never
+// draws the card again under the caret (12-21).
+function baseKey(id: number, o: { view: BoardView; items: Item[] }): string {
+  const last = o.items[o.items.length - 1];
+  return JSON.stringify([o.view, pickLabel(o.view.pick), o.items.length, last && last.kind === 'text' ? last.text.length : 0, termId === id]);
+}
+const uiKey = (u: CardUi): string => JSON.stringify([u.pick, u.ask, u.more, u.prompt, u.result, u.pics.length]);
+
+// A card is drawn again only when what it shows changed. While a Korean
+// syllable is being put together in it, it waits for the syllable: a new box
+// in its place would break the syllable off.
+function cardFor(id: number): HTMLElement | null {
+  const o = open.get(id);
+  if (!o) return null;
+  const base = baseKey(id, o);
+  const ui = uiKey(uiOf(id));
+  const had = cardNodes.get(id);
+  if (had && had.base === base && had.ui === ui) return had.node;
+  if (had && composing && had.node.contains(document.activeElement)) {
+    late = true;
+    return had.node;
+  }
+  const node = cardEl(o.view, o.items);
+  cardNodes.set(id, { base, ui, node });
+  return node;
+}
+
+// Where the person is in a card (a box, a button), to be given back at once
+// if that spot is drawn again or moved: the same element when it is still in
+// the page, else its new copy in the same card, with the caret where it was.
+function typingAt(main: HTMLElement): (() => void) | null {
+  const a = document.activeElement;
+  if (!(a instanceof HTMLElement) || !main.contains(a)) return null;
+  const id = a.closest<HTMLElement>('.pane')?.dataset.id;
+  const sel = a.dataset.act
+    ? `[data-act="${a.dataset.act}"]`
+    : a.id
+      ? `#${CSS.escape(a.id)}`
+      : a instanceof HTMLInputElement && a.name
+        ? `input[name="${CSS.escape(a.name)}"][value="${CSS.escape(a.value)}"]`
+        : null;
+  const box = a instanceof HTMLInputElement || a instanceof HTMLTextAreaElement ? a : null;
+  const caret = box && box.selectionStart !== null ? { from: box.selectionStart, to: box.selectionEnd ?? box.selectionStart, dir: box.selectionDirection ?? 'none', left: box.scrollLeft } : null;
+  return () => {
+    if (document.activeElement === a) return;
+    const to = a.isConnected ? a : id && sel ? main.querySelector<HTMLElement>(`.pane[data-id="${id}"] ${sel}`) : null;
+    if (!to) return;
+    to.focus({ preventScroll: true });
+    if (caret && (to instanceof HTMLInputElement || to instanceof HTMLTextAreaElement)) {
+      try {
+        to.setSelectionRange(caret.from, caret.to, caret.dir);
+        to.scrollLeft = caret.left;
+      } catch {
+        // A kind of box without a caret.
+      }
+    }
+  };
+}
+
+// Puts exactly these nodes in a box, in this order, moving only those out of place.
+function place(box: HTMLElement, kids: HTMLElement[]): void {
+  const want = new Set<Element>(kids);
+  for (const n of [...box.children]) if (!want.has(n)) n.remove();
+  kids.forEach((k, i) => {
+    const at = box.children[i] ?? null;
+    if (at !== k) box.insertBefore(k, at);
+  });
+}
+
+// The cards in their columns. What is in place stays in place: Chrome takes
+// the focus off an element taken out of the page, even to put it back at
+// once, and the screen is drawn again at every event (12-21: a describing
+// step every second or two moved every card, and a Raise could not be
+// typed). Columns, their handles and the cards are kept and only what
+// changed is touched; when the spot the person is in had to change, the
+// focus and the caret come back in the same moment.
+function renderPanes(): void {
+  const main = $('board-main');
+  const back = typingAt(main);
+  const have = [...main.children] as HTMLElement[];
+  const olds = have.filter((n) => n.classList.contains('colx'));
+  const sashes = have.filter((n) => n.classList.contains('sash'));
+  const many = openIds().length > 1;
+  const kids: HTMLElement[] = [];
+  cols.forEach((c, ci) => {
+    if (ci) {
+      const sash = sashes[ci - 1] ?? el('div', 'sash');
+      sash.dataset.ci = String(ci - 1);
+      kids.push(sash);
+    }
+    const col = olds[ci] ?? el('div', 'colx');
+    const basis = `${colW[ci] ?? COL_W}px`;
+    if (col.style.flexBasis !== basis) col.style.flexBasis = basis;
+    const cards: HTMLElement[] = [];
+    for (const id of c) {
+      const node = cardFor(id);
+      if (!node) continue;
+      node.classList.toggle('focus', many && focusId === id);
+      cards.push(node);
+    }
+    place(col, cards);
+    kids.push(col);
+  });
+  place(main, kids);
+  main.classList.toggle('one', cols.length <= 1 && openIds().length <= 1);
+  back?.();
+}
+
+// The keys on the chosen card (J-75 4, 12-21 user: "1은 Call, 2는 Raise"):
+// 1 Call · 2 Raise · 3 Check · 4 Fold, as the small numbers on the buttons
+// show, and ↑ ↓ through the options (their numbers are 1 · 2 · 3 too, so
+// the number keys do not pick them). Only the chosen card when several are
+// open; app.ts leaves out typing, the terminal, menus and the greeting.
+const KEY_ACT: Record<string, string> = { '1': 'call', '2': 'raise', '3': 'check', '4': 'fold' };
+
+export function cardKey(key: string): boolean {
+  const ids = openIds();
+  const id = focusId !== null && ids.includes(focusId) ? focusId : ids.length === 1 ? ids[0]! : null;
+  const o = id === null ? undefined : open.get(id);
+  const pane = id === null ? null : document.querySelector<HTMLElement>(`#board-main .pane[data-id="${id}"]`);
+  if (id === null || !o || !pane) return false;
+  const act = KEY_ACT[key];
+  if (act) {
+    const btn = pane.querySelector<HTMLButtonElement>(`.foot [data-act="${act}"]`);
+    if (!btn || btn.disabled) return false;
+    btn.click();
+    return true;
+  }
+  if (key !== 'ArrowDown' && key !== 'ArrowUp') return false;
+  const b = o.view;
+  const opts = b.card?.options ?? [];
+  if (!opts.length || b.state !== 'mine' || b.asks.length) return false;
+  const order = [...opts.map((_, i) => String(i + 1)), 'own'];
+  const u = uiOf(id);
+  const at = Math.max(0, order.indexOf(u.pick));
+  u.pick = order[Math.max(0, Math.min(order.length - 1, at + (key === 'ArrowDown' ? 1 : -1)))]!;
+  drawn = '';
+  changed();
+  return true;
+}
+
+// The 터미널 panel: what the chosen board's session did, its tools included.
+// Drawn again only when that changed; it follows the end only when it was at
+// the end (reading further up stays put).
+let termDrawn = '';
+function renderTerm(): void {
+  const t = $('bd-term');
+  const o = termId !== null ? open.get(termId) : undefined;
+  t.hidden = !o;
+  if (!o) {
+    termDrawn = '';
+    return;
+  }
+  const key = JSON.stringify([termId, o.view.title, who(o.view), o.items.length, o.items[o.items.length - 1] ?? null]);
+  if (key === termDrawn) return;
+  const old = t.querySelector<HTMLElement>('.tb');
+  const same = t.dataset.id === String(termId);
+  const atEnd = !old || !same || old.scrollTop + old.clientHeight >= old.scrollHeight - 30;
+  const top = old?.scrollTop ?? 0;
+  termDrawn = key;
+  t.dataset.id = String(termId);
+  const head = el('div', 'th');
+  const close = el('button', undefined, '✕');
+  close.onclick = () => {
+    termId = null;
+    drawn = '';
+    changed();
+  };
+  head.append(el('span', undefined, `판 ${o.view.id} · ${o.view.title} · ${who(o.view)}`), close);
+  const body = el('div', 'tb');
+  body.append(...(o.items.length ? o.items.map(itemEl) : [el('div', 'muted', '이 앱을 켠 뒤로 이 판 세션이 한 일이 아직 없습니다.')]));
+  t.replaceChildren(head, body);
+  body.scrollTop = atEnd ? body.scrollHeight : top;
 }
 
 export function renderBoards(): void {
-  const key = JSON.stringify([boards, openId, view && { ...view, log: view.log.length }, items.length, [...unfolded]]);
-  if (key === drawn) return;
-  drawn = key;
-  renderList();
-  renderCard();
+  const key = JSON.stringify([boards, cols, focusId, [...unfolded]]);
+  if (key !== drawn) {
+    drawn = key;
+    renderList();
+  }
+  renderPanes();
+  renderTerm();
 }
 
-export function initBoards(): void {
-  $('bd-close').onclick = () => void showBoard(null);
-  $('bd-call').onclick = () => {
-    if (view?.state === 'going') void stop();
-    else void press('call');
+// ---- Actions
+
+async function refresh(id: number): Promise<void> {
+  await loadView(id);
+  await loadList();
+  drawn = '';
+  changed();
+}
+
+async function callBoard(b: Board): Promise<void> {
+  const u = uiOf(b.id);
+  const opts = b.card?.options ?? [];
+  const own = u.pick === 'own' || !opts.length;
+  if (own && opts.length && !u.own.trim()) {
+    u.result = '직접 입력이 비어 있습니다.';
+    drawn = '';
+    changed();
+    return;
+  }
+  const pick: number | 'own' | undefined = own ? (u.own.trim() ? 'own' : undefined) : Number(u.pick);
+  try {
+    const images = pick === 'own' ? u.pics.map(({ mediaType, data }) => ({ mediaType, data })) : undefined;
+    await call('boards.press', { id: b.id, button: 'call', pick, text: pick === 'own' ? u.own : undefined, images });
+    const next = nextStage(b);
+    u.result = b.stage === 'Showdown' ? '' : `${pick === 'own' ? '입력한 안' : pick ? `${pick}번` : '추천'}으로 ${next ?? '다음'}에 갔습니다. 맡은 세션이 일하는 중이고, 결정이 필요하면 다시 내 차례에 올라옵니다.`;
+    if (pick === 'own') {
+      u.own = '';
+      u.pics = [];
+    }
+    u.pick = '1';
+    cardNodes.delete(b.id); // the box is emptied by drawing the card again
+  } catch (e) {
+    toast('판', errText(e), 'red');
+  }
+  await refresh(b.id);
+}
+
+async function raise(b: Board): Promise<void> {
+  const u = uiOf(b.id);
+  const text = u.own.trim();
+  if (!text && !u.pics.length) {
+    u.pick = 'own';
+    u.result = '직접 입력에 생각이나 질문을 적거나 사진을 붙이고 Raise를 누르세요. 같은 단계에 머물러 다시 냅니다.';
+    drawn = '';
+    changed();
+    document.querySelector<HTMLInputElement>(`#board-main .pane[data-id="${b.id}"] .free`)?.focus();
+    return;
+  }
+  try {
+    await call('boards.raise', { id: b.id, text, images: u.pics.map(({ mediaType, data }) => ({ mediaType, data })) });
+    u.own = '';
+    u.pics = [];
+    u.pick = '1';
+    cardNodes.delete(b.id); // the box is emptied by drawing the card again
+    u.result = `${b.stage ?? '이 단계'}에 머뭅니다. 맡은 세션이 적은 말을 더해 다시 내는 중입니다.`;
+  } catch (e) {
+    toast('판', errText(e), 'red');
+  }
+  await refresh(b.id);
+}
+
+function askFor(id: number, what: CardUi['ask']): void {
+  const u = uiOf(id);
+  u.ask = u.ask === what ? '' : what;
+  drawn = '';
+  changed();
+  if (u.ask) document.getElementById(`ask-${id}`)?.focus();
+}
+
+async function putAside(b: Board, button: 'check' | 'fold'): Promise<void> {
+  const u = uiOf(b.id);
+  try {
+    await call('boards.press', { id: b.id, button, note: u.note.trim() || undefined });
+    u.ask = '';
+    u.note = '';
+    u.result = '';
+    cardNodes.delete(b.id);
+  } catch (e) {
+    toast('판', errText(e), 'red');
+  }
+  await refresh(b.id);
+}
+
+async function stopBoard(id: number): Promise<void> {
+  await call('boards.stop', { id }).catch((e: unknown) => toast('판', errText(e), 'red'));
+  await refresh(id);
+}
+
+async function answer(id: number, askId: number, allow: boolean, answers?: Record<string, string>): Promise<void> {
+  try {
+    await call('boards.answer', { id, ask: askId, allow, answers });
+  } catch (e) {
+    toast('판', errText(e), 'red');
+  }
+  await refresh(id);
+}
+
+// ---- Dragging a board to a place, and the column widths
+
+let dragId: number | null = null;
+
+function zoneOf(pane: HTMLElement, e: MouseEvent): Zone {
+  const r = pane.getBoundingClientRect();
+  const x = (e.clientX - r.left) / r.width;
+  const y = (e.clientY - r.top) / r.height;
+  const d: Record<'left' | 'right' | 'top' | 'bottom', number> = { left: x, right: 1 - x, top: y, bottom: 1 - y };
+  let z: Zone = 'center';
+  let m = 0.28;
+  for (const k of Object.keys(d) as (keyof typeof d)[]) {
+    if (d[k] < m) {
+      m = d[k];
+      z = k;
+    }
+  }
+  return z;
+}
+
+function clearZones(): void {
+  document.querySelectorAll('.dzov').forEach((x) => x.remove());
+  document.querySelectorAll('.dropover').forEach((x) => x.classList.remove('dropover'));
+}
+
+function showZone(pane: HTMLElement, z: Zone): void {
+  clearZones();
+  const o = el('div', 'dzov');
+  const at: Record<Zone, string> = {
+    left: 'left:0;top:0;width:50%;height:100%',
+    right: 'right:0;top:0;width:50%;height:100%',
+    top: 'left:0;top:0;width:100%;height:50%',
+    bottom: 'left:0;bottom:0;width:100%;height:50%',
+    center: 'left:15%;top:15%;width:70%;height:70%',
+    end: '',
   };
-  $('bd-raise').onclick = () => void raise();
-  $('bd-check').onclick = () => void press('check');
-  $('bd-fold').onclick = () => void press('fold');
-  const input = $<HTMLTextAreaElement>('bd-in');
-  input.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
-      e.preventDefault();
-      void raise();
+  o.setAttribute('style', at[z]);
+  o.append(el('span', 'tx', ZONE_TEXT[z]));
+  pane.append(o);
+}
+
+// Where a board can be dropped: on a card, or on the cards' free space (or
+// on Iris's screen when no card is open), which opens it at the end.
+function dropArea(t: EventTarget | null): HTMLElement | null {
+  const e = t as HTMLElement | null;
+  const cards = (e?.closest?.('#board-main') as HTMLElement | null) ?? null;
+  if (cards) return cards;
+  return !anyOpen() ? ((e?.closest?.('#iris-main:not(.float)') as HTMLElement | null) ?? null) : null;
+}
+
+function initDrag(): void {
+  document.addEventListener('dragstart', (e) => {
+    const src = (e.target as HTMLElement).closest?.('#boards-side .li[draggable], #board-main .dh[draggable]') as HTMLElement | null;
+    if (!src) return;
+    dragId = Number(src.dataset.id);
+    e.dataTransfer?.setData('text/plain', String(dragId));
+    if (e.dataTransfer) e.dataTransfer.effectAllowed = 'move';
+  });
+  document.addEventListener('dragend', () => {
+    dragId = null;
+    clearZones();
+  });
+  document.addEventListener('dragover', (e) => {
+    const area = dropArea(e.target);
+    if (!area || dragId === null) return;
+    e.preventDefault();
+    const pane = (e.target as HTMLElement).closest('#board-main .pane') as HTMLElement | null;
+    if (pane) {
+      const z = zoneOf(pane, e);
+      if (pane.dataset.dz !== z || !pane.querySelector('.dzov')) {
+        pane.dataset.dz = z;
+        showZone(pane, z);
+      }
+    } else {
+      clearZones();
+      area.classList.add('dropover');
     }
   });
-  const msgs = $('bd-msgs');
-  msgs.addEventListener('scroll', () => {
-    stick = msgs.scrollHeight - msgs.scrollTop - msgs.clientHeight < 40;
+  document.addEventListener('drop', (e) => {
+    const area = dropArea(e.target);
+    if (!area) return;
+    e.preventDefault();
+    const id = Number(e.dataTransfer?.getData('text/plain') || dragId);
+    const pane = (e.target as HTMLElement).closest('#board-main .pane') as HTMLElement | null;
+    const z = pane ? zoneOf(pane, e) : 'end';
+    clearZones();
+    dragId = null;
+    if (!Number.isInteger(id) || id < 1 || !byId(id)) return;
+    placeAt(id, pane ? Number(pane.dataset.id) : null, z);
+    keep();
+    void refresh(id);
   });
+  let sash: { i: number; x: number; wl: number; wr: number; l: HTMLElement; r: HTMLElement; s: HTMLElement } | null = null;
+  document.addEventListener('mousedown', (e) => {
+    const s = (e.target as HTMLElement).closest?.('#board-main .sash') as HTMLElement | null;
+    if (!s) return;
+    e.preventDefault();
+    const cs = [...document.querySelectorAll<HTMLElement>('#board-main > .colx')];
+    const i = Number(s.dataset.ci);
+    const l = cs[i];
+    const r = cs[i + 1];
+    if (!l || !r) return;
+    sash = { i, x: e.clientX, wl: l.getBoundingClientRect().width, wr: r.getBoundingClientRect().width, l, r, s };
+    s.classList.add('drag');
+  });
+  document.addEventListener('mousemove', (e) => {
+    if (!sash) return;
+    const tot = sash.wl + sash.wr;
+    const wl = Math.max(COL_MIN, Math.min(tot - COL_MIN, sash.wl + e.clientX - sash.x));
+    colW[sash.i] = wl;
+    colW[sash.i + 1] = tot - wl;
+    sash.l.style.flexBasis = `${wl}px`;
+    sash.r.style.flexBasis = `${tot - wl}px`;
+  });
+  document.addEventListener('mouseup', () => {
+    if (!sash) return;
+    sash.s.classList.remove('drag');
+    sash = null;
+    keep();
+  });
+}
+
+// ---- Start
+
+// hold: today's greeting is still to come, so the cards of last time wait for it (startDay).
+export function initBoards(hold = false): void {
+  // The cards' model chips name the model from the agents' menus.
+  void modelWindow();
+  // A syllable put together in a card's box: the card waits for its end to be drawn again.
+  document.addEventListener('compositionstart', () => {
+    composing = true;
+  }, true);
+  document.addEventListener('compositionend', () => {
+    composing = false;
+    if (!late) return;
+    late = false;
+    // The next syllable may start in the same key press; the card waits for that one too.
+    setTimeout(() => {
+      if (composing) late = true;
+      else changed();
+    }, 0);
+  }, true);
+  const saved = load<{ cols?: unknown; colW?: unknown; focus?: unknown }>(LAYOUT, {});
+  if (Array.isArray(saved.cols)) cols = saved.cols.map((c) => (Array.isArray(c) ? c.filter((x): x is number => Number.isInteger(x)) : [])).filter((c) => c.length);
+  colW = Array.isArray(saved.colW) && saved.colW.length === cols.length ? saved.colW.map((x) => (typeof x === 'number' && x >= COL_MIN ? x : COL_W)) : cols.map(() => COL_W);
+  focusId = typeof saved.focus === 'number' ? saved.focus : null;
+  if (hold) {
+    held = cols;
+    heldW = colW;
+    heldFocus = focusId;
+    cols = [];
+    colW = [];
+    focusId = null;
+  }
+  initDrag();
   // A board's news on Iris's screen: 열기 shows that board.
   window.addEventListener('royal:open-board', (e) => void showBoard(Number((e as CustomEvent<number>).detail)));
   onEvent((name, params) => {
     if (name === 'board.opened') {
-      // Iris opened a board for a request typed on the home screen: its card
-      // comes up there. Over another board, Iris's line says so instead.
-      const p = params as { id: number; by: string };
-      if (p.by === 'iris' && openId === null && !$('iris-main').hidden) void showBoard(p.id);
-      else void loadList().then(() => changed());
+      // A new board (from '새 작업' or opened by Iris): its card opens at the end.
+      void openBoard((params as { id: number }).id, true);
       return;
     }
     if (name === 'board.event') {
       const p = params as { id: number; ev: ChatEvent };
-      if (p.id === openId && p.ev.type !== 'tools') {
-        applyEvent(items, p.ev);
-        drawn = '';
+      const o = open.get(p.id);
+      if (o && p.ev.type !== 'tools') {
+        applyEvent(o.items, p.ev);
         changed();
       }
     } else if (name === 'board.changed' || name === 'board.ask') {
       const p = params as { id: number };
       void (async () => {
-        if (p.id === openId) {
-          const keep = items;
-          await loadView();
-          // The conversation drawn so far stays when the core's copy is not newer.
-          if (view && view.log.length === 0 && keep.length > items.length) items = keep;
-        }
+        if (open.has(p.id)) await loadView(p.id);
         await loadList();
         drawn = '';
         changed();
       })();
     }
   });
-  void loadList().then(() => changed());
+  void (async () => {
+    await loadList();
+    // The cards open last time come back in their places (the mockup's "그 자리 그대로").
+    const known = new Set(boards.map((b) => b.id));
+    cols = cols.map((c) => c.filter((id) => known.has(id))).filter((c) => c.length);
+    if (held) {
+      const before = held.length;
+      held = held.map((c) => c.filter((id) => known.has(id))).filter((c) => c.length);
+      if (held.length !== before) heldW = [];
+    }
+    if (colW.length !== cols.length) equalize();
+    if (focusId !== null && !isOpen(focusId)) focusId = openIds()[0] ?? null;
+    for (const id of openIds()) await loadView(id);
+    drawn = '';
+    changed();
+  })();
 }

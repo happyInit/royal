@@ -10,7 +10,7 @@ import type { Found, FoundGroup, FoundRepo } from '../core/ssot/finders';
 import { call, onEvent, pathOf } from './bridge';
 import { openTab } from './terminals';
 import { ask } from './ask';
-import { $, el, errText, load, save } from './dom';
+import { $, el, errText, load, patch, save } from './dom';
 import { changed, reopenedStep, reopenStep } from './state';
 import { toast } from './toasts';
 import { W } from './words';
@@ -302,8 +302,8 @@ function tip(it: Found, via: Found | undefined): string {
 }
 
 function renderFound(): void {
-  const box = $('ssot-found');
-  box.replaceChildren();
+  // Drawn aside and laid over what is there (patch): a chip under the mouse stays the same chip.
+  const box = el('div');
   const head = el('div', 'fhead');
   head.append(el('b', undefined, '이 컴퓨터에서 찾은 것'), button('ssot-refind', finding ? '찾는 중' : '다시 찾기', 'x', () => void find(), finding));
   box.append(head);
@@ -341,6 +341,7 @@ function renderFound(): void {
     row.append(el('div', 'fl', g?.label ?? label), chips);
     box.append(row);
   }
+  patch($('ssot-found'), [...box.childNodes]);
 }
 
 function button(id: string, label: string, cls: string, run: () => void, disabled = false): HTMLButtonElement {
@@ -434,8 +435,7 @@ export function renderSsot(): void {
   const sources = summary?.sources ?? [];
   $('ssot-title').textContent = sources.length ? W.ssot : W.makeAsk;
 
-  const body = $('ssot-body');
-  body.replaceChildren();
+  const body = el('div');
   if (t && sources.length) {
     const total = el('button', 'ssot-total', `${W.readList} ${readOpen ? '▾' : '▸'}  출처 ${n(t.sources)} · 항목 ${n(t.items)} · 기계가 만든 것 ${n(t.generated)} · 설명됨 ${n(t.described)} · 설명 없음 ${n(t.undescribed)}${t.nameOnly ? ` · 이름만 남김 ${n(t.nameOnly)}` : ''} · 읽지 않음 ${n(t.unread)} · 못 읽음 ${n(t.failed)}`);
     total.id = 'ssot-total';
@@ -450,6 +450,7 @@ export function renderSsot(): void {
       body.append(rows);
     }
   }
+  patch($('ssot-body'), [...body.childNodes]);
   // The address box stays in the page (not redrawn), so typing survives a redraw.
   $<HTMLInputElement>('ssot-path').disabled = adding;
   const addBtn = $<HTMLButtonElement>('ssot-add');
@@ -461,21 +462,20 @@ export function renderSsot(): void {
   // On first run "다음" (or "나중에" with nothing chosen) ends this step; opened
   // again from the side list, "닫기" closes it and "다음" goes on to the model window.
   const first = setup() === 'open';
-  $('ssot-btns').replaceChildren(
-    ...(first
+  patch(
+    $('ssot-btns'),
+    first
       ? [sources.length || picked ? button('ssot-next', '다음', 'sb pri', () => close('done')) : button('ssot-later', '나중에', 'sb', () => close('later'))]
-      : [button('ssot-close', '닫기', 'sb', () => reopenStep(null)), button('ssot-next', '다음', 'sb pri', () => reopenStep('models'))]),
+      : [button('ssot-close', '닫기', 'sb', () => reopenStep(null)), button('ssot-next', '다음', 'sb pri', () => reopenStep('models'))],
   );
 
   // The side line: what the SSOT holds, or the reading going on (it opens the reading).
-  const side = $('ssot-side');
-  side.replaceChildren();
   const line = el('div', 'gl tog');
   line.id = 'ssot-open';
   const reading = scanRunning();
   line.append(el('span', undefined, `${W.ssot} ▸`), el('span', 'cnt', reading ? `${W.building} ${n(reading.done)}/${n(reading.total)}` : t && sources.length ? `출처 ${n(t.sources)} · 항목 ${n(t.items)}` : '없음'));
   line.onclick = () => reopenStep(reading ? 'scan' : 'ssot');
-  side.append(line);
+  patch($('ssot-side'), [line]);
 }
 
 export function initSsot(): void {

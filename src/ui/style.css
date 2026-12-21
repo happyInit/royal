@@ -1,9 +1,9 @@
 :root { --bg:#f5f5f4; --panel:#ffffff; --panel2:#fafaf9; --fg:#1c1c1e; --muted:#6e6e73; --line:#e1e1e4;
-        --accent:#1f6feb; --accent-fg:#ffffff; --amber:#b7791f; --red:#c0392b; --sel:#eef4ff;
+        --accent:#1f6feb; --accent-fg:#ffffff; --amber:#b7791f; --red:#c0392b; --sel:#eef4ff; --step:#ececef;
         --ok-fg:#177233; --ok-bg:#e6f4ea; --bad-bg:#fdecea; }
 @media (prefers-color-scheme: dark) {
   :root { --bg:#141416; --panel:#1c1c1f; --panel2:#202024; --fg:#ececf0; --muted:#9a9aa2; --line:#2e2e34;
-          --accent:#5b97ff; --accent-fg:#0b0b0c; --amber:#f0b429; --red:#ff6b5e; --sel:#1b2a44;
+          --accent:#5b97ff; --accent-fg:#0b0b0c; --amber:#f0b429; --red:#ff6b5e; --sel:#1b2a44; --step:#2a2a2f;
           --ok-fg:#4ac26b; --ok-bg:#16301f; --bad-bg:#3b1816; }
 }
 :root { color-scheme: light dark; }
@@ -115,8 +115,9 @@ button:disabled { cursor: default; opacity: .55; }
                font-size: 11.5px; font-weight: 800; display: flex; align-items: center; justify-content: center; padding: 0 5px; border: 2px solid var(--bg); pointer-events: none; }
 .fab.drag { cursor: grabbing; box-shadow: 0 14px 34px rgba(0,0,0,.4); }
 .fab.open { box-shadow: 0 0 0 3px var(--accent), 0 8px 24px rgba(0,0,0,.32); }
+.fab.away { display: none; }
 .drawer { position: fixed; background: var(--panel); z-index: 15; display: grid; grid-template-rows: auto 1fr auto; }
-.drawer.chatw { width: 360px; border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 18px 44px rgba(0,0,0,.35); overflow: hidden; }
+.drawer.chatw { width: 360px; border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 18px 44px rgba(0,0,0,.35); overflow: hidden; z-index: 34; }
 .drawer.chatw.wbig, .drawer.chatw.wfull { z-index: 36; }
 .drawer.chatw.wfull { top: 47px; left: 0; right: 0; bottom: 0; width: auto; border-radius: 0; border: 0; box-shadow: none; }
 .dhd { padding: 10px 12px; border-bottom: 1px solid var(--line); display: flex; justify-content: space-between; align-items: center; }
@@ -146,6 +147,43 @@ button:disabled { cursor: default; opacity: .55; }
 .rz.ne { top: 0; right: 0; width: 14px; height: 14px; cursor: nesw-resize; } .rz.sw { bottom: 0; left: 0; width: 14px; height: 14px; cursor: nesw-resize; }
 .rz.nw { top: 0; left: 0; width: 14px; height: 14px; cursor: nwse-resize; } .rz.se { bottom: 0; right: 0; width: 16px; height: 16px; cursor: nwse-resize; }
 .drawer.chatw.wfull .rz { display: none; }
+.drawer.chatw .msgs { gap: 8px; }
+/* A board's news in the narrow chatbot: the title and 열기 on the first line, the news under them. */
+.drawer.chatw .imboard { flex-wrap: wrap; row-gap: 2px; }
+.drawer.chatw .imboard .imbt { flex: 1 1 0; order: 1; }
+.drawer.chatw .imboard .sb { order: 2; }
+.drawer.chatw .imboard .imbx { flex: 1 1 100%; order: 3; white-space: normal; }
+.dft .rowb { margin-top: 8px; }
+
+/* Today's briefing (brief.ts): at the top of the chatbot, and once a day as the greeting over the board. */
+.bf .cs .sl { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; font-size: 11.5px; font-weight: 700; color: var(--fg); letter-spacing: .2px; margin-bottom: 6px; }
+.bf .cs .sl span { opacity: .72; }
+.bf .cs .sl span::before { content: ""; display: inline-block; width: 3px; height: 10px; margin-right: 6px; vertical-align: -1px; background: var(--muted); border-radius: 1px; }
+.bf .cs .sl small { font-size: 11px; font-weight: 400; color: var(--muted); }
+.bf .cs.lg.badl .sl span::before { background: var(--red); }
+.bf .cs.ir .sl span::before { background: var(--accent); }
+.bf-h .bft { flex: 1; min-width: 0; }
+.bf-h .hi { font-size: 21px; font-weight: 800; line-height: 1.3; }
+.bf-h .fl { color: var(--muted); font-size: 12px; cursor: pointer; white-space: nowrap; text-decoration: underline; }
+.bf .fold1 { color: var(--muted); font-size: 12px; }
+.bf .lrow { grid-template-columns: 1fr auto auto; padding: 4px 0; }
+.bf .bfmut { color: var(--muted); font-size: 12px; }
+.bf .bl { margin: 0; padding-left: 16px; } .bf .bl li { margin: 2px 0; }
+.bf .bfl { color: var(--fg); cursor: pointer; text-decoration: underline; text-decoration-color: var(--line); }
+.bf .bfl:hover { color: var(--accent); }
+.bf .srow2 { display: grid; grid-template-columns: 10px minmax(0, 1fr); column-gap: 8px; align-items: center; padding: 3px 0; }
+.bf .srow2 .t { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
+.bf .srow2 .bfmut { grid-column: 2; }
+.bf .srow2[data-board] { cursor: pointer; }
+.bmodal .srow2[data-board] { cursor: default; }
+.bf .hint2 { color: var(--muted); font-size: 11.5px; margin-top: 7px; }
+.bf .note3 { padding: 8px 18px 10px; border-top: 1px solid var(--line); color: var(--muted); font-size: 11.5px; background: var(--panel2); }
+.scrim { position: fixed; inset: 0; z-index: 40; background: rgba(15,15,20,.42); display: flex; justify-content: center; align-items: flex-start; padding: 36px 16px 72px; overflow: auto; }
+.scrim .modal { width: 100%; max-width: 680px; background: var(--panel); border: 1px solid var(--line); border-radius: 4px; box-shadow: 0 24px 64px rgba(0,0,0,.32); overflow: hidden; }
+.scrim .bmsg { border: 0; border-radius: 0; }
+.scrim .bf-h { align-items: center; }
+.scrim .cs { padding: 10px 18px; }
+.scrim .cs.head { padding: 14px 18px 12px; }
 
 /* SSOT step: sources and their counts */
 #setup-ssot { max-width: 640px; width: 100%; }
@@ -202,6 +240,9 @@ button.ssot-total:hover { border-color: var(--muted); }
 .mtab { font: inherit; font-size: 12px; border: 1px solid var(--line); background: transparent; color: var(--muted); border-radius: 9999px; padding: 1px 9px; cursor: pointer; }
 .mtab.on { color: var(--fg); border-color: var(--accent); }
 .mlist { display: flex; flex-direction: column; gap: 1px; }
+.mperm { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 12px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); }
+.mperm > b { margin-right: 4px; }
+.mperm .mitem { margin: 0; flex: 0 1 300px; border: 1px solid var(--line); }
 .mmore > summary { cursor: pointer; list-style: none; }
 .mmore > summary::-webkit-details-marker { display: none; }
 .mmore > summary::before { content: '▸ '; }
@@ -227,11 +268,30 @@ button.ssot-total:hover { border-color: var(--muted); }
 .mradio.on .mrl { color: var(--fg); }
 .mradio.tip:not(.on) .mrl { color: var(--accent); }
 .mnote { margin-top: 8px; font-size: 12px; color: var(--muted); }
-/* Describing in the background: a line under the SSOT and model lines. */
-.dside { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin: 0 4px 4px; font-size: 11px; color: var(--muted); }
-.dside .dwhy { color: var(--amber); }
+/* A small button in a list (the refresh button's 멈춤). */
 .dbtn { font-size: 11px; padding: 1px 8px; border-radius: 4px; border: 1px solid var(--line); background: transparent; color: var(--fg); cursor: pointer; white-space: nowrap; }
 .dbtn:disabled { opacity: .5; cursor: default; }
+/* The refresh button (J-75 ①) on the top line: the step going and how far,
+   where a stopped run goes on from, or when it last went through; a mark when
+   a step could not run. Its steps open under it while it runs. */
+.tbtn.rf .rt { margin-left: 6px; color: var(--muted); font-size: 11.5px; }
+.tbtn.rf.run { border-color: var(--accent); }
+.tbtn.rf.run .rm::before { content: ""; display: inline-block; width: 7px; height: 7px; margin-right: 6px; border-radius: 50%; background: var(--accent); vertical-align: 1px; animation: rfpulse 1.2s ease-in-out infinite; }
+.tbtn.rf.stop { border-color: var(--amber); }
+.tbtn.rf.warn::after { content: "!"; margin-left: 5px; color: var(--amber); font-weight: 700; }
+@keyframes rfpulse { 0%, 100% { opacity: 1; } 50% { opacity: .3; } }
+@media (prefers-reduced-motion: reduce) { .tbtn.rf.run .rm::before { animation: none; } }
+.rlist { width: 300px; }
+.rlist .rrow { display: flex; gap: 8px; align-items: baseline; padding: 3px 8px; font-size: 12.5px; color: var(--muted); }
+.rlist .rrow .mk { width: 14px; flex: none; text-align: center; }
+.rlist .rrow .rs { flex: 1; }
+.rlist .rrow .rn { font-variant-numeric: tabular-nums; }
+.rlist .rrow.run, .rlist .rrow.done { color: var(--fg); }
+.rlist .rrow.run { font-weight: 700; }
+.rlist .rrow.run .mk { color: var(--accent); }
+.rlist .rrow.missed .mk, .rlist .rrow.paused .mk { color: var(--amber); }
+.rlist .rwhy { padding: 0 8px 4px 30px; font-size: 11.5px; color: var(--muted); overflow-wrap: anywhere; }
+.rlist .rfoot { display: flex; justify-content: flex-end; padding: 6px 8px 2px; }
 /* The scan step. */
 #setup-scan { width: 100%; max-width: 560px; box-sizing: border-box; }
 #setup-scan .found .fchips { font-size: 12.5px; color: var(--fg); padding-top: 3px; }
@@ -338,28 +398,161 @@ button.ssot-total:hover { border-color: var(--muted); }
 .imuser.warn .imusefill { background: var(--amber); }
 .imuser.warn .imuseh b { color: var(--amber); }
 
-/* Boards (판, board.ts): the lists on the left and the open board's card */
-.bdrow { display: flex; flex-direction: column; align-items: flex-start; width: 100%; text-align: left; border: 1px solid transparent; background: transparent; border-radius: 6px; padding: 6px 8px; gap: 1px; }
-.bdrow:hover { border-color: var(--line); }
-.bdrow.on { border-color: var(--accent); background: var(--sel); }
-.bdrow .bdrt { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
-.bdrow .bdrs { color: var(--muted); font-size: 11px; }
-.board { flex: 1; display: flex; flex-direction: column; width: 100%; max-width: 860px; height: 100%; min-height: 0; margin: 0 auto; }
-.board[hidden] { display: none; }
-.bdtitle { font-size: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.bdchip { font-size: 11px; border: 1px solid var(--line); border-radius: 10px; padding: 1px 8px; color: var(--muted); white-space: nowrap; }
-.bdchip.imp { color: var(--fg); border-color: var(--fg); }
-.bdstages { display: flex; gap: 4px; margin: 6px 0 10px; }
-.bdst { flex: 1; text-align: center; font-size: 12px; padding: 5px 0; border-radius: 4px; background: var(--line); color: var(--muted); }
-.bdst.past, .bdst.now { background: rgba(31, 111, 235, var(--depth, .5)); color: #fff; }
-.bdst.now { font-weight: 700; box-shadow: 0 0 0 2px var(--accent); }
-.bdb { border: 1px solid var(--line); background: var(--panel); border-radius: 6px; padding: 5px 14px; font-weight: 600; }
-.bdb.call { background: var(--accent); color: var(--accent-fg); border-color: var(--accent); }
-.bdb.call.stop { background: var(--red); border-color: var(--red); color: #fff; }
-.bdended { color: var(--muted); text-align: center; padding: 14px; }
-/* Iris on top of an open board, when the floating circle is pressed */
-.irismain.float { position: fixed; right: 22px; bottom: 100px; width: 460px; height: min(640px, 72vh); max-width: none; margin: 0; padding: 8px 12px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 12px 32px rgba(0,0,0,.3); z-index: 40; }
+/* Boards (판, board.ts) as the mockup v17 draws them: the open boards as cards,
+   side by side in columns and stacked in a column, each card in sections. */
+.bpanes { flex: 1; display: flex; align-items: flex-start; height: 100%; min-height: 0; min-width: 0; overflow: auto; padding: 4px 6px 48px; }
+.bpanes[hidden] { display: none; }
+.bpanes.dropover, #iris-main.dropover { outline: 2px dashed var(--accent); outline-offset: -6px; }
+.bpanes .colx { flex: 0 1 560px; min-width: 300px; max-width: 720px; display: flex; flex-direction: column; gap: 14px; }
+.bpanes.one .colx { max-width: 980px; }
+.bpanes .sash { flex: 0 0 10px; align-self: stretch; min-height: 100%; cursor: col-resize; position: relative; }
+.bpanes .sash::after { content: ""; position: absolute; left: 4px; top: 0; bottom: 0; width: 2px; border-radius: 1px; background: transparent; }
+.bpanes .sash:hover::after, .bpanes .sash.drag::after { background: var(--accent); }
+.bpanes .pane { position: relative; background: var(--panel); border: 1px solid var(--line); border-radius: 2px; overflow: hidden; }
+/* The chosen card's blue line, drawn above the sections so none covers it. */
+.bpanes .pane.focus { border-color: var(--accent); }
+.bpanes .pane.focus::after { content: ""; position: absolute; inset: 0; box-shadow: inset 0 0 0 1px var(--accent); pointer-events: none; z-index: 2; }
+.bpanes .cs { padding: 12px 16px; border-top: 1px solid var(--line); }
+.bpanes .cs.head { border-top: 0; padding: 14px 16px 12px; }
+.bpanes .cs.ps { background: var(--panel2); }
+.bpanes .cs.foot { background: var(--panel2); padding: 10px 16px 12px; }
+.bpanes .sl { display: flex; justify-content: space-between; font-size: 11.5px; font-weight: 700; color: var(--fg); opacity: .72; letter-spacing: .2px; margin-bottom: 7px; }
+.bpanes .sl a { color: var(--muted); font-weight: 400; cursor: pointer; }
+.bpanes .sl span::before { content: ""; display: inline-block; width: 3px; height: 10px; margin-right: 6px; vertical-align: -1px; background: var(--muted); border-radius: 1px; }
+.bpanes .cs.ana .sl span::before { background: var(--accent); }
+.bpanes .cs.rec .sl span::before { background: var(--amber); }
+.bpanes .dh { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px 10px; align-items: flex-start; }
+.bpanes .dh[draggable] { cursor: grab; }
+.bpanes .dh > div:first-child { min-width: 0; flex: 1 1 160px; }
+.bpanes .dh .title { font-size: 15.5px; font-weight: 700; line-height: 1.35; }
+.bpanes .who { margin-top: 4px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; color: var(--muted); font-size: 12px; }
+.bpanes .lbl { font-size: 11px; font-weight: 700; padding: 1px 6px; border-radius: 2px; white-space: nowrap; display: inline-block; }
+.l-decide { color: var(--amber); border: 1px solid var(--amber); }
+.l-run { color: var(--accent); border: 1px solid var(--accent); }
+.l-other { color: var(--muted); border: 1px solid var(--line); }
+.bpanes .hbtn { display: flex; gap: 4px; align-items: center; flex: none; margin-left: auto; }
+.bpanes .rank { font-size: 12px; font-weight: 700; border: 1px solid var(--fg); padding: 0 6px; border-radius: 2px; white-space: nowrap; }
+.bpanes .rank .rm { font-weight: 400; }
+.bpanes .x.on { border-color: var(--fg); color: var(--fg); }
+/* A card's model chip, and the menu it opens (pickmodel.ts, also the Iris window's chip). */
+.bpanes .mchip { font: inherit; font-size: 11.5px; color: var(--muted); background: var(--panel2); border: 1px solid var(--line); border-radius: 999px; padding: 0 8px; cursor: pointer; white-space: nowrap; }
+.bpanes .mchip:hover:not(:disabled) { color: var(--fg); border-color: var(--muted); }
+.bpanes .mchip:disabled { cursor: default; opacity: .7; }
+.mpick { position: fixed; z-index: 60; width: 300px; max-height: 70vh; overflow: auto; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 12px 32px rgba(0,0,0,.35); padding: 2px 0 10px; text-align: left; }
+.mpick .mpnote { padding: 8px 12px 0; font-size: 11.5px; color: var(--muted); }
+.mpick .mtop { display: flex; align-items: center; justify-content: space-between; }
+.mpick .mpx { margin: 4px 6px 0 0; padding: 0 6px; border: 0; border-radius: 4px; background: transparent; color: var(--muted); font: inherit; font-size: 13px; line-height: 20px; cursor: pointer; }
+.mpick .mpx:hover { color: var(--fg); background: color-mix(in srgb, var(--fg) 7%, transparent); }
+.mpick .mitem:focus-visible, .mpick .mradio:focus-visible, .mpick .mpx:focus-visible, .mpick summary:focus-visible { outline: 1.5px solid var(--accent); outline-offset: -1.5px; }
+.bpanes .steps { display: flex; gap: 2px; margin: 10px 0 0; }
+.bpanes .st { flex: 1; height: 22px; display: flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 700; background: var(--panel2); color: var(--muted);
+              clip-path: polygon(0 0, calc(100% - 8px) 0, 100% 50%, calc(100% - 8px) 100%, 0 100%, 8px 50%); }
+.bpanes .st:first-child { clip-path: polygon(0 0, calc(100% - 8px) 0, 100% 50%, calc(100% - 8px) 100%, 0 100%); }
+.bpanes .st.done::before { content: "✓\00a0"; }
+/* The stages in one purple, darker as the board goes on (lighter on the dark
+   screen); only the stages passed and the one now are filled (mockup v11,
+   12-17 사용자: "kpi 흐름도가 갈 수록 색이 바뀌면"). Its check: dataviz
+   validate_palette.js --ordinal on #ffffff and #1c1c1f, text 4.6:1 or more. */
+:root { --st0:#b9a7f7; --st0t:#191919; --st1:#9a82f0; --st1t:#191919; --st2:#7c5ce6; --st2t:#ffffff; --st3:#6040cc; --st3t:#ffffff; --st4:#48299e; --st4t:#ffffff; }
+@media (prefers-color-scheme: dark) {
+  :root { --st0:#5b45b8; --st0t:#ffffff; --st1:#7259d6; --st1t:#ffffff; --st2:#8d78ea; --st2t:#141416; --st3:#ab9cf3; --st3t:#141416; --st4:#cbc1fa; --st4t:#141416; }
+}
+.bpanes .steps { align-items: center; }
+.bpanes .s0:is(.st, .stw) { --sc: var(--st0); --sct: var(--st0t); } .bpanes .s1:is(.st, .stw) { --sc: var(--st1); --sct: var(--st1t); } .bpanes .s2:is(.st, .stw) { --sc: var(--st2); --sct: var(--st2t); }
+.bpanes .s3:is(.st, .stw) { --sc: var(--st3); --sct: var(--st3t); } .bpanes .s4:is(.st, .stw) { --sc: var(--st4); --sct: var(--st4t); }
+.bpanes .st.on { background: var(--sc); color: var(--sct); }
+.bpanes .st.cur.on { height: 26px; font-size: 12px; font-weight: 800; }
+/* A card shapes itself by its own width, not the window's (J-78, 12-21 user
+   with three boards side by side: "이렇게 최적화 안되는게 좀 보기싫긴하네"; a
+   column goes down to 300). Below 480 the title keeps its whole line, the
+   importance (its name only, the meaning on hover) and the buttons go under
+   it, and the stages name only the one now, the others by their first letter.
+   Below 240 the stages go ("너무 작아지면 그냥 없애든가") and the stage now
+   stays as a word by the state. The model chip and the session name never
+   break inside. */
+.bpanes .pane { container: card / inline-size; }
+.bpanes .who .mono { white-space: nowrap; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.bpanes .st .sn, .bpanes .stw { display: none; }
+.bpanes .stw { font-size: 11px; font-weight: 700; padding: 1px 6px; border-radius: 2px; white-space: nowrap; background: var(--sc); color: var(--sct); }
+@container card (max-width: 479px) {
+  .bpanes .dh > div:first-child { flex-basis: 100%; }
+  .bpanes .rank .rm { display: none; }
+  .bpanes .st { min-width: 0; }
+  .bpanes .st.cur { flex: 0 0 auto; padding: 0 16px; }
+  .bpanes .st:not(.cur) .ln { display: none; }
+  .bpanes .st:not(.cur) .sn { display: inline; }
+}
+@container card (max-width: 239px) {
+  .bpanes .steps { display: none; }
+  .bpanes .stw { display: inline-block; }
+}
+.bpanes .prompt { color: var(--fg); cursor: pointer; white-space: pre-wrap; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.bpanes .prompt.open { -webkit-line-clamp: unset; display: block; }
+.bpanes .prompt.raised { color: var(--muted); margin-top: 4px; }
+.bpanes dl { margin: 0; display: grid; grid-template-columns: 64px 1fr; row-gap: 5px; column-gap: 10px; font-size: 12.5px; }
+.bpanes dt { color: var(--muted); font-weight: 600; }
+.bpanes dd { margin: 0; }
+.bpanes .opt { display: flex; gap: 8px; align-items: flex-start; padding: 6px 8px; border-radius: 2px; margin-top: 2px; cursor: pointer; }
+.bpanes .opt:hover { background: var(--panel2); }
+.bpanes .opt.sel { background: var(--sel); box-shadow: inset 3px 0 0 var(--accent); }
+.bpanes .opt input[type="radio"] { margin-top: 3px; }
+.bpanes .opt .why { color: var(--muted); font-size: 11.5px; }
+.bpanes .badge { font-size: 11px; font-weight: 700; color: var(--accent); border: 1px solid var(--accent); padding: 0 5px; border-radius: 2px; margin-right: 5px; }
+.bpanes .free { width: 100%; font: inherit; color: var(--fg); background: var(--panel); border: 1px solid var(--line); border-radius: 2px; padding: 5px 8px; }
+.bpanes .btns { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+.bpanes .btn { border: 1px solid var(--line); background: var(--panel); border-radius: 2px; padding: 6px 4px; text-align: center; }
+.bpanes .btn b { display: block; font-size: 14px; }
+.bpanes .btn span { display: block; font-size: 10.5px; color: var(--muted); }
+/* The key of each button (1 Call · 2 Raise · 3 Check · 4 Fold), faint on cards not chosen. */
+.bpanes .btn { position: relative; }
+.bpanes .btn .kn { position: absolute; top: 3px; right: 5px; font-size: 10px; font-style: normal; line-height: 1; color: var(--muted); opacity: .8; }
+.bpanes:not(.one) .pane:not(.focus) .btn .kn { opacity: .3; }
+.bpanes .btn.call:not(:disabled) .kn { color: currentColor; opacity: .75; }
+/* The own words: a box of several lines with + for pictures, like the Iris window's. */
+.bpanes .freeline { display: flex; align-items: flex-end; gap: 6px; }
+.bpanes textarea.free { flex: 1; min-width: 0; resize: none; overflow-y: hidden; font: inherit; line-height: 1.45; }
+.bpanes .pplus { flex: 0 0 auto; font-size: 15px; line-height: 1; padding: 4px 8px; border: 1px solid var(--line); }
+.bpanes .opt .imatt { margin: 0 0 6px; }
+/* The commands the person runs: whole, wrapped, never folded; a copy button each. */
+.bpanes .run .runrow { margin-top: 6px; }
+.bpanes .run .runh { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; color: var(--muted); }
+.bpanes .run .runcmd { margin: 4px 0 0; padding: 8px 10px; background: var(--panel2); border: 1px solid var(--line); border-radius: 2px; font-family: ui-monospace, monospace; font-size: 12px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+/* A long report shows its start until 더 보기 opens it. */
+.bpanes .ana .immd.folded { max-height: 8.5em; overflow: hidden; -webkit-mask-image: linear-gradient(#000 55%, transparent); mask-image: linear-gradient(#000 55%, transparent); }
+.bpanes .btn.call { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); }
+.bpanes .btn.call span { color: var(--accent-fg); opacity: .85; }
+.bpanes .btn[disabled] { opacity: .45; cursor: default; }
+.bpanes .btn.raise b { color: var(--amber); }
+.bpanes .btn.fold b { color: var(--red); }
+.bpanes .ask { margin-top: 10px; border: 1px dashed var(--line); border-radius: 2px; padding: 8px 10px; }
+.bpanes .ask input { font: inherit; color: var(--fg); background: var(--panel); border: 1px solid var(--line); border-radius: 2px; padding: 4px 8px; width: 60%; margin-right: 6px; }
+.bpanes .result { margin-top: 10px; padding: 8px 10px; background: var(--panel); box-shadow: inset 3px 0 0 var(--accent); }
+.bpanes .lines { margin: 0; padding: 0; list-style: none; }
+.bpanes .lines li { padding: 2px 0; }
+.bpanes .lines b { display: inline-block; min-width: 64px; }
+.bpanes .imask { margin-top: 6px; }
+.bpanes .imwork { margin-top: 6px; }
+.dzov { position: absolute; background: rgba(91,151,255,.18); border: 2px solid var(--accent); pointer-events: none; z-index: 3; }
+.dzov .tx { position: absolute; left: 50%; top: 50%; transform: translate(-50%,-50%); background: var(--accent); color: var(--accent-fg); font-size: 12px; font-weight: 700; padding: 2px 8px; border-radius: 2px; white-space: nowrap; }
+/* The left list, the mockup's rows. */
+#boards-side .li { padding: 6px 8px; border: 1px solid transparent; border-radius: 2px; cursor: grab; margin-bottom: 3px; }
+#boards-side .li.open { border-color: var(--line); }
+#boards-side .li:hover { background: var(--panel2); }
+#boards-side .li.sel { background: var(--sel); border-color: var(--accent); }
+#boards-side .li .t { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#boards-side .li .m { color: var(--muted); font-size: 11px; display: flex; gap: 5px; align-items: center; flex-wrap: wrap; }
+.d-mut { border: 1px solid var(--muted); }
+/* The 터미널 panel: what a board's session did, its tools included. */
+.bdterm { position: fixed; left: 250px; right: 0; bottom: 0; height: 280px; z-index: 12; display: grid; grid-template-rows: auto 1fr; background: var(--panel); border-top: 1px solid var(--line); box-shadow: 0 -8px 24px rgba(0,0,0,.18); }
+.bdterm[hidden] { display: none; }
+.bdterm .th { display: flex; justify-content: space-between; align-items: center; padding: 4px 12px; background: var(--panel2); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; color: var(--muted); }
+.bdterm .th button { background: transparent; border: 0; color: var(--muted); }
+.bdterm .tb { overflow: auto; padding: 8px 14px 12px; display: flex; flex-direction: column; gap: 6px; }
+/* The Iris window over the cards ('＋ 새 작업'): moved by its head, sized by its edges (irismain.ts places it). */
+.irismain.float { position: fixed; max-width: none; margin: 0; padding: 0 12px 4px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 18px 44px rgba(0,0,0,.35); z-index: 34; }
+.irismain.float .imhead { cursor: move; user-select: none; touch-action: none; }
 .irismain.float .imchip { max-width: 230px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.irismain:not(.float) #im-close, .irismain:not(.float) > .rz { display: none; }
 
 /* The map in the SSOT window (J-74): its line, finding an item, an item's card. */
 .mapbox { margin-top: 10px; text-align: left; font-size: 12.5px; }

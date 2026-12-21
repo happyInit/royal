@@ -12,11 +12,14 @@ import { pathToFileURL } from 'node:url';
 const CORE_METHODS = new Set([
   'plugins.list', 'plugins.attach', 'plugins.detach', 'agent.detect', 'agent.authStatus', 'agent.listMcp',
   'ssot.kinds', 'ssot.summary', 'ssot.add', 'ssot.read', 'ssot.detail', 'ssot.remove', 'ssot.find', 'ssot.choose',
-  'models.window', 'models.set', 'models.launch',
+  'models.window', 'models.set', 'models.launch', 'models.permission',
   'ssot.repos', 'ssot.chooseRepo', 'ssot.links', 'ssot.cutLink', 'scan.plan', 'scan.start', 'scan.state',
-  'describe.state', 'describe.start', 'describe.pause',
-  'boards.list', 'boards.view', 'boards.open', 'boards.raise', 'boards.press', 'boards.answer', 'boards.stop',
-  'iris.state', 'iris.folder', 'iris.send', 'iris.stop', 'iris.reset', 'iris.answer', 'logins.state',
+  // Describing is run and held by the refresh button now (J-75); the screen only reads how it stands.
+  'describe.state', 'refresh.state', 'refresh.start', 'refresh.resume', 'refresh.pause',
+  'boards.list', 'boards.view', 'boards.open', 'boards.raise', 'boards.press', 'boards.answer', 'boards.stop', 'boards.news', 'boards.pick',
+  'iris.state', 'iris.folder', 'iris.send', 'iris.stop', 'iris.reset', 'iris.answer', 'iris.pick', 'logins.state',
+  // The map in the SSOT window (src/ui/map.ts): its line, finding an item, an item's card.
+  'map.state', 'map.find', 'map.item',
   'terminal.open', 'terminal.write', 'terminal.resize', 'terminal.close',
 ]);
 
@@ -135,6 +138,19 @@ function createWindow(): void {
           }
           return false;
         };
+        type Box = { x: number; y: number; w: number; h: number };
+        const boxOf = async (sel: string): Promise<Box> =>
+          (await run(`(() => { const r = document.querySelector(${JSON.stringify(sel)}).getBoundingClientRect(); return { x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height) }; })()`)) as Box;
+        // A person's drag: the mouse pressed at a spot, moved with the button down, and let go (real input events).
+        const drag = async (x: number, y: number, dx: number, dy: number): Promise<void> => {
+          win?.webContents.sendInputEvent({ type: 'mouseDown', x, y, button: 'left', clickCount: 1 });
+          for (let i = 1; i <= 6; i++) {
+            win?.webContents.sendInputEvent({ type: 'mouseMove', x: x + Math.round((dx * i) / 6), y: y + Math.round((dy * i) / 6), modifiers: ['leftbuttondown'] });
+            await wait(30);
+          }
+          win?.webContents.sendInputEvent({ type: 'mouseUp', x: x + dx, y: y + dy, button: 'left', clickCount: 1 });
+          await wait(200);
+        };
         const looked = await until(`/\\d|없음/.test(document.querySelector('[data-note="claude"]')?.textContent ?? '')`, 20_000);
         console.log(`smoke: first screen ready=${looked}`);
         // tools/iris-shot.mjs: only the Iris window, with a stand-in claude in a throwaway home.
@@ -149,11 +165,49 @@ function createWindow(): void {
           await click('#models-next');
           await until(`!document.getElementById('setup-scan').hidden && !!document.getElementById('scan-later')`, 30_000);
           await click('#scan-later');
+          // Today's greeting, once a day, over the board (brief.ts): sign-ins, reports, my turn, Iris's pick.
+          const morning = await until(`!document.getElementById('scrim').hidden && !!document.getElementById('brief-start')`, 10_000);
+          console.log(`smoke: today's greeting=${morning}: ${String(await run(`document.getElementById('brief-modal').innerText.replace(/\\n+/g, ' / ').slice(0, 300)`))}`);
+          await shot('iris-0-morning');
+          await click('#brief-start');
+          const started = await until(`document.getElementById('scrim').hidden`, 5_000);
+          console.log(`smoke: 하루 시작 closes it=${started}`);
           const shown = await until(`!document.getElementById('iris-main').hidden`, 10_000);
           await core.call('iris.folder', { folder: irisWork });
           await until(`/폴더/.test(document.getElementById('im-folder').textContent)`, 5_000);
           console.log(`smoke: Iris window=${shown}`);
           await shot('iris-1-empty');
+          // The model chip: its own menu in place, never the first-run steps (12-21 user); Iris's model and effort level.
+          await click('#im-model');
+          const chipMenu = await until(`!!document.getElementById('model-pick') && document.getElementById('setup-models').hidden && document.getElementById('setup-ssot').hidden && !!document.querySelector('#model-pick .mpx')`, 5_000);
+          await shot('iris-1b-model');
+          // An effort level is the last choice: kept at the press, and the menu closes (12-21 user).
+          await run(`document.querySelector('#model-pick .mradio[data-level="low"]')?.click()`);
+          const lowered = await until(`/· low$/.test(document.getElementById('im-model').textContent) && !document.getElementById('model-pick')`, 5_000);
+          console.log(`smoke: the model chip opens its own menu, not the first-run steps, with ✕=${chipMenu}, an effort level picked closes it=${lowered}: ${String(await run(`document.getElementById('im-model').textContent`))}`);
+          // The keys: the menu opens on the level in use, the arrows go through the
+          // levels, Esc closes it and the keys go back to the chip. ✕ closes it too.
+          const key = (k: string): void => {
+            win?.webContents.sendInputEvent({ type: 'keyDown', keyCode: k });
+            win?.webContents.sendInputEvent({ type: 'keyUp', keyCode: k });
+          };
+          const level = `document.activeElement?.dataset?.level ?? document.activeElement?.id ?? ''`;
+          await click('#im-model');
+          await until(`!!document.getElementById('model-pick')`, 3_000);
+          const atOpen = String(await run(level));
+          key('Right');
+          await wait(100);
+          const right = String(await run(level));
+          key('Left');
+          await wait(100);
+          const left = String(await run(level));
+          key('Escape');
+          const escBack = await until(`!document.getElementById('model-pick') && document.activeElement?.id === 'im-model' && /· low$/.test(document.getElementById('im-model').textContent)`, 3_000);
+          await click('#im-model');
+          await until(`!!document.getElementById('model-pick')`, 3_000);
+          await click('#model-pick .mpx');
+          const xClosed = await until(`!document.getElementById('model-pick')`, 3_000);
+          console.log(`smoke: the menu's keys: opens on the level in use=${atOpen === 'low'}, arrows move=${right !== 'low' && left === 'low'}, Esc closes and gives the keys back to the chip=${escBack}, ✕ closes=${xClosed}: ${JSON.stringify([atOpen, right, left])}`);
           const say = async (text: string): Promise<void> => {
             await run(`(() => { const i = document.getElementById('im-in'); i.value = ${JSON.stringify(text)}; document.getElementById('im-send').click(); })()`);
           };
@@ -170,53 +224,242 @@ function createWindow(): void {
           const usage = await until(`!!document.querySelector('#im-msgs .imuse .imusefill')`, 15_000);
           console.log(`smoke: /usage as a card=${usage}: ${String(await run(`[...document.querySelectorAll('#im-msgs .imuse .imuseh')].map((h) => h.textContent).join(' | ')`))}`);
           await shot('iris-4-usage');
-          // A request for work told to Iris: Iris opens a board (판) for it, and
-          // from the home screen its card comes up with the board's Preflop plan.
+          // A request for work told to Iris: Iris opens a board (판) for it, and its
+          // card comes up with the board's Preflop analysis and options (the mockup v17).
+          const P = (id: number): string => `#board-main .pane[data-id="${id}"]`;
           await say('OPEN BOARD 디스크 경보 보기');
-          const opened = await until(`!document.getElementById('board-main').hidden && document.getElementById('iris-main').hidden && /Preflop/.test(document.querySelector('#bd-stages .bdst.now')?.textContent ?? '')`, 15_000);
-          console.log(`smoke: Iris opens a board for a request=${opened}: ${String(await run(`[document.getElementById('bd-title').textContent, document.getElementById('bd-state').textContent, document.getElementById('bd-imp').textContent, [...document.querySelectorAll('#boards-side .bdrow')].length].join(' | ')`))}`);
+          const opened = await until(`!document.getElementById('board-main').hidden && document.getElementById('iris-main').hidden && document.querySelector('${P(1)} .st.cur')?.title === 'Preflop' && document.querySelectorAll('${P(1)} .opt').length === 3`, 15_000);
+          console.log(`smoke: Iris opens a board as a card=${opened}: ${String(await run(`[...document.querySelectorAll('${P(1)} .title, ${P(1)} .lbl, ${P(1)} .rank, ${P(1)} dt')].map((e) => e.textContent).join(' | ')`))}`);
+          console.log(`smoke: the stage now, in the stages' purple: ${String(await run(`getComputedStyle(document.querySelector('${P(1)} .st.cur')).backgroundColor`))}`);
+          console.log(`smoke: the card's model chip, Iris's pick kept by the board: ${String(await run(`document.querySelector('${P(1)} .mchip')?.textContent`))}`);
           await shot('board-1-preflop');
-          await click('#bd-call');
-          const next = await until(`/Showdown/.test(document.querySelector('#bd-stages .bdst.now')?.textContent ?? '') && document.getElementById('bd-call').textContent.includes('끝내기')`, 15_000);
-          console.log(`smoke: Call goes on to the next report=${next}`);
-          await shot('board-2-call');
-          // Iris over the board: the board's news on its screen (the live board).
-          await click('#fab');
-          const floating = await until(`!document.getElementById('iris-main').hidden && document.getElementById('iris-main').classList.contains('float') && !document.getElementById('board-main').hidden && [...document.querySelectorAll('#im-msgs .imboard')].some((r) => r.textContent.includes('Showdown 보고'))`, 5_000);
-          console.log(`smoke: the floating circle opens Iris over the board, with its news=${floating}: ${String(await run(`[...document.querySelectorAll('#im-msgs .imboard')].map((r) => r.textContent).join(' | ')`))}`);
-          await shot('board-3-iris-over');
-          await click('#fab');
-          await click('#bd-close');
-          // A new task typed in '새 작업' opens a board too; an approval and a question come on its card.
-          await run(`(() => { const i = document.getElementById('hn-in'); i.value = 'TOUCH'; i.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' })); })()`);
-          const asked = await until(`!document.getElementById('board-main').hidden && !!document.querySelector('#bd-asks .imask button[id^="bd-allow-"]')`, 15_000);
-          console.log(`smoke: an approval card on the board=${asked}`);
-          await shot('board-4-approval');
-          await run(`document.querySelector('#bd-asks button[id^="bd-allow-"]').click()`);
-          const ran = await until(`[...document.querySelectorAll('#bd-msgs .imai')].some((x) => x.textContent === 'done') && !document.querySelector('#bd-asks .imask')`, 15_000);
-          console.log(`smoke: allowed and answered=${ran}`);
-          const raise = async (text: string): Promise<void> => {
-            await until(`!document.getElementById('bd-raise').disabled`, 10_000);
-            await run(`(() => { const i = document.getElementById('bd-in'); i.value = ${JSON.stringify(text)}; i.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' })); })()`);
+          // J-75 (12-21 user): Check reads 보류, the buttons carry their keys, 더 보기
+          // opens what the agent wrote whole, ↑ ↓ go through the options, 4 opens Fold's
+          // reason (no '4' typed into it), and 1 presses Call. Real keys, on the page.
+          const keyIn = (k: string, ch = false): void => {
+            win?.webContents.sendInputEvent({ type: 'keyDown', keyCode: k });
+            if (ch) win?.webContents.sendInputEvent({ type: 'char', keyCode: k });
+            win?.webContents.sendInputEvent({ type: 'keyUp', keyCode: k });
           };
+          const words = await run(`document.querySelector('${P(1)} [data-act="check"] span')?.textContent === '보류' && [...document.querySelectorAll('${P(1)} .foot .btn .kn')].map((k) => k.textContent).join('') === '1234'`);
+          await click(`${P(1)} [data-act="more"]`);
+          const orig = await until(`/기획: 상태를 보고 답합니다/.test(document.querySelector('${P(1)} .immd.orig')?.textContent ?? '') && !document.querySelector('${P(1)} .ana dl')`, 3_000);
+          await click(`${P(1)} [data-act="more"]`);
+          const folded = await until(`!document.querySelector('${P(1)} .immd.orig') && document.querySelectorAll('${P(1)} .ana dl dt').length === 3`, 3_000);
+          await run(`document.activeElement?.blur(); true`);
+          const sel = `[...document.querySelectorAll('${P(1)} .opt')].findIndex((o) => o.classList.contains('sel'))`;
+          const s0 = Number(await run(sel));
+          keyIn('Down');
+          await wait(150);
+          const s1 = Number(await run(sel));
+          keyIn('Up');
+          await wait(150);
+          const s2 = Number(await run(sel));
+          keyIn('4', true);
+          const foldBox = await until(`document.activeElement?.id === 'ask-1' && document.activeElement.value === ''`, 3_000);
+          keyIn('Escape');
+          const foldGone = await until(`!document.getElementById('ask-1')`, 3_000);
+          console.log(`smoke: 보류 and the keys on the buttons=${String(words)}, 더 보기 opens the agent's own words=${orig} and folds back=${folded}, arrows go through the options=${s1 === s0 + 1 && s2 === s0}, 4 opens Fold's reason with nothing typed=${foldBox}, Esc closes it=${foldGone}: ${JSON.stringify([s0, s1, s2])}`);
+          // A command the person runs: on the card whole (not folded, not cut), and its copy
+          // button copies it whole. The page's clipboard is stood in for, so the person's own is untouched.
+          const cmd = ((await core.call('boards.view', { id: 1 })) as { card?: { run?: [string, string][] } }).card?.run?.[0]?.[1] ?? '';
+          await run(`(() => { window.__copied = null; Object.defineProperty(navigator.clipboard, 'writeText', { configurable: true, value: (t) => { window.__copied = t; return Promise.resolve(); } }); return true; })()`);
+          const cmdShown = await run(`(() => { const p = document.querySelector('${P(1)} .run .runcmd'); return !!p && p.textContent === ${JSON.stringify(cmd)} && p.getClientRects().length > 0; })()`);
+          await click(`${P(1)} [data-act="copy-0"]`);
+          const copied = await until(`window.__copied === ${JSON.stringify(cmd)} && document.querySelector('${P(1)} [data-act="copy-0"]')?.textContent === '복사함'`, 3_000);
+          console.log(`smoke: the command to run is on the card whole=${String(cmdShown) === 'true' && cmd.length > 200 && !cmd.includes('...')} and copied whole=${copied}: ${cmd.length} chars`);
+          await run(`document.activeElement?.blur(); true`);
+          keyIn('1', true);
+          const next = await until(`document.querySelector('${P(1)} .st.cur')?.title === 'Showdown' && /끝내기/.test(document.querySelector('${P(1)} [data-act="call"]')?.textContent ?? '')`, 15_000);
+          console.log(`smoke: Call with the recommended option goes on=${next}: ${String(await run(`[...document.querySelectorAll('${P(1)} dd')].map((e) => e.textContent).join(' | ')`))}`);
+          await shot('board-2-call');
+          // The chatbot: the circle opens its own small window (not the Iris window),
+          // today's briefing folded on top and the board's news under it (the live board).
+          await click('#fab');
+          const chat = await until(`!document.getElementById('chatw').hidden && document.getElementById('iris-main').hidden && !!document.getElementById('brief-line') && [...document.querySelectorAll('#msgs .imboard')].some((r) => r.textContent.includes('Showdown 보고'))`, 5_000);
+          console.log(`smoke: the circle opens the chatbot, not the Iris window=${chat}: ${String(await run(`document.getElementById('brief-line').textContent`))}`);
+          await shot('board-3-chatbot');
+          await click('#cw-brief');
+          const brief = await until(`/받은 보고/.test(document.getElementById('msgs').textContent) && /Iris 추천/.test(document.getElementById('msgs').textContent)`, 5_000);
+          console.log(`smoke: the briefing unfolds=${brief}: ${String(await run(`[...document.querySelectorAll('#msgs .bf .cs')].map((c) => c.innerText.replace(/\\n+/g, ' / ')).join(' || ')`))}`);
+          await shot('board-3b-brief');
+          await click('#cw-brief');
+          // Moved by its head and sized by its corner, with the mouse.
+          const c0 = await boxOf('#chatw');
+          await drag(c0.x + 70, c0.y + 18, -240, -60);
+          const c1 = await boxOf('#chatw');
+          await drag(c1.x + c1.w - 5, c1.y + c1.h - 5, 90, 50);
+          const c2 = await boxOf('#chatw');
+          console.log(`smoke: the chatbot moves by its head=${c1.x < c0.x && c1.y < c0.y} and sizes by its corner=${c2.w > c1.w && c2.h > c1.h}: ${JSON.stringify([c0, c1, c2])}`);
+          await click('#cw-big');
+          const big = await until(`document.getElementById('chatw').classList.contains('wbig') && getComputedStyle(document.getElementById('fab')).display === 'none'`, 3_000);
+          console.log(`smoke: 키우기 = a big window, the circle steps aside=${big}`);
+          await click('#cw-small');
+          await click('#cw-close');
+          // '＋ 새 작업' with a card open: the Iris window over the cards, moved by its head; ✕ closes it.
+          await click('#newhand');
+          const over = await until(`!document.getElementById('iris-main').hidden && document.getElementById('iris-main').classList.contains('float') && !document.getElementById('board-main').hidden && document.activeElement?.id === 'im-in'`, 5_000);
+          console.log(`smoke: 새 작업 opens the Iris window over the cards=${over}`);
+          await shot('board-3c-new-task');
+          const f0 = await boxOf('#iris-main');
+          await drag(f0.x + 44, f0.y + 22, 180, 40);
+          const f1 = await boxOf('#iris-main');
+          console.log(`smoke: that window moves by its head=${f1.x > f0.x && f1.y > f0.y}: ${JSON.stringify([f0, f1])}`);
+          await click('#im-close');
+          const gone = await until(`document.getElementById('iris-main').hidden && !document.getElementById('board-main').hidden`, 3_000);
+          console.log(`smoke: ✕ closes it, the cards stay=${gone}`);
+          // A new task opens a second card beside the first; its approval comes on its card.
+          await run(`(() => { const i = document.getElementById('hn-in'); i.value = 'TOUCH'; i.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' })); })()`);
+          const two = await until(`document.querySelectorAll('#board-main > .colx').length === 2 && !!document.querySelector('${P(2)} .imask button[id^="bd2-allow-"]')`, 15_000);
+          console.log(`smoke: a second card beside the first, its approval on it=${two}`);
+          await shot('board-4-two-cards');
+          // Cards side by side get narrow (12-21 user, three boards: "이렇게 최적화 안되는게
+          // 좀 보기싫긴하네"). In the narrowest window each card is a column's least (300):
+          // the title keeps the whole line with the importance and the buttons under it,
+          // the importance is its name only, the model chip stays one line, and the
+          // stages are the one now by name and the others short, none cut (a stage is
+          // cut when its text, measured on a copy, is wider than its box less the
+          // arrow's notches or its padding: the text sits in the middle, so it spills
+          // out on both sides). Narrower
+          // still (a card forced to 230), the stages go and the stage now stays as a
+          // word by the state.
+          const headOf = `((id) => { const p = document.querySelector('#board-main .pane[data-id="' + id + '"]'); const t = p.querySelector('.dh .title'); const dh = p.querySelector('.dh'); const st = [...p.querySelectorAll('.steps .st')]; const word = p.querySelector('.stw'); return { w: Math.round(p.getBoundingClientRect().width), titleWhole: t.parentElement.getBoundingClientRect().width >= dh.getBoundingClientRect().width - 1, titleLines: Math.round(t.getBoundingClientRect().height / parseFloat(getComputedStyle(t).lineHeight)), under: p.querySelector('.hbtn').getBoundingClientRect().top >= t.getBoundingClientRect().bottom - 1, chipH: Math.round(p.querySelector('.mchip').getBoundingClientRect().height), rank: p.querySelector('.rank').innerText, cut: st.filter((s, i) => { const c = s.cloneNode(true); c.style.cssText = 'position:absolute;visibility:hidden;width:auto;flex:none;left:0;top:0'; s.parentElement.append(c); const cs = getComputedStyle(c); const pl = parseFloat(cs.paddingLeft); const pr = parseFloat(cs.paddingRight); const need = c.getBoundingClientRect().width - pl - pr; c.remove(); return need > s.clientWidth - Math.max(pl, i ? 8 : 0) - Math.max(pr, 8) + 0.5; }).map((s) => s.title), now: p.querySelector('.steps .st.cur')?.title ?? null, stages: getComputedStyle(p.querySelector('.steps')).display !== 'none', word: word && getComputedStyle(word).display !== 'none' ? word.innerText : null }; })`;
+          const wideHead = JSON.parse(String(await run(`JSON.stringify([1, 2].map(${headOf}))`))) as { chipH: number }[];
+          const size = win?.getContentSize() ?? [1280, 820];
+          win?.setContentSize(900, size[1]);
+          await until(`document.querySelector('${P(1)}').getBoundingClientRect().width < 340`, 3_000);
+          const narrow = JSON.parse(String(await run(`JSON.stringify([1, 2].map(${headOf}))`))) as { w: number; titleWhole: boolean; under: boolean; chipH: number; rank: string; cut: string[]; stages: boolean }[];
+          const shaped = narrow.every((h, i) => h.w < 340 && h.titleWhole && h.under && h.chipH === wideHead[i]!.chipH && !h.rank.includes(' · ') && !h.cut.length && h.stages);
+          console.log(`smoke: a narrow card keeps its head in shape (title on its whole line, importance and buttons under it, importance by name, model chip one line, stages by the one now and none cut)=${shaped}: ${JSON.stringify({ wide: wideHead, narrow })}`);
+          await shot('board-4b-narrow');
+          await run(`document.querySelector('${P(1)}').style.width = '230px'`);
+          await run('new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))');
+          const tiny = JSON.parse(String(await run(`JSON.stringify(${headOf}(1))`))) as { stages: boolean; word: string | null; now: string | null };
+          const stageNow = String(await run(`document.querySelector('${P(1)} .steps .st.cur')?.title ?? ''`));
+          console.log(`smoke: narrower still, the stages go and the stage now stays as a word by the state=${!tiny.stages && !!tiny.word && tiny.word === stageNow}: ${JSON.stringify({ tiny, stageNow })}`);
+          await shot('board-4c-tiny');
+          await run(`document.querySelector('${P(1)}').style.width = ''`);
+          win?.setContentSize(size[0]!, size[1]!);
+          await until(`document.querySelector('${P(1)}').getBoundingClientRect().width > 400`, 3_000);
+          await run(`document.querySelector('${P(2)} button[id^="bd2-allow-"]').click()`);
+          const ran = await until(`/done/.test(document.querySelector('${P(2)}')?.textContent ?? '') && !document.querySelector('${P(2)} .imask')`, 15_000);
+          console.log(`smoke: allowed and answered=${ran}`);
+          // Typing in a card while the screen is drawn again (12-21 user: "자꾸 초점이
+          // 벗어나서 채팅을 칠 수가 없는데"): a real click into card 1's box (card 2 is
+          // the chosen one, so the click also chooses card 1), real keys with i and n
+          // in them (the page's own keys), and both boards' events between the keys.
+          // The box, the card and the list row stay the same elements, the box keeps
+          // the focus and every key, and the chatbot does not open.
+          await until(`!!document.querySelector('${P(1)} .free') && !!document.querySelector('${P(2)} .free')`, 10_000);
+          await run(`(() => { window.__f1 = document.querySelector('${P(1)} .free'); window.__p1 = document.querySelector('${P(1)}'); window.__li1 = document.getElementById('board-1'); return true; })()`);
+          const fb = await boxOf(`${P(1)} .free`);
+          win?.webContents.sendInputEvent({ type: 'mouseDown', x: fb.x + 24, y: fb.y + Math.round(fb.h / 2), button: 'left', clickCount: 1 });
+          win?.webContents.sendInputEvent({ type: 'mouseUp', x: fb.x + 24, y: fb.y + Math.round(fb.h / 2), button: 'left', clickCount: 1 });
+          await wait(200);
+          const typed = 'raise라이즈in';
+          for (const ch of typed) {
+            const ascii = /^[a-z]$/.test(ch);
+            if (ascii) win?.webContents.sendInputEvent({ type: 'keyDown', keyCode: ch });
+            win?.webContents.sendInputEvent({ type: 'char', keyCode: ch });
+            if (ascii) win?.webContents.sendInputEvent({ type: 'keyUp', keyCode: ch });
+            win?.webContents.send('royal:event', 'board.changed', { id: 2 });
+            win?.webContents.send('royal:event', 'board.changed', { id: 1 });
+            await wait(80);
+          }
+          await wait(400);
+          const keptTyping = await run(`(() => { const f = document.querySelector('${P(1)} .free'); return f === window.__f1 && document.activeElement === f && f.value === ${JSON.stringify(typed)} && document.querySelector('${P(1)}') === window.__p1 && document.getElementById('board-1') === window.__li1 && document.getElementById('chatw').hidden && document.querySelector('${P(1)}').classList.contains('focus'); })()`);
+          console.log(`smoke: typing in a card while both boards' events draw the screen again keeps the box, the focus and every key=${String(keptTyping)}: ${String(await run(`JSON.stringify({ value: document.querySelector('${P(1)} .free')?.value, active: document.activeElement?.className || document.activeElement?.tagName, sameBox: document.querySelector('${P(1)} .free') === window.__f1, chatbot: !document.getElementById('chatw').hidden })`))}`);
+          await run(`(() => { const f = document.querySelector('${P(1)} .free'); f.value = ''; f.dispatchEvent(new Event('input')); f.blur(); return true; })()`);
+          const raise = async (text: string): Promise<void> => {
+            await until(`!!document.querySelector('${P(2)} .free') && !document.querySelector('${P(2)} [data-act="raise"]')?.disabled`, 10_000);
+            await run(`(() => { const i = document.querySelector('${P(2)} .free'); i.value = ${JSON.stringify(text)}; i.dispatchEvent(new Event('input')); document.querySelector('${P(2)} [data-act="raise"]').click(); })()`);
+          };
+          // The card's box takes pictures like the Iris window's (12-21 user): pasted, shown small,
+          // ✕ takes one off; they go with the Raise and the board's record says how many.
+          await until(`!!document.querySelector('${P(2)} textarea.free')`, 10_000);
+          const paste = `(() => { const dt = new DataTransfer(); dt.items.add(new File([new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0, 0, 0, 144, 119])], 'shot.png', { type: 'image/png' })); document.querySelector('${P(2)} .free').dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true })); return true; })()`;
+          await run(paste);
+          const pic1 = await until(`document.querySelectorAll('${P(2)} .imthumb').length === 1`, 3_000);
+          await run(`document.querySelector('${P(2)} .imthumb .x').click()`);
+          const pic0 = await until(`document.querySelectorAll('${P(2)} .imthumb').length === 0`, 3_000);
+          await run(paste);
+          await until(`document.querySelectorAll('${P(2)} .imthumb').length === 1`, 3_000);
           await raise('ASK');
-          const question = await until(`!!document.querySelector('#bd-asks .imopt')`, 15_000);
-          console.log(`smoke: a question card on the board=${question}`);
+          const question = await until(`!!document.querySelector('${P(2)} .imopt')`, 15_000);
+          console.log(`smoke: a question on the card=${question}`);
+          const picSaid = await until(`/Raise: ASK · 사진 1장/.test(document.querySelector('${P(2)} .prompt.raised')?.textContent ?? '') && !document.querySelector('${P(2)} .imthumb')`, 5_000);
+          console.log(`smoke: the card's box takes a picture (pasted, shown, ✕ takes it off)=${pic1 && pic0}, it goes with the Raise and the record says so=${picSaid}`);
           await shot('board-5-question');
-          await run(`(() => { [...document.querySelectorAll('#bd-asks .imopt')].find((b) => b.textContent.startsWith('Blue')).click(); [...document.querySelectorAll('#bd-asks button')].find((b) => b.textContent === '답하기').click(); })()`);
-          const answered = await until(`[...document.querySelectorAll('#bd-msgs .imai')].some((x) => x.textContent === 'Blue')`, 15_000);
+          await run(`(() => { [...document.querySelectorAll('${P(2)} .imopt')].find((b) => b.textContent.startsWith('Blue')).click(); [...document.querySelectorAll('${P(2)} button')].find((b) => b.textContent === '답하기').click(); })()`);
+          const answered = await until(`/Blue/.test(document.querySelector('${P(2)}')?.textContent ?? '') && !document.querySelector('${P(2)} .imask')`, 15_000);
           console.log(`smoke: the answer came back=${answered}`);
-          // A long think shows itself: '생각 중' and the seconds.
+          // A long think shows itself on the card: what the session says it is doing, and the seconds.
           await raise('SLOW');
-          const thinking = await until(`/생각 중 · \\d+초/.test(document.querySelector('#bd-msgs .imwork')?.textContent ?? '')`, 10_000);
-          console.log(`smoke: a quiet think shows its seconds=${thinking}: ${String(await run(`document.querySelector('#bd-msgs .imwork')?.textContent ?? ''`))}`);
+          const thinking = await until(`/생각 중 · \\d+초/.test(document.querySelector('${P(2)} .imwork')?.textContent ?? '')`, 10_000);
+          console.log(`smoke: a quiet think shows its seconds=${thinking}: ${String(await run(`document.querySelector('${P(2)} .imwork')?.textContent ?? ''`))}`);
           await shot('board-6-thinking');
-          await click('#bd-call');
-          await until(`document.getElementById('bd-call').textContent === 'Call'`, 10_000);
-          await click('#bd-close');
+          // The card's model menu while its session answers: the level is kept at the
+          // press, the menu closes, and a note says the answer under way goes on as it is.
+          await click(`${P(2)} .mchip`);
+          await until(`!!document.getElementById('model-pick')`, 3_000);
+          await run(`[...document.querySelectorAll('#model-pick .mradio')].find((r) => !r.classList.contains('on'))?.click()`);
+          const busyNote = await until(`!document.getElementById('model-pick') && [...document.querySelectorAll('.toast')].some((t) => /다음 답부터 바뀝니다/.test(t.textContent))`, 5_000);
+          console.log(`smoke: an effort level picked while the board answers closes the menu and says the answer goes on=${busyNote}: ${String(await run(`[...document.querySelectorAll('.toast')].map((t) => t.textContent).join(' | ')`))} / chip ${String(await run(`document.querySelector('${P(2)} .mchip')?.textContent`))}`);
+          await run(`document.querySelectorAll('.toast').forEach((t) => t.remove())`);
+          await click(`${P(2)} [data-act="stop"]`);
+          await until(`!document.querySelector('${P(2)} [data-act="stop"]')`, 10_000);
+          // 터미널: what the session did, its tools included, under the cards (not on the card).
+          const noTools = await run(`!/touch x/.test(document.querySelector('${P(2)}')?.textContent ?? '')`);
+          await click(`${P(2)} [data-act="term"]`);
+          const term = await until(`!document.getElementById('bd-term').hidden && /touch x/.test(document.getElementById('bd-term').textContent)`, 5_000);
+          console.log(`smoke: tools not on the card=${String(noTools)}, in its 터미널=${term}`);
+          await shot('board-7-terminal');
+          await click(`${P(2)} [data-act="term"]`);
+          // Dragging the first board from the list onto the lower half of the second card stacks it there.
+          await run(`(() => { const dt = new DataTransfer(); const src = document.getElementById('board-1'); src.dispatchEvent(new DragEvent('dragstart', { bubbles: true, dataTransfer: dt })); const p = document.querySelector('${P(2)}'); const r = p.getBoundingClientRect(); const at = { bubbles: true, cancelable: true, dataTransfer: dt, clientX: r.left + r.width / 2, clientY: r.bottom - 8 }; p.dispatchEvent(new DragEvent('dragover', at)); p.dispatchEvent(new DragEvent('drop', at)); src.dispatchEvent(new DragEvent('dragend', { bubbles: true, dataTransfer: dt })); })()`);
+          const order = `[...document.querySelectorAll('#board-main > .colx')].map((c) => [...c.querySelectorAll('.pane')].map((p) => p.dataset.id).join('+')).join(' | ')`;
+          const stacked = await until(`${order} === '2+1'`, 5_000);
+          console.log(`smoke: dragged under another card, stacked there=${stacked}`);
+          await shot('board-8-stacked');
+          // The cards open come back in their places when the window loads again.
+          win?.webContents.reload();
+          await wait(1500);
+          const kept = await until(`!document.getElementById('board-main').hidden && ${order} === '2+1'`, 15_000);
+          console.log(`smoke: the cards come back in their places=${kept}`);
+          // Closing every card goes back to Iris; the circle stays; Iris's screen has one line per board.
+          await click(`${P(1)} [data-act="close"]`);
+          await click(`${P(2)} [data-act="close"]`);
           const home = await until(`document.getElementById('board-main').hidden && !document.getElementById('iris-main').hidden && !document.getElementById('iris-main').classList.contains('float') && !document.getElementById('fab').hidden && [...document.querySelectorAll('#im-msgs .imboard')].map((r) => r.dataset.board).join() === '1,2'`, 5_000);
           await shot('iris-5-news');
           console.log(`smoke: closing the card goes back to Iris, the circle stays=${home}`);
+          // 최신화 (J-75 ①) on the top line by 터미널; the side panel's 설명 line is gone.
+          // A press goes through its steps (AI work is off in this check, so the steps
+          // that need it say why) and the button says when it went through.
+          const buildNotes = `[...document.querySelectorAll('.toast')].filter((t) => /구성을 마쳤습니다/.test(t.textContent)).length`;
+          const notesBefore = Number(await run(buildNotes));
+          const byTerm = await until(`!document.getElementById('refreshbtn').hidden && document.getElementById('refreshbtn').nextElementSibling?.id === 'termbtn' && !document.getElementById('describe-side')`, 5_000);
+          await click('#refreshbtn');
+          const went = await until(`/^최신화\\d\\d:\\d\\d$/.test(document.getElementById('refreshbtn').textContent) && document.getElementById('refreshbtn').classList.contains('warn')`, 20_000);
+          const rs = (await core.call('refresh.state', {})) as { lastAt: string | null; steps: { step: string; state: string }[] };
+          const noBuildNote = Number(await run(buildNotes)) <= notesBefore;
+          console.log(`smoke: 최신화 by 터미널 and no 설명 line=${byTerm}, a press goes through and says when, the AI steps why not=${went && !!rs.lastAt}, its own reading tells no 'SSOT 구성' notice=${noBuildNote}: ${String(await run(`document.getElementById('refreshbtn').textContent`))} · ${rs.steps.map((x) => `${x.step}:${x.state}`).join(' ')}`);
+          // While it runs and when it stopped, drawn from the core's own news.
+          const running = { running: true, held: false, pressed: true, steps: [{ step: 'fetch', state: 'done' }, { step: 'new', state: 'done' }, { step: 'places', state: 'done' }, { step: 'map', state: 'run' }, { step: 'items', state: 'wait' }], step: 'map', done: 3, total: 16, name: 'gitops', lastAt: rs.lastAt };
+          win?.webContents.send('royal:event', 'refresh.progress', running);
+          const runLabel = await until(`document.getElementById('refreshbtn').textContent === '지도3/16' && document.getElementById('refreshbtn').classList.contains('run')`, 3_000);
+          await click('#refreshbtn');
+          const steps = await until(`document.getElementById('refreshlist').classList.contains('show') && document.querySelectorAll('#refreshlist .rrow').length === 5 && !document.getElementById('refresh-pause').disabled`, 3_000);
+          console.log(`smoke: while it runs the button says the step and how far, a press opens its steps with 멈춤=${runLabel && steps}`);
+          await shot('refresh-1-running');
+          const stopped = { ...running, running: false, held: true, steps: running.steps.map((x) => (x.step === 'map' ? { ...x, state: 'paused' } : x)), done: 0, total: 0, name: null };
+          win?.webContents.send('royal:event', 'refresh.progress', stopped);
+          const stopLabel = await until(`document.getElementById('refreshbtn').textContent === '이어 하기지도' && !document.getElementById('refreshlist').classList.contains('show')`, 3_000);
+          console.log(`smoke: a stopped run says 이어 하기 and where, its steps close=${stopLabel}`);
+          await shot('refresh-2-stopped');
+          // 이어 하기 asks the core to go on; the core's own state answers it (nothing stopped there: a press).
+          await click('#refreshbtn');
+          const back = await until(`/^최신화\\d\\d:\\d\\d$/.test(document.getElementById('refreshbtn').textContent)`, 20_000);
+          console.log(`smoke: 이어 하기 goes on and ends as the core says=${back}`);
           app.quit();
           return;
         }
@@ -232,11 +475,16 @@ function createWindow(): void {
           await click('#models-next');
           await until(`!document.getElementById('setup-scan').hidden && !!document.getElementById('scan-later')`, 30_000);
           await click('#scan-later');
-          await core.call('describe.start', {});
+          await until(`!document.getElementById('scrim').hidden`, 10_000);
+          await click('#brief-start');
+          // The sources added follow by themselves (J-75: places, map, items; the map
+          // is off in this check, links-shot.mjs): waited for until all rests.
           let st = { running: true, starting: false, links: { confirmed: -1 } };
-          for (let i = 0; i < 150 && (st.running || st.starting); i++) {
+          for (let i = 0, quiet = 0; i < 300 && quiet < 3; i++) {
             await wait(200);
+            const rs = (await core.call('refresh.state', {})) as { running: boolean };
             st = (await core.call('describe.state', {})) as typeof st;
+            quiet = rs.running || st.running || st.starting ? 0 : quiet + 1;
           }
           console.log(`smoke: described=${!st.running}, links by document=${st.links.confirmed}`);
           await click('#ssot-open');
@@ -338,6 +586,11 @@ function createWindow(): void {
         console.log(`smoke: scan step shown=${planned}, ${String(rows)}`);
         await shot('2b3-scan');
         await click('#scan-later');
+        // Today's greeting comes once, after the first-run steps.
+        const greeted = await until(`!document.getElementById('scrim').hidden`, 10_000);
+        console.log(`smoke: today's greeting=${greeted}`);
+        await shot('2c0-morning');
+        await click('#brief-start');
         // With no board open, the main area is the Iris window (J-57); the floating circle stays (12-21 사용자).
         const board = await until(`!document.getElementById('iris-main').hidden && !document.getElementById('fab').hidden && !!document.getElementById('im-in')`, 5_000);
         const hello = await run(`(document.querySelector('#im-msgs .imhello .t1')?.textContent ?? '') + ' | ' + document.getElementById('im-send').textContent`);

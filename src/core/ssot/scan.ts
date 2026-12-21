@@ -30,6 +30,9 @@ export interface ScanProgress {
   already: number;
   failed: { name: string; reason: string }[];
   reading: string[];
+  // Started by the refresh button's step (J-75), not by the first build: its
+  // end is that step's (nothing follows by itself, no 'SSOT 구성' notice).
+  byRefresh?: boolean;
   startedAt?: string;
   endedAt?: string;
 }
@@ -38,6 +41,8 @@ const AT_ONCE = 3;
 
 export class Scanner {
   private progress: ScanProgress = { running: false, total: 0, done: 0, added: 0, already: 0, failed: [], reading: [] };
+  // The reading going now, to wait for (the refresh button's step, J-75).
+  private working: Promise<void> | null = null;
 
   constructor(
     private readonly catalog: Catalog,
@@ -49,21 +54,32 @@ export class Scanner {
     return this.progress;
   }
 
-  // Starts reading what the plan holds now and returns at once; progress goes out as events.
-  async start(): Promise<ScanProgress> {
+  // Starts reading what the plan holds now and returns at once; progress goes
+  // out as events. Once stop() says so, no target is begun.
+  async start(stop: () => boolean = () => false, byRefresh = false): Promise<ScanProgress> {
     if (this.progress.running) return this.progress;
     const { targets } = await this.plan();
-    this.progress = { running: true, total: targets.length, done: 0, added: 0, already: 0, failed: [], reading: [], startedAt: new Date().toISOString() };
+    this.progress = { running: true, total: targets.length, done: 0, added: 0, already: 0, failed: [], reading: [], ...(byRefresh ? { byRefresh } : {}), startedAt: new Date().toISOString() };
     this.emit(this.progress);
-    void this.run(targets);
+    this.working = this.run(targets, stop).finally(() => {
+      this.working = null;
+    });
     return this.progress;
   }
 
-  private async run(targets: ScanTarget[]): Promise<void> {
+  // Reads what the plan holds now and waits until it ends (the refresh
+  // button's step: the repos new under the chosen accounts).
+  async read(stop: () => boolean = () => false, byRefresh = false): Promise<ScanProgress> {
+    await this.start(stop, byRefresh);
+    await this.working;
+    return this.progress;
+  }
+
+  private async run(targets: ScanTarget[], stop: () => boolean): Promise<void> {
     const p = this.progress;
     let next = 0;
     const worker = async (): Promise<void> => {
-      while (next < targets.length) {
+      while (next < targets.length && !stop()) {
         const t = targets[next++]!;
         p.reading.push(t.name);
         this.emit(p);

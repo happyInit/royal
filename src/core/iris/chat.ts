@@ -17,8 +17,8 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import * as readline from 'node:readline';
 import type { DatabaseSync } from 'node:sqlite';
-import type { WorkModels } from '../models';
-import type { AgentPlugin, ChatEvent, ChatMessage, FoundTool } from '../types';
+import type { ChatPick, WorkModels } from '../models';
+import type { AgentPlugin, ChatEvent, ChatMessage, FoundTool, ModelPick } from '../types';
 
 // The name Royal's approval tool runs under in the conversation's MCP config.
 const OWN_SERVER = 'royal';
@@ -43,6 +43,9 @@ export interface IrisState {
   // The agent's commands, as its last conversation listed them (cached between runs).
   commands: string[];
   asks: Ask[];
+  // The model and effort level picked for this conversation (its own, or for a
+  // board Iris's); null: the first-run '중요한 일' pick.
+  pick: ChatPick | null;
   // What the window has shown in this run of the app (text stays on this computer).
   log: ({ at: string; me: true; text: string; images: number } | { at: string; me: false; ev: ChatEvent })[];
 }
@@ -138,7 +141,7 @@ export class AgentChat {
     } catch {
       commands = [];
     }
-    return { folder: this.get('workFolder'), running: !!this.proc, busy: this.busy, session: this.get(`${this.who.key}.session`), model: this.model, commands, asks: [...this.asks.values()].map((a) => a.ask), log: this.log };
+    return { folder: this.get('workFolder'), running: !!this.proc, busy: this.busy, session: this.get(`${this.who.key}.session`), model: this.model, commands, asks: [...this.asks.values()].map((a) => a.ask), pick: this.models.chatPick(this.who.key), log: this.log };
   }
 
   private changed(): void {
@@ -181,7 +184,7 @@ export class AgentChat {
   }
 
   private async startProcess(folder: string): Promise<void> {
-    const launch = await this.models.launch('important');
+    const launch = await this.models.chatLaunch(this.who.key);
     const agent = this.agents().find((a) => a.id === launch.agent);
     if (!agent?.chatCommand || !agent.chatInput || !agent.readChat) throw new Error('this agent cannot hold a conversation without its own screen');
     // A front desk loads none of the agent's MCP servers, so they are not listed for it.
@@ -197,6 +200,7 @@ export class AgentChat {
       name: this.who.name,
       instructions: this.who.instructions?.(),
       royalOnly: front,
+      permissionMode: this.models.permissionMode(),
     });
     const p = spawn(cmd.file, cmd.args, { cwd: cmd.cwd, env: cmd.env, stdio: ['pipe', 'pipe', 'pipe'] });
     this.proc = p;
@@ -244,6 +248,20 @@ export class AgentChat {
       }
       this.changed();
     });
+  }
+
+  // A model or effort level picked in the window's chip: kept for this
+  // conversation and used from its next start. A process waiting for a
+  // message ends now, so the next message starts with the pick and goes on
+  // with the same conversation; one that is replying ends after the reply.
+  async setPick(pick: ModelPick): Promise<IrisState> {
+    await this.models.setChatPick(this.who.key, pick);
+    if (this.proc) {
+      if (this.busy) this.restartAfterTurn = true;
+      else this.end();
+    }
+    this.changed();
+    return this.state();
   }
 
   // Stops the reply under way. The process ends; the next message goes on with the same conversation.

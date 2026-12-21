@@ -14,22 +14,24 @@
   <div class="hnew" id="hnew"><span class="pl">＋</span><input id="hn-in" autocomplete="off" spellcheck="false" placeholder="새 작업: 할 일을 적고 Enter" aria-label="새 작업 시작"><button class="hn-x" id="hn-big" title="길게 쓰기">⤢</button><span class="k">N</span><span class="ke">Enter</span></div>
   <span class="grow"></span>
   <div class="tright">
+    <button class="tbtn rf" id="refreshbtn" hidden>최신화</button>
     <button class="tbtn" id="termbtn">터미널</button>
     <button class="tbtn" id="loginbtn">로그인</button>
     <button class="tbtn" id="bellbtn">알림</button>
   </div>
   <div class="belllist" id="belllist"></div>
+  <div class="belllist rlist" id="refreshlist"></div>
   <div class="loginlist" id="loginlist"></div>
 </div>
 
+<div class="bdterm" id="bd-term" hidden></div>
 <div class="main">
   <div class="A">
     <div class="list">
-      <button class="newhand" id="newhand" title="새 작업 시작">＋ 새 작업<span class="k">N</span></button>
+      <button class="newhand" id="newhand" title="새 작업: Iris 창을 열어 할 일을 적습니다">＋ 새 작업</button>
       <div id="boards-side"></div>
       <div id="ssot-side"></div>
       <div id="models-side"></div>
-      <div id="describe-side"></div>
     </div>
     <div class="panes one">
       <div class="emptyday" id="empty-register">
@@ -67,35 +69,14 @@
         <div id="scan-body"></div>
         <div class="rowb mid" id="scan-btns"></div>
       </div>
-      <div class="board" id="board-main" hidden>
-        <div class="imhead">
-          <b class="bdtitle" id="bd-title"></b>
-          <span class="bdchip" id="bd-state"></span>
-          <span class="bdchip imp" id="bd-imp" hidden></span>
-          <span class="sp"></span>
-          <button class="x" id="bd-close" title="판 닫기(판은 그대로 남고 Iris 첫 화면으로)">✕</button>
-        </div>
-        <div id="bd-stages"></div>
-        <div class="immsgs" id="bd-msgs"></div>
-        <div class="imasks" id="bd-asks"></div>
-        <div class="bdended" id="bd-ended" hidden></div>
-        <div class="imbox" id="bd-box">
-          <textarea id="bd-in" rows="1" spellcheck="false" placeholder="Raise: 바꿀 것이나 물을 것을 적고 Enter" aria-label="Raise"></textarea>
-          <div class="imbar">
-            <button class="bdb" id="bd-fold" title="이 판을 접습니다(끝냄)">Fold</button>
-            <button class="bdb" id="bd-check" title="미룹니다">Check</button>
-            <span class="sp"></span>
-            <button class="bdb" id="bd-raise" title="적은 말을 보냅니다">Raise</button>
-            <button class="bdb call" id="bd-call" title="추천대로 이어 갑니다">Call</button>
-          </div>
-        </div>
-      </div>
+      <div class="bpanes" id="board-main" hidden></div>
       <div class="irismain" id="iris-main" hidden>
         <div class="imhead">
           <img class="av" src="iris-icon.svg" width="24" height="24" alt=""><b>Iris</b>
           <button class="imchip" id="im-folder" title="세션을 여는 작업 폴더 바꾸기"></button>
           <span class="sp"></span>
           <button class="x" id="im-new" title="새 대화 시작(지난 대화는 에이전트 목록에 남음)">새 대화</button>
+          <button class="x" id="im-close" title="닫기 (Esc), 적은 글은 남겨 둠">✕</button>
         </div>
         <div class="immsgs" id="im-msgs"></div>
         <div class="imasks" id="im-asks"></div>
@@ -106,7 +87,7 @@
           <div class="imbar">
             <button class="imb" id="im-plus" title="사진 붙이기">＋</button>
             <button class="imb" id="im-slash" title="커맨드">/</button>
-            <button class="imb imm" id="im-model" title="모델 창 열기"></button>
+            <button class="imb imm" id="im-model" title="모델과 effort 고르기"></button>
             <span class="sp"></span>
             <button class="imsend" id="im-send">보내기</button>
           </div>
@@ -142,9 +123,11 @@
   <div class="msgs" id="msgs"></div>
   <div class="dft">
     <input id="irisin" autocomplete="off" spellcheck="false" placeholder="Iris에게 말하기 (Enter로 보내기)">
-    <div class="rowb"><button class="sb" disabled title="준비 중">오늘 브리핑 펼치기</button><button class="sb" disabled title="준비 중">하루 마무리</button></div>
+    <div class="rowb"><button class="sb" id="cw-brief">오늘 브리핑 펼치기</button><button class="sb" id="cw-end" disabled title="준비 중: 판 상태 저장 · 세션 닫기">하루 마무리</button></div>
   </div>
 </div>
+
+<div class="scrim" id="scrim" hidden><div class="modal" role="dialog" aria-modal="true" aria-label="오늘 브리핑" id="brief-modal"></div></div>
 
 <script src="app.js"></script>
 </body>

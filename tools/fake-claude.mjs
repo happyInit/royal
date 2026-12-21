@@ -4,7 +4,8 @@
 // start (process, folder, arguments) in rec/starts.
 //   MD in a message: a reply in Markdown · TOUCH: asks to run a command ·
 //   ASK: asks a question · SLOW: waits 30 seconds · a picture: says what came ·
-//   BOARD: a board's Preflop report · Call: a Showdown report. Started as a
+//   BOARD: a board's Preflop report with its card (rows and two options) ·
+//   Call or 'Call: …': a Showdown report whose card repeats what came. Started as a
 //   front desk (Iris, --tools ""): OPEN <request> opens a board with Royal's
 //   tool, STATUS and DETAIL <n> read the live board.
 // Asked for its models (initialize), it gives a made-up list.
@@ -17,6 +18,9 @@
 import { chmodSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
+// A command a board hands over to run, long and with a path, to see it come whole.
+export const FAKE_RUN = 'kubectl --kubeconfig /tmp/example/kube/sample-config.yaml --context sample-context get nodes -o custom-columns=NAME:.metadata.name,ZONE:.metadata.labels.zone,TYPE:.metadata.labels.instance-type --sort-by=.metadata.creationTimestamp';
+
 export function writeFakeClaude(bin, rec) {
   writeFileSync(
     join(bin, 'claude'),
@@ -28,6 +32,7 @@ const a = process.argv.slice(2);
 if (a[0] === '--version') { console.log('2.1.300 (Claude Code)'); process.exit(0); }
 if (a[0] === 'auth') { console.log('{"loggedIn": true, "authMethod": "claude.ai"}'); process.exit(0); }
 const rec = ${JSON.stringify(rec)};
+const FAKE_RUN = ${JSON.stringify(FAKE_RUN)};
 if (a[0] === 'mcp' && a[1] === 'list') {
   fs.appendFileSync(rec + '/mcp-lists', process.cwd() + '\\n');
   console.log('Checking MCP server health...\\n\\nalpha: node alpha.js - ✓ Connected\\nbeta: https://example.invalid/mcp - ✓ Connected\\nclaude.ai Example Docs: https://example.invalid/docs - ✓ Connected');
@@ -129,8 +134,8 @@ rl.createInterface({ input: process.stdin }).on('line', async (line) => {
     const q = { question: 'Color?', header: 'Color', options: [{ label: 'Red', description: '' }, { label: 'Blue', description: '' }], multiSelect: false };
     const r = await ask('AskUserQuestion', { questions: [q] });
     reply = r.behavior === 'allow' ? r.updatedInput.answers['Color?'] : 'no answer';
-  } else if (text.includes('BOARD')) reply = '[Preflop · High Card] 이해한 일: 시험 요청입니다. 기획: 상태를 보고 답합니다.';
-  else if (text === 'Call') reply = '[Showdown · High Card] 다 했습니다.';
+  } else if (text.includes('BOARD')) reply = '[Preflop · High Card] 이해한 일: 시험 요청입니다. 기획: 상태를 보고 답합니다.\\n\\n\`\`\`royal\\n' + JSON.stringify({ analysis: [['이해한 일', '시험 요청입니다'], ['중요도', 'High Card · 가벼운 일'], ['이전 기록', '찾은 것 없음'], ['계획', '상태를 보고 답합니다']], options: [['이해한 대로 Flop으로 간다', '지금 상태부터 본다'], ['범위를 줄여 다시 정한다', '직접 입력에 고칠 말을 적고 Raise']], run: [['노드 상태 보기', FAKE_RUN]] }) + '\\n\`\`\`';
+  else if (text === 'Call' || text.startsWith('Call:')) reply = '[Showdown · High Card] 다 했습니다.\\n\\n\`\`\`royal\\n' + JSON.stringify({ analysis: [['결과', '다 했습니다'], ['받은 말', text]] }) + '\\n\`\`\`';
   else if (text.includes('MD')) reply = '**Iris** 시험 답입니다.\\n\\n- 첫째 줄\\n- 둘째 줄\\n\\n\`\`\`\\nls -la\\n\`\`\`';
   else if (img) reply = 'image ' + img.source.media_type + ' ' + Buffer.from(img.source.data, 'base64').length;
   else reply = 'echo: ' + text;

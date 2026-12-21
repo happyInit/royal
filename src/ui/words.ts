@@ -24,6 +24,9 @@ export const W = {
   // The map (J-74): what each item leans on and what leans on it, each line
   // with its evidence and where it came from.
   map: MAP,
+  // The refresh button (J-75 ①) and its steps, in the order they go.
+  refresh: '최신화',
+  refreshSteps: { fetch: '레포 받기', new: '새 레포 찾기', places: '새 레포 설명', map: MAP, items: '안쪽 항목 설명' },
   mapFind: `${MAP}에서 항목 이름으로 찾기`,
   leansOn: '기대는 것',
   leanedOn: '기대어 오는 것',

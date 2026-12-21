@@ -6,7 +6,7 @@
 import type { ModelWindow, WorkPick } from '../core/models';
 import type { ModelMenu, WorkKind } from '../core/types';
 import { call } from './bridge';
-import { $, el, errText, load, save } from './dom';
+import { $, el, errText, load, patch, save } from './dom';
 import { changed, registered, reopenedStep, reopenStep, type SetupStep } from './state';
 import { toast } from './toasts';
 
@@ -176,6 +176,40 @@ function effortRow(work: WorkKind, p: WorkPick, menu: ModelMenu): HTMLDivElement
   return r;
 }
 
+// How Iris and the boards have calls approved: Claude Code's auto mode (its
+// own check blocks risky calls, the rest run without asking) or asked each time.
+function approvalRow(w: ModelWindow): HTMLDivElement {
+  const r = el('div', 'mperm');
+  r.id = 'models-permission';
+  r.append(el('b', undefined, '허락'));
+  for (const [mode, name, what] of [
+    ['auto', '자동', 'Claude Code가 위험한 일은 막고 나머지는 묻지 않고 돌립니다'],
+    ['manual', '매번 묻기', '규칙에 없는 일은 하나하나 묻습니다'],
+  ] as const) {
+    const on = w.permissionMode === mode;
+    const b = el('button', `mitem${on ? ' on' : ''}`);
+    b.dataset.mode = mode;
+    b.disabled = saving;
+    const text = el('span', 'mtext');
+    text.append(el('span', 'mname', name), el('span', 'mdesc', what));
+    b.append(text, el('span', 'mcheck', on ? '✓' : ''));
+    b.onclick = () => {
+      if (on) return;
+      void (async () => {
+        try {
+          await call('models.permission', { mode });
+        } catch (e) {
+          toast('모델', errText(e), 'red');
+        }
+        await loadModels();
+      })();
+    };
+    r.append(b);
+  }
+  r.append(el('span', 'mdesc', 'Iris와 판에 걸립니다. 다음에 여는 대화부터'));
+  return r;
+}
+
 export function renderModels(): void {
   const agents = registered().map((v) => v.id).join(',');
   if (agents !== loadedFor) {
@@ -186,35 +220,34 @@ export function renderModels(): void {
   const key = JSON.stringify([win, saving, first]);
   if (key !== drawn) {
     drawn = key;
-    const body = $('models-body');
-    body.replaceChildren();
+    // Drawn aside and laid over what is there (patch): a choice under the mouse stays in place.
+    const body = el('div');
     if (!win) body.append(el('div', 'mnote', '불러오는 중'));
     else if (!win.agents.length) body.append(el('div', 'mnote', '모델을 고를 수 있는 에이전트가 없습니다. 에이전트의 기본값으로 일합니다.'));
     else {
       const cards = el('div', 'mcards');
       for (const [work, label, what] of WORK) cards.append(card(work, label, what, win));
-      body.append(cards);
+      body.append(cards, approvalRow(win));
       // No notes under the cards (12-20 user). The scan step says that the program reads without weekly usage.
       // Only a warning stays: when an environment variable fixes the effort level, the pick here does nothing.
       const fixed = [...new Set(win.agents.flatMap((a) => a.menu.overriddenBy))];
       if (fixed.length) body.append(el('div', 'mnote', `effort는 이 컴퓨터의 환경 변수 ${fixed.join(', ')}가 정합니다.`));
     }
+    patch($('models-body'), [...body.childNodes]);
     // The steps go SSOT → 모델 → SSOT 구성, on first run and opened again alike;
     // opened again from the side list, "닫기" closes it too.
-    $('models-btns').replaceChildren(
+    patch($('models-btns'), [
       button('models-back', '이전', 'sb', () => void leave('ssot', false), saving),
       ...(first ? [] : [button('models-close', '닫기', 'sb', () => void leave(null, false), saving)]),
       button('models-next', '다음', 'sb pri', () => void leave('scan', first), saving),
-    );
+    ]);
   }
 
-  const side = $('models-side');
-  side.replaceChildren();
   const line = el('div', 'gl tog');
   line.id = 'models-open';
   line.append(el('span', undefined, '모델 ▸'), el('span', 'cnt', win?.agents.length ? `단순 ${label(win.picks.simple)} · 중요 ${label(win.picks.important)}` : '기본값'));
   line.onclick = () => reopenStep('models');
-  side.append(line);
+  patch($('models-side'), [line]);
 }
 
 function label(p: WorkPick | undefined): string {

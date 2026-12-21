@@ -168,7 +168,13 @@ export interface ChatOptions {
   // tools and none of its MCP servers, only Royal's tools named here (full
   // names), which run without asking.
   royalOnly?: string[];
+  // How calls are approved: 'auto' lets the agent's own safety check decide
+  // (risky calls blocked, the rest run without asking), 'manual' asks the
+  // person each time a rule does not allow the call.
+  permissionMode?: PermissionMode;
 }
+
+export type PermissionMode = 'auto' | 'manual';
 
 export interface ChatMessage {
   text: string;

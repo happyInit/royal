@@ -3,7 +3,7 @@
 // step in a terminal the user can watch: the maker's official installer when
 // the agent is not on this computer, then the agent's own sign-in. If a step
 // does not finish, a new registration is undone and the button stays.
-import { $, el, errText } from './dom';
+import { $, el, errText, patch } from './dom';
 import { changed, isUsable, plugins, refreshPlugin, setRegistered, type PluginView } from './state';
 import { openTab } from './terminals';
 import { toast } from './toasts';
@@ -80,8 +80,8 @@ export function foundLine(v: PluginView): string {
 }
 
 export function renderRegister(): void {
-  const box = $('regs');
-  box.replaceChildren();
+  // Drawn aside and laid over what is there (patch): a button under the mouse stays the same button.
+  const box = el('div');
   for (const v of plugins.values()) {
     const col = el('div', 'reg');
     const b = el('button', 'sb pri big');
@@ -96,6 +96,7 @@ export function renderRegister(): void {
     col.append(b, line);
     box.append(col);
   }
+  patch($('regs'), [...box.childNodes]);
 }
 
 export function initRegister(o: { home: string }): void {

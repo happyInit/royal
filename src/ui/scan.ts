@@ -5,7 +5,7 @@
 import type { ScanPlan, ScanProgress } from '../core/ssot/scan';
 import { call, onEvent } from './bridge';
 import { describeState } from './describe';
-import { $, el, errText, load, save } from './dom';
+import { $, el, errText, load, patch, save } from './dom';
 import { changed, reopenedStep, reopenStep } from './state';
 import { toast } from './toasts';
 import { W } from './words';
@@ -119,8 +119,8 @@ export function renderScan(): void {
   if (key === drawn) return;
   drawn = key;
   const first = setup() === 'open';
-  const body = $('scan-body');
-  body.replaceChildren();
+  // Drawn aside and laid over what is there (patch): the buttons stay in place while the reading counts.
+  const body = el('div');
   const running = !!progress?.running;
   const ended = !!progress && !progress.running && !!progress.endedAt;
   $('scan-title').textContent = running ? W.building : ended ? W.built : W.buildAsk;
@@ -131,12 +131,12 @@ export function renderScan(): void {
   if (ended && d && d.places) {
     const who = d.model ? `${d.model} 모델` : '단순한 일 모델';
     body.append(
-      el('div', 'mnote', d.blocked ? `설명 달기: ${d.blocked}` : `설명은 뒤에서 저절로 답니다(${who}): 레포를 먼저, 안쪽 항목은 지도를 만든 뒤. 레포 ${n(d.places)}개 가운데 ${n(d.described)}개 달림. 다 달리기 전에도 시작할 수 있고, 이번 주 사용량이 ${d.weekStop}%가 되면 저절로 멈춥니다.`),
+      el('div', 'mnote', d.blocked ? `설명 달기: ${d.blocked}` : `이어서 뒤에서 저절로 합니다(${who}): 레포 설명 → ${W.map} → 안쪽 항목 설명. 진행은 위쪽 줄 '${W.refresh}' 단추에 보입니다. 레포 ${n(d.places)}개 가운데 ${n(d.described)}개 설명이 달림. 다 끝나기 전에도 시작할 수 있고, 이번 주 사용량이 ${d.weekStop}%가 되면 저절로 멈춥니다.`),
     );
   }
   else if (plan) {
     body.append(planBox(plan));
-    body.append(el('div', 'mnote', `읽기는 프로그램이 해서 AI를 쓰지 않습니다. 읽은 뒤 설명은 AI가 뒤에서 저절로 답니다(이번 주 사용량을 씀, ${d?.weekStop ?? 70}%에서 멈춤).`));
+    body.append(el('div', 'mnote', `읽기는 프로그램이 해서 AI를 쓰지 않습니다. 읽은 뒤 레포 설명 · ${W.map} · 안쪽 항목 설명은 AI가 뒤에서 이어서 합니다(이번 주 사용량을 씀, ${d?.weekStop ?? 70}%에서 멈춤).`));
   } else body.append(el('div', 'mnote', planning ? '읽을 것을 세는 중' : ''));
   // The steps go SSOT → 모델 → SSOT 구성. Going back and leaving are always
   // there, also while the plan is counted or the reading goes on.
@@ -149,7 +149,8 @@ export function renderScan(): void {
     if (running) btns.push(button('scan-wait', '읽는 중', 'sb pri', () => undefined, true));
     else if (plan && plan.targets.length) btns.push(button('scan-start', W.buildStart, 'sb pri', () => void start(), planning));
   }
-  $('scan-btns').replaceChildren(...btns);
+  patch($('scan-body'), [...body.childNodes]);
+  patch($('scan-btns'), btns);
 }
 
 export function initScan(): void {
@@ -157,8 +158,9 @@ export function initScan(): void {
     if (name !== 'scan.progress') return;
     const was = !!progress?.running;
     progress = params as ScanProgress;
-    // Ended while the step was closed: told once, with what came of it.
-    if (was && !progress.running && $('setup-scan').hidden) {
+    // Ended while the step was closed: told once, with what came of it (the
+    // refresh button's own reading says so on its button instead).
+    if (was && !progress.running && $('setup-scan').hidden && !progress.byRefresh) {
       toast(W.build, `${W.built}. 새로 읽음 ${n(progress.added)}${progress.failed.length ? ` · 못 읽음 ${n(progress.failed.length)}` : ''}`);
     }
     changed();

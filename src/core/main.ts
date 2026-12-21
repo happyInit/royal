@@ -4,12 +4,12 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import * as readline from 'node:readline';
-import { Describer } from './ai/describe';
+import { Describer, type DescribeState } from './ai/describe';
 import { openDb } from './db';
 import { Boards } from './boards/boards';
 import { loadFlow } from './boards/flow';
 import { IrisChat } from './iris/chat';
-import { MapWork } from './map/map';
+import { MapWork, type MapState } from './map/map';
 import { IRIS_INSTRUCTIONS, irisTools } from './iris/front';
 import { chosenLogins } from './logins';
 import { resetUserEnv, userEnv } from './env';
@@ -23,7 +23,8 @@ import { coveredBy } from './ssot/cover';
 import { findAgentTools, findAws, findGitHub, findKube, findRepoFolders, listGitHubRepos, type FoundGroup, type FoundRepo } from './ssot/finders';
 import { RemoteRepoSource } from './ssot/remote';
 import { RepoSource } from './ssot/repo';
-import { Scanner, type ScanPlan, type ScanTarget } from './ssot/scan';
+import { Refresh, type StepEnd, type StepRun } from './refresh';
+import { Scanner, type ScanPlan, type ScanProgress, type ScanTarget } from './ssot/scan';
 import { Store } from './store';
 import { Terminals } from './terminals';
 import type { AgentPlugin, Command, PluginInfo, TerminalOpenParams, WorkKind } from './types';
@@ -128,10 +129,17 @@ async function scanPlan(): Promise<ScanPlan> {
   ].filter((x) => x.n > 0);
   return { targets, owners: rows, later };
 }
+// Each part's progress, for the refresh button while its step runs (J-75).
+let watchScan: ((p: ScanProgress) => void) | null = null;
+let watchDescribe: ((s: DescribeState) => void) | null = null;
+let watchMap: ((s: MapState) => void) | null = null;
 const scanner = new Scanner(catalog, scanPlan, (p) => {
   send({ event: 'scan.progress', params: p });
-  // When the program's reading ends, describing goes on by itself in the background (J-56, 12-21).
-  if (!p.running && p.endedAt) describer.auto();
+  watchScan?.(p);
+  // When the first build's reading ends, the places are described, the map
+  // made and the items described without a press (J-75: the first build goes
+  // on to the map by itself). The refresh button's own reading is that step's.
+  if (!p.running && p.endedAt && !p.byRefresh) refresh.follow();
 });
 
 // The model and effort level each kind of work runs with, among the registered agents.
@@ -147,13 +155,17 @@ const describer = new Describer(
   models,
   () => [...plugins.values()].filter((a) => store.isAttached(a.id)),
   workDir,
-  (s) => send({ event: 'describe.progress', params: s }),
+  (s) => {
+    send({ event: 'describe.progress', params: s });
+    watchDescribe?.(s);
+  },
   // A check of the window (ROYAL_AI_WORK=off from the shell) never runs AI work.
   process.env.ROYAL_AI_WORK === 'off',
 );
 // The map (J-69 ~ J-74): an agent reads each place, a worker decides on the
-// program's candidate lines. The work schedule calls mapWork.auto(); a check
-// (ROYAL_AI_WORK=off) runs no AI unless ROYAL_MAP_WORK=on asks for the map alone.
+// program's candidate lines. The refresh button runs it (J-75); a check
+// (ROYAL_AI_WORK=off) runs no AI unless ROYAL_MAP_WORK=on asks for the map
+// alone, and ROYAL_MAP_WORK=off keeps the map out of a check of something else.
 const mapWork = new MapWork(
   db,
   catalog,
@@ -162,10 +174,74 @@ const mapWork = new MapWork(
   dataDir ? path.join(dataDir, 'map') : path.join(os.tmpdir(), `royal-map-${process.pid}`),
   workDir,
   { browse: bundleFiles('map-browse.md'), sort: bundleFiles('map-sort.md') },
-  (s) => send({ event: 'map.progress', params: s }),
-  process.env.ROYAL_AI_WORK === 'off' && process.env.ROYAL_MAP_WORK !== 'on',
+  (s) => {
+    send({ event: 'map.progress', params: s });
+    watchMap?.(s);
+  },
+  (process.env.ROYAL_AI_WORK === 'off' && process.env.ROYAL_MAP_WORK !== 'on') || process.env.ROYAL_MAP_WORK === 'off',
 );
 mapWork.unfinished();
+
+// The refresh button (J-75 ①): each step over a part Royal has, its progress
+// from that part's own events. A describing step counts what this step
+// described against what is left; a press tries again what failed once in a
+// run (its first describing step), so the second does not ask it again.
+let retriedIn: string | null = null;
+const describeStep = async (items: boolean, r: StepRun): Promise<StepEnd> => {
+  const retry = r.press && retriedIn !== r.runId;
+  if (retry) retriedIn = r.runId;
+  const base = describer.state();
+  const from = items ? base.items.described : base.described;
+  watchDescribe = (s) => {
+    const done = Math.max(0, (items ? s.items.described : s.described) - from);
+    r.note(done, done + (items ? s.items.left : s.left));
+  };
+  try {
+    const end = await describer.run({ items, press: r.press, retry });
+    const failed = describer.state().failed;
+    return failed ? { ...end, note: `못 단 것 ${failed}개(다음 최신화에서 다시)` } : end;
+  } finally {
+    watchDescribe = null;
+  }
+};
+const refresh = new Refresh(
+  db,
+  {
+    // Every source fetched and read again where it changed.
+    fetch: async (r) => {
+      await catalog.readAll((p) => r.note(p.done, p.total, p.name), 4, r.stopped);
+      return { ended: r.stopped() ? 'paused' : 'done' };
+    },
+    // The repos new under the chosen accounts (and the AWS accounts chosen with a role), read.
+    new: async (r) => {
+      watchScan = (p) => r.note(p.done, p.total, p.reading[0] ?? null);
+      try {
+        const p = await scanner.read(r.stopped, true);
+        if (r.stopped() && p.done < p.total) return { ended: 'paused' };
+        return p.failed.length ? { ended: 'done', note: `못 읽은 것 ${p.failed.length}개` } : { ended: 'done' };
+      } finally {
+        watchScan = null;
+      }
+    },
+    places: (r) => describeStep(false, r),
+    // The places new or changed since they were mapped (the map keeps the version it read).
+    map: async (r) => {
+      watchMap = (s) => r.note(s.run.done, s.run.total, s.now[0]?.name ?? null);
+      try {
+        const end = await mapWork.run({ press: r.press });
+        return { ended: end.ended, why: end.why, ...(end.state.failed ? { note: `못 한 곳 ${end.state.failed}개(다음 최신화에서 다시)` } : {}) };
+      } finally {
+        watchMap = null;
+      }
+    },
+    items: (r) => describeStep(true, r),
+    pause: (step) => {
+      if (step === 'map') mapWork.pause();
+      else if (step === 'places' || step === 'items') describer.pause();
+    },
+  },
+  (s) => send({ event: 'refresh.progress', params: s }),
+);
 // The Iris conversation: the agent's own, drawn by Royal, in the work folder
 // the person set. Iris is the front desk: it opens boards and reads how they
 // stand, with Royal's tools only; the boards do the work.
@@ -211,12 +287,10 @@ const button = (v: unknown): (typeof BUTTONS)[number] => {
 // The program's links (repo addresses and image names in deploy documents) are made again at start;
 // links made before because names looked alike go (J-60).
 void catalog.linkDeploys().catch((e: unknown) => console.error(`[ssot] links: ${(e as Error).message}`));
-// Runs left open are closed; whatever is left undescribed goes on by itself
-// (unless the person held it), the places first, then the items inside.
+// Runs left open are closed. Nothing goes on by itself when the app starts
+// (J-75): what is left waits for the refresh button, which says where a run
+// stopped.
 describer.unfinished();
-describer.auto();
-// Sources read again at start (other rules or reader) are described when those reads end.
-void catalog.settled().then(() => describer.auto());
 
 // Checks set ROYAL_FAKE_INSTALL=1: the install step then ends at once and
 // installs nothing.
@@ -261,6 +335,12 @@ function work(w: unknown): WorkKind {
 
 // An optional choice: empty or missing means the agent's own default.
 const optional = (s: unknown): string | undefined => (typeof s === 'string' && s ? s : undefined);
+
+// A time to read from: an ISO time, or the last 24 hours when none or a bad one is given.
+function since(s: unknown): string {
+  const t = typeof s === 'string' ? Date.parse(s) : NaN;
+  return new Date(Number.isNaN(t) ? Date.now() - 86_400_000 : t).toISOString();
+}
 
 function rowId(n: unknown): number {
   if (typeof n !== 'number' || !Number.isInteger(n) || n < 1) throw new Error('bad id');
@@ -321,15 +401,16 @@ const handlers: Record<string, (p: Params) => unknown> = {
   // SSOT: register places, read them again, and show the counts.
   'ssot.kinds': () => catalog.kinds(),
   'ssot.summary': () => catalog.summary(),
-  // A source added or read again: what it brought is described by itself.
+  // A source added or read again: what it brought is described and mapped by
+  // itself (the refresh button's last three steps, J-75).
   'ssot.add': async (p) => {
     const id = await catalog.add(typeof p.kind === 'string' ? p.kind : undefined, text(p.location, 'location'));
-    describer.auto();
+    refresh.follow();
     return id;
   },
   'ssot.read': async (p) => {
     await catalog.read(rowId(p.id));
-    describer.auto();
+    refresh.follow();
   },
   'ssot.detail': (p) => catalog.detail(rowId(p.id)),
   // Every source fetched and read again (the refresh button's first step, J-75): the ones that changed.
@@ -385,6 +466,11 @@ const handlers: Record<string, (p: Params) => unknown> = {
   'scan.start': () => scanner.start(),
   'scan.state': () => scanner.state(),
   // Describing in the background (an AI writes; the program reads and masks).
+  // The refresh button (J-75 ①): how it stands, a press, 이어 하기 and 멈춤.
+  'refresh.state': () => refresh.state(),
+  'refresh.start': () => refresh.start(),
+  'refresh.resume': () => refresh.resume(),
+  'refresh.pause': () => refresh.pause(),
   'describe.state': () => describer.state(),
   // Places only by default; the items inside when asked, for every source or one.
   // The screen's '이어 하기' and '다시': describing goes by itself, so a press only lifts a hold or tries again.
@@ -407,15 +493,28 @@ const handlers: Record<string, (p: Params) => unknown> = {
   'iris.send': (p) => iris.send({ text: typeof p.text === 'string' ? p.text.slice(0, 200_000) : '', images: images(p.images) }),
   'iris.stop': () => iris.stop(),
   'iris.reset': () => iris.reset(),
+  // The model chip of the Iris window: Iris's own model and effort level (and so the next boards').
+  'iris.pick': (p) => iris.setPick({ model: optional(p.model), effort: optional(p.effort) }),
   'iris.answer': (p) => iris.answer(Number(p.id), p.allow === true, answers(p.answers), optional(p.message)),
   // Boards: the list, one board's card, a new board for a request, the buttons, a Raise, approvals.
   'boards.list': () => boards.list(),
   'boards.view': (p) => boards.view(rowId(p.id)),
   'boards.open': (p) => boards.open(text(p.task, 'task').slice(0, 200_000)),
-  'boards.raise': (p) => boards.raise(rowId(p.id), text(p.text, 'text').slice(0, 200_000)),
-  'boards.press': (p) => boards.press(rowId(p.id), button(p.button)),
+  // A Raise and a Call with the person's own plan may carry pictures (the card's box, like the Iris window's).
+  'boards.raise': (p) => boards.raise(rowId(p.id), typeof p.text === 'string' ? p.text.slice(0, 200_000) : '', images(p.images)),
+  'boards.press': (p) =>
+    boards.press(rowId(p.id), button(p.button), {
+      pick: p.pick === 'own' ? 'own' : typeof p.pick === 'number' && Number.isInteger(p.pick) && p.pick > 0 ? p.pick : undefined,
+      text: optional(p.text),
+      note: optional(p.note),
+      images: images(p.images),
+    }),
   'boards.answer': (p) => boards.answer(rowId(p.id), Number(p.ask), p.allow === true, answers(p.answers), optional(p.message)),
   'boards.stop': (p) => boards.stop(rowId(p.id)),
+  // Today's briefing: what the boards reported since a time (the last day when none is given).
+  'boards.news': (p) => boards.reported(since(p.since)),
+  // The model chip on a card: that board's own model and effort level.
+  'boards.pick': (p) => boards.setPick(rowId(p.id), { model: optional(p.model), effort: optional(p.effort) }),
   // The sign-ins of what was chosen on the first-run screen, for the login list.
   'logins.state': () =>
     chosenLogins({
@@ -429,6 +528,10 @@ const handlers: Record<string, (p: Params) => unknown> = {
   'models.window': () => models.window(),
   'models.set': (p) => models.set(work(p.work), text(p.agent, 'agent'), { model: optional(p.model), effort: optional(p.effort) }),
   'models.launch': (p) => models.launch(work(p.work)),
+  'models.permission': (p) => {
+    if (p.mode !== 'auto' && p.mode !== 'manual') throw new Error('bad permission mode');
+    return models.setPermissionMode(p.mode);
+  },
   // MCP servers the agent already has for a folder, names and states only.
   // For step 2, where each hand picks the tools it loads.
   'agent.listMcp': async (p) => {

@@ -1,20 +1,23 @@
 import type { LoginRow } from '../core/types';
 import { call } from './bridge';
-import { $, el } from './dom';
-import { initBoards, openBoardId, openNewBoard, renderBoards } from './board';
-import { initIris, irisEsc, irisFloating, irisSay, irisTakeTask, refreshBrief, setOpen as setIrisOpen } from './iris';
+import { $, el, patch } from './dom';
+import { anyOpen, cardKey, initBoards, openNewBoard, renderBoards, startDay } from './board';
+import { type BriefLogin, finishMorning, initBrief, morningDue, morningOpen, renderMorning, showMorning } from './brief';
+import { initIris, irisEsc, irisSay, refreshBrief, setOpen as setIrisOpen, toggleIris } from './iris';
 import { connect, foundLine, initRegister, isRunning, renderRegister } from './register';
-import { initDescribe, renderDescribe } from './describe';
-import { initIrisMain, irisMainModelChanged, irisMainSend, irisMainShown, renderIrisMain } from './irismain';
+import { initDescribe } from './describe';
+import { closeIrisWindow, initIrisMain, irisMainModelChanged, irisWindowFloating, openIrisWindow, renderIrisMain, setIrisWindowFloating } from './irismain';
 import { modelsShown, renderModels } from './models';
 import { initMap, renderMap } from './map';
+import { closePicker, pickerOpen } from './pickmodel';
+import { initRefresh, pressRefresh, refreshRunning, renderRefresh } from './refresh';
 import { initScan, renderScan, scanShown } from './scan';
 import { initSsot, loadSsot, renderSsot, ssotShown } from './ssot';
 import { busy, down, loadPlugins, onChange, plugins, refreshAll, registered, setRegistered, statusOf, usable, type PluginView } from './state';
-import { initTerminals, openTab, setDock, tabCount, toggleDock } from './terminals';
+import { initTerminals, openTab, setDock, toggleDock } from './terminals';
 import { initBell, renderBellList, toast } from './toasts';
 
-type Pop = 'loginlist' | 'belllist' | null;
+type Pop = 'loginlist' | 'belllist' | 'refreshlist' | null;
 
 let home = '';
 let cwd = '';
@@ -92,8 +95,8 @@ async function unregister(v: PluginView): Promise<void> {
 }
 
 function renderLoginList(): void {
-  const box = $('loginlist');
-  box.replaceChildren();
+  // Drawn aside and laid over what is there (patch): a button under the mouse stays the same button.
+  const box = el('div');
   const head = el('div', 'lh');
   const btns = el('span');
   const again = el('button', 'sb', '다시 확인');
@@ -146,6 +149,7 @@ function renderLoginList(): void {
     row.append(name, el('span', st.cls, st.text), acts);
     box.append(row);
   }
+  patch($('loginlist'), [...box.childNodes]);
 }
 
 function placePop(listId: string, btnId: string): void {
@@ -157,6 +161,11 @@ function setPop(p: Pop): void {
   pop = p;
   $('loginlist').classList.toggle('show', p === 'loginlist');
   $('belllist').classList.toggle('show', p === 'belllist');
+  $('refreshlist').classList.toggle('show', p === 'refreshlist');
+  if (p === 'refreshlist') {
+    renderRefresh();
+    placePop('refreshlist', 'refreshbtn');
+  }
   if (p === 'loginlist') {
     renderLoginList();
     placePop('loginlist', 'loginbtn');
@@ -169,21 +178,24 @@ function setPop(p: Pop): void {
   }
 }
 
+// Laid over what is there (patch): the screen is drawn again at every event,
+// and a button replaced under the mouse loses the click.
 function renderNewSessions(ready: PluginView[]): void {
-  const box = $('newsessions');
-  box.replaceChildren();
   if (ready.length === 0) {
     const b = el('button', undefined, '＋ 세션');
     b.disabled = true;
     b.title = '에이전트를 먼저 등록하세요';
-    box.append(b);
+    patch($('newsessions'), [b]);
     return;
   }
-  for (const v of ready) {
-    const b = button(`ns-${v.id}`, `＋ ${v.name} 세션`, '', () => openSession(v));
-    b.title = `${v.name}로 새 세션`;
-    box.append(b);
-  }
+  patch(
+    $('newsessions'),
+    ready.map((v) => {
+      const b = button(`ns-${v.id}`, `＋ ${v.name} 세션`, '', () => openSession(v));
+      b.title = `${v.name}로 새 세션`;
+      return b;
+    }),
+  );
 }
 
 function render(): void {
@@ -198,32 +210,67 @@ function render(): void {
   $('setup-ssot').hidden = !ssotStep;
   $('setup-models').hidden = !modelStep;
   $('setup-scan').hidden = !scanStep;
-  // With no board open, the main area is Iris, the first screen (J-57). An
-  // open board takes the middle; the floating circle is always there and
-  // opens Iris on top of the board (12-21 사용자: "걔는 걔대로 떠야지").
+  // Iris in her three places (12-21 사용자: "챗봇용이랑 판이 하나도 없을때랑 또
+  // 다른거야"): with no card open, the main area is the Iris window, the first
+  // screen (J-57 ②). With a card open the cards take the middle, and
+  // '＋ 새 작업' opens that window over them. The floating circle is the
+  // chatbot (J-57 ①, iris.ts), there on every screen after the first-run steps.
   $('empty-ready').hidden = true;
   const setup = ready.length === 0 || ssotStep || modelStep || scanStep;
-  const board = openBoardId() !== null;
+  const board = anyOpen();
+  if (!board || setup) setIrisWindowFloating(false);
+  const float = board && !setup && irisWindowFloating();
   document.body.classList.toggle('board-open', board && !setup);
   $('board-main').hidden = setup || !board;
-  $('iris-main').hidden = setup || (board && !irisFloating());
-  $('iris-main').classList.toggle('float', board && irisFloating());
+  $('iris-main').hidden = setup || (board && !float);
+  $('iris-main').classList.toggle('float', float);
   $('fab').hidden = setup;
   if (wasModelStep && !modelStep) irisMainModelChanged();
   wasModelStep = modelStep;
   $('ssot-side').hidden = ready.length === 0;
   $('models-side').hidden = ready.length === 0;
-  $('describe-side').hidden = ready.length === 0;
+  // The refresh button (J-75): with an agent to describe and map.
+  $('refreshbtn').hidden = ready.length === 0;
   renderRegister();
   renderSsot();
   renderMap();
   renderModels();
   renderScan();
-  renderDescribe();
+  renderRefresh();
+  // The refresh button's steps show only while it runs.
+  if (pop === 'refreshlist' && !refreshRunning()) setPop(null);
   renderBoards();
   renderIrisMain();
   renderNewSessions(ready);
   refreshBrief();
+  renderMorning();
+  // Today's greeting, once a day, when the first-run steps are done.
+  if (!setup) showMorning((how, picks) => void beginDay(how, picks));
+}
+
+// How the day starts, from the greeting: the boards Iris picked, or the cards of last time.
+async function beginDay(how: 'start' | 'last', picks: number[]): Promise<void> {
+  const n = await startDay(how, picks);
+  const msg =
+    how === 'last'
+      ? `지난번 열어 둔 판 ${n}개를 그 자리 그대로 열었습니다.`
+      : n
+        ? `하루를 시작했습니다. 추천대로 내 차례 판 ${n}개를 열었습니다.`
+        : '하루를 시작했습니다. 지금 내 차례인 판이 없습니다.';
+  // The line goes to the chatbot (a number on the circle); no toast over what the person just pressed.
+  irisSay(`${msg} 오늘 브리핑은 대화창 맨 위에서 다시 펼쳐 볼 수 있습니다.`);
+}
+
+// The briefing's sign-ins: the agents and what was chosen on the first-run screen.
+function briefLogins(): BriefLogin[] {
+  const agents = registered().map((v): BriefLogin => {
+    const st = statusOf(v);
+    return { name: v.name, state: st.cls === 'ok' ? 'ok' : st.cls === 'bad' ? 'out' : 'wait', left: st.text, login: () => startConnect(v) };
+  });
+  const tools = loginRows.map(
+    (r): BriefLogin => ({ name: r.name, state: r.state === 'ok' ? 'ok' : r.state === 'out' ? 'out' : 'wait', left: r.state === 'ok' ? '로그인됨' : r.state === 'out' ? '로그아웃' : '모름', login: r.login ? () => void loginTo(r) : undefined }),
+  );
+  return [...agents, ...tools];
 }
 
 function openSession(v: PluginView): void {
@@ -238,8 +285,14 @@ function wireNewTask(input: HTMLInputElement): void {
   input.addEventListener('keydown', (e) => {
     if (e.key !== 'Enter' || e.isComposing) return;
     const text = input.value.trim();
-    if (!text) return;
     input.value = '';
+    // Shift+Enter writes on at length in the Iris window (the mockup's long writing).
+    if (e.shiftKey) {
+      e.preventDefault();
+      openIrisWindow(text);
+      return;
+    }
+    if (!text) return;
     // A new task opens a board of its own (12-21 사용자: Iris is the first screen only).
     void openNewBoard(text);
   });
@@ -275,18 +328,16 @@ async function init(): Promise<void> {
   initMap();
   initScan();
   initDescribe();
+  initRefresh();
   initIrisMain();
-  initBoards();
-  initIris({
-    summary: () => {
-      // Green when everything is signed in, red when anything is not (12-21, the person).
-      const n = signedOut();
-      const count = registered().length;
-      return [`에이전트 ${count} · `, el('span', count === 0 || busy() ? 'wait' : n ? 'bad' : 'ok', '로그인'), ` · 내 차례 0 · 터미널 ${tabCount()}`];
-    },
-  });
+  // Today's greeting still to come: the cards of last time wait behind it.
+  initBoards(morningDue());
+  initBrief({ logins: briefLogins });
+  initIris();
   onChange(render);
 
+  // 최신화: a press starts it (or goes on where it stopped); while it runs, its steps and 멈춤.
+  $('refreshbtn').onclick = () => (refreshRunning() ? setPop(pop === 'refreshlist' ? null : 'refreshlist') : void pressRefresh());
   $('termbtn').onclick = () => toggleDock();
   $('termhide').onclick = () => setDock(false);
   $('loginbtn').onclick = () => setPop(pop === 'loginlist' ? null : 'loginlist');
@@ -301,26 +352,54 @@ async function init(): Promise<void> {
   const top = $<HTMLInputElement>('hn-in');
   wireNewTask(top);
   wireNewTask($<HTMLInputElement>('center-in'));
-  $('hn-big').onclick = () => top.focus();
-  $('newhand').onclick = () => top.focus();
+  // '＋ 새 작업' opens the Iris window (over the cards when one is open); ⤢ takes what was typed there.
+  $('hn-big').onclick = () => {
+    const t = top.value.trim();
+    top.value = '';
+    openIrisWindow(t);
+  };
+  $('newhand').onclick = () => openIrisWindow();
 
   document.addEventListener('mousedown', (e) => {
     const t = e.target as HTMLElement;
-    if (pop && !t.closest('#loginlist, #belllist, #loginbtn, #bellbtn')) setPop(null);
+    if (pop && !t.closest('#loginlist, #belllist, #refreshlist, #loginbtn, #bellbtn, #refreshbtn')) setPop(null);
   });
   document.addEventListener('keydown', (e) => {
     const t = e.target as HTMLElement;
     // Keys typed into a terminal belong to the program running there (Esc stops the agent).
     if (t.closest('.tpane')) return;
-    const typing = t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable;
+    // A box for words (a choice's round button is not one: its arrows are its own).
+    const choice = t instanceof HTMLInputElement && (t.type === 'radio' || t.type === 'checkbox');
+    const typing = (t.tagName === 'INPUT' && !choice) || t.tagName === 'TEXTAREA' || t.isContentEditable;
     if (e.key === 'Escape') {
-      if (pop) setPop(null);
-      else irisEsc();
+      if (e.defaultPrevented) return;
+      if (pickerOpen()) closePicker();
+      else if (pop) setPop(null);
+      else if (morningOpen()) finishMorning('start');
+      else if (irisEsc()) return;
+      else if (irisWindowFloating() && anyOpen()) closeIrisWindow();
       return;
     }
-    if (!typing && (e.key === 'n' || e.key === 'N') && !e.metaKey && !e.ctrlKey && !e.altKey) {
+    if (typing || e.metaKey || e.ctrlKey || e.altKey || e.isComposing) return;
+    // The chosen card's keys (board.ts cardKey): 1 · 2 · 3 · 4 press Call · Raise ·
+    // Check · Fold, ↑ ↓ go through its options. Only with the keys on the page or
+    // on the cards, not in a menu, the greeting or another window.
+    const onCards = t === document.body || !!t.closest('#board-main');
+    const arrow = e.key === 'ArrowUp' || e.key === 'ArrowDown';
+    if (onCards && !pickerOpen() && !morningOpen() && !(arrow && choice) && ['1', '2', '3', '4', 'ArrowUp', 'ArrowDown'].includes(e.key) && cardKey(e.key)) {
+      // The key is used: no digit goes into a box it opened, the page does not scroll.
+      e.preventDefault();
+      return;
+    }
+    if (choice) return;
+    if (e.key === 'n' || e.key === 'N') {
       e.preventDefault();
       top.focus();
+    }
+    // I: the chatbot (the mockup's key).
+    if (e.key === 'i' || e.key === 'I') {
+      e.preventDefault();
+      toggleIris();
     }
   });
 

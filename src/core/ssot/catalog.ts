@@ -543,14 +543,15 @@ export class Catalog {
   // button (J-75): a read reads only what changed when the part can tell.
   // Says how far it is, and returns the sources whose version changed. A
   // source that fails is left as it was (its error goes to the log only).
-  async readAll(progress: (p: { done: number; total: number; name: string | null }) => void = () => undefined, atOnce = 4): Promise<number[]> {
+  // Once stop() says so (the person held the refresh), no source is begun.
+  async readAll(progress: (p: { done: number; total: number; name: string | null }) => void = () => undefined, atOnce = 4, stop: () => boolean = () => false): Promise<number[]> {
     const rows = this.db.prepare('SELECT id, name, version FROM sources ORDER BY id').all() as unknown as { id: number; name: string; version: string | null }[];
     const changed: number[] = [];
     let done = 0;
     let next = 0;
     progress({ done, total: rows.length, name: null });
     const worker = async (): Promise<void> => {
-      while (next < rows.length) {
+      while (next < rows.length && !stop()) {
         const r = rows[next++]!;
         try {
           await this.read(r.id);

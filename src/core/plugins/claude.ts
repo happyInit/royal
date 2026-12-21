@@ -106,6 +106,7 @@ interface CliModel {
   displayName?: string;
   supportsEffort?: boolean;
   supportedEffortLevels?: string[];
+  supportsAutoMode?: boolean;
 }
 
 // Claude Code's list as the model window's rows: its 'default' row is one of
@@ -280,6 +281,14 @@ export class ClaudePlugin extends CliAgent implements AgentPlugin {
     };
   }
 
+  // Whether the model the arguments name (the agent's default when none) takes auto mode, by Claude Code's own list.
+  private async takesAutoMode(modelArgs: string[]): Promise<boolean> {
+    const i = modelArgs.indexOf('--model');
+    const model = i === -1 ? 'default' : modelArgs[i + 1];
+    const list = await this.listModels().catch(() => null);
+    return !!list?.find((m) => m.value === model)?.supportsAutoMode;
+  }
+
   private listed: { path: string; at: number; models: CliModel[] } | null = null;
   private listing: Promise<CliModel[] | null> | null = null;
 
@@ -380,6 +389,13 @@ export class ClaudePlugin extends CliAgent implements AgentPlugin {
     const inst = await this.current();
     const args = ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--include-partial-messages'];
     if (opts.resume) args.push('--resume', opts.resume);
+    // Auto mode (code.claude.com/docs/en/permission-modes): a classifier
+    // reviews each call; reads and edits in the folder run, risky calls are
+    // blocked, rules and hooks come first, and after repeated blocks it asks
+    // again (Royal's approval tool). Only for a model Claude Code says takes
+    // it; otherwise, or when its list cannot be read, it asks each time
+    // (a -p run with no mode starts in Manual).
+    if (opts.permissionMode === 'auto' && (await this.takesAutoMode(opts.modelArgs))) args.push('--permission-mode', 'auto');
     if (opts.ask) args.push('--mcp-config', opts.ask.mcpConfig, '--permission-prompt-tool', opts.ask.tool);
     const load = opts.royalOnly ? frontArgs(opts.royalOnly) : loadArgs(opts.tools);
     return { file: inst.path, args: [...args, ...load.args, '--append-system-prompt', [sessionNote(opts.name), opts.instructions].filter(Boolean).join('\n\n'), ...opts.modelArgs], cwd: opts.cwd, env: { ...(await userEnv()), ...load.env } };

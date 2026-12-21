@@ -46,7 +46,7 @@ repo('deploys', {
   'apps/worker.yaml': deploy('shop-api-worker', 'registry.example.invalid/team/shop-api:2.0'),
 });
 
-const p = spawn(electron, ['.', `--smoke-shot=${join(out, 'royal.png')}`], { env: { ...process.env, HOME: home, ROYAL_SMOKE_DATA: data, ROYAL_SMOKE_LINKS: repos }, stdio: ['ignore', 'pipe', 'inherit'] });
+const p = spawn(electron, ['.', `--smoke-shot=${join(out, 'royal.png')}`], { env: { ...process.env, HOME: home, ROYAL_SMOKE_DATA: data, ROYAL_SMOKE_LINKS: repos, ROYAL_MAP_WORK: 'off' }, stdio: ['ignore', 'pipe', 'inherit'] });
 p.stdout.on('data', (d) => {
   for (const line of String(d).split('\n')) if (line.startsWith('smoke')) console.log(line);
 });

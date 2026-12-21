@@ -51,9 +51,16 @@ function startCore(dataDir = data, extraEnv = {}) {
   let nextId = 1;
   // How many of each event the core sent (what the screen is told).
   const events = new Map();
+  // The refresh button's steps in the order the screen was told them, and the most each one counted.
+  const refreshSteps = [];
+  const refreshTotals = {};
   createInterface({ input: proc.stdout }).on('line', (line) => {
     const msg = JSON.parse(line);
     if (msg.event) events.set(msg.event, (events.get(msg.event) ?? 0) + 1);
+    if (msg.event === 'refresh.progress' && msg.params.running) {
+      if (refreshSteps.at(-1) !== msg.params.step) refreshSteps.push(msg.params.step);
+      refreshTotals[msg.params.step] = Math.max(refreshTotals[msg.params.step] ?? 0, msg.params.total);
+    }
     if (msg.event || !pending.has(msg.id)) return;
     const { resolve, reject } = pending.get(msg.id);
     pending.delete(msg.id);
@@ -72,6 +79,8 @@ function startCore(dataDir = data, extraEnv = {}) {
     },
     log: () => log,
     events: (name) => events.get(name) ?? 0,
+    refreshSteps: () => [...refreshSteps],
+    refreshTotals: () => ({ ...refreshTotals }),
   };
 }
 
@@ -670,11 +679,13 @@ try {
             '  exit 0',
             'fi',
             `for a in "$@"; do printf '[%s]' "$a"; done >> '${rec}/args'; echo >> '${rec}/args'`,
+            `printf '[%s]\\n' "$ENABLE_CLAUDEAI_MCP_SERVERS" >> '${rec}/connectors'`,
             `pwd -P >> '${rec}/cwd'`,
             'input=$(cat)',
             `printf '%s\\n=====\\n' "$input" >> '${rec}/prompts'`,
             'case "$input" in',
             `  *"# 레포: broken"*) echo '{"type":"result","subtype":"error_during_execution","is_error":true,"result":"","total_cost_usd":0}';;`,
+            `  *"# 레포: slow-"*) sleep 2; echo '${JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: ANSWER, total_cost_usd: 0.5, usage: { input_tokens: 100, output_tokens: 20 } })}';;`,
             `  "# 파일:"*) echo '${JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: '{"1": "시험용 배포", "2": "시험용 배포", "3": "시험용 배포"}', total_cost_usd: 0.25, usage: { input_tokens: 200, output_tokens: 10 } })}';;`,
             `  *) echo '${JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: ANSWER, total_cost_usd: 0.5, usage: { input_tokens: 100, output_tokens: 20, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 } })}';;`,
             'esac',
@@ -704,40 +715,65 @@ try {
         const ops = repo('gitops', { 'apps/payments.yaml': 'apiVersion: argoproj.io/v1alpha1\nkind: Application\nmetadata:\n  name: payments\nspec:\n  source:\n    repoURL: https://github.com/team/svc-a.git\n', 'apps/worker.yaml': 'apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: svc-a-worker\nspec:\n  template:\n    spec:\n      containers:\n        - name: w\n          image: busybox:1\n', 'apps/svc-a.yaml': `apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: svc-a\n  namespace: shop\nspec:\n  template:\n    spec:\n      containers:\n        - name: app\n          image: registry.example.invalid/team/svc-a:1.0\n---\napiVersion: v1\nkind: Secret\nmetadata:\n  name: svc-a-key\ndata:\n  password: ${SECRETMARK}\n` });
         const broken = repo('broken', { 'README.md': '# broken\n' });
 
+        // The map is checked on its own (map-check): kept out here, so its step says why it did not run.
+        const descEnv = { HOME: home, ROYAL_MAP_WORK: 'off' };
         await core.stop();
-        core = startCore(dataD, { HOME: home });
+        core = startCore(dataD, descEnv);
         await core.call('plugins.attach', { plugin: 'claude' });
         await core.call('models.set', { work: 'simple', agent: 'claude', model: 'haiku', effort: 'low' });
         const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
         const runsNow = () => (existsSync(join(rec, 'args')) ? readFileSync(join(rec, 'args'), 'utf8').trim().split('\n').length : 0);
+        // Until the refresh button and describing both rest.
         const settle = async () => {
           await sleep(1500);
-          for (let i = 0; i < 150 && (st = await core.call('describe.state')).running; i++) await sleep(100);
+          for (let i = 0; i < 200; i++) {
+            const r = await core.call('refresh.state');
+            st = await core.call('describe.state');
+            if (!r.running && !st.running && !st.starting) break;
+            await sleep(100);
+          }
         };
-        // Held first ('멈춤', kept), so the three sources come in before describing starts.
-        await core.call('describe.pause');
+        // Nothing runs when the app starts (J-75): no refresh, no run.
+        await sleep(1000);
+        const r0 = await core.call('refresh.state');
+        expect('at start nothing runs by itself (no refresh, no run)', `${r0.running} ${r0.step} ${r0.lastAt} ${runsNow()}`, 'false null null 0');
+        // The refresh held first ('멈춤', kept), so the three sources come in before anything runs.
+        await core.call('refresh.pause');
         for (const d of [svc, ops, broken]) await core.call('ssot.add', { kind: 'repo', location: d });
+        await sleep(500);
         let st = await core.call('describe.state');
         expect('places before describing (one per repo)', `${st.places} ${st.described} ${st.left}`, '3 0 3');
-        expect('held: nothing runs by itself', `${st.held} ${runsNow()}`, 'true 0');
-        // '이어 하기': the places. The items inside wait for the map (rules and code reading) to be made first (J-64).
-        await core.call('describe.start');
+        expect('held: an added source starts nothing', `${(await core.call('refresh.state')).held} ${runsNow()}`, 'true 0');
+        // A press (최신화): every step in order, each saying how far it is; the
+        // map is off in this check, so its step says why and the items go on after it.
+        let seen = core.refreshSteps().length;
+        await core.call('refresh.start');
         await settle();
-        expect('described · left · failed', `${st.described} ${st.left} ${st.failed}`, '2 1 1');
-        expect('the items inside wait for the map', `${st.running} ${st.held} ${st.itemsWait} ${st.items.total} ${st.items.left}`, 'false false true 3 3');
-        expect('summary counts the descriptions (2 places)', (await core.call('ssot.summary')).totals.described, 2);
+        const r1 = await core.call('refresh.state');
+        expect('a press goes through its steps in order', core.refreshSteps().slice(seen).join(' '), 'fetch new places map items');
+        expect('each step and how it went', r1.steps.map((x) => `${x.step}:${x.state}`).join(' '), 'fetch:done new:done places:done map:missed items:done');
+        expect('a step that could not run says why', r1.steps.find((x) => x.step === 'map').why, '점검 중이라 AI로 지도를 만들지 않습니다.');
+        expect('how far a step is goes to the screen (fetch: every source)', core.refreshTotals().fetch, 3);
+        expect('a press ends with when it went through, nothing held', `${r1.running} ${r1.step} ${typeof r1.lastAt} ${r1.held}`, 'false null string false');
+        // A place that failed is left, and the places step says so (the next press tries it again).
+        expect('described · left · what the places step left', `${st.described} ${st.left} ${r1.steps.find((x) => x.step === 'places').note}`, '2 1 못 단 것 1개(다음 최신화에서 다시)');
+        expect('the items inside follow the places, not waiting for the map', `${st.running} ${st.held} ${st.items.total} ${st.items.left}`, 'false false 3 0');
+        expect('summary counts the descriptions (2 places, 3 items)', (await core.call('ssot.summary')).totals.described, 5);
         // svc-a: an app whose source is svc-a's address and a workload running svc-a's image, both
         // confirmed by the document. A workload that only has svc-a in its name is not linked (J-60).
         expect('links: only those a deploy document confirms', `${st.links.confirmed} ${st.links.confirmedPlaces} ${st.links.places}`, '2 1 1');
         expect('places with no item of their own (code repos)', st.empty, 2);
-        expect('weekly usage at the start and now', `${st.week.start} ${st.week.now} ${st.weekStop}`, '20 23 70');
-        // Three runs (one failed at no cost) cost 1 in all and moved the week 3%: a run costs 1/3, a percent 1/3, one place left.
-        expect('estimate from what was measured', `${st.estimate.basis} ${st.estimate.percent?.toFixed(2)}`, 'measured 1.00');
+        // Each describing step reads the week when it starts: the items step began at 23.
+        expect('weekly usage at the start and now (the last step)', `${st.week.start} ${st.week.now} ${st.weekStop}`, '23 23 70');
+        // Three place runs (one failed at no cost) cost 1 and three file cards 0.25 each; the week
+        // moved 3% during the places and not after: a place run costs 1/3, a percent 1.75/3, one place left.
+        expect('estimate from what was measured', `${st.estimate.basis} ${st.estimate.percent?.toFixed(2)}`, 'measured 0.57');
         const args = readFileSync(join(rec, 'args'), 'utf8').trim().split('\n');
-        expect('one run per place, none about links', args.length, 3);
+        expect('one run per place and one per file of items (three), none about links', args.length, 6);
         const a0 = args[0];
         expect('headless, JSON answer, one turn', a0.startsWith('[-p][--output-format][json][--max-turns][1]'), true);
         expect('no tools, no MCP servers, not kept, nobody to ask', ['[--tools][]', '[--strict-mcp-config]', '[--no-session-persistence]', '[--permission-prompts][none]'].every((x) => a0.includes(x)), true);
+        expect('no claude.ai connector is fetched either', [...new Set(readFileSync(join(rec, 'connectors'), 'utf8').trim().split('\n'))].join(' '), '[false]');
         expect('messages from other sessions are refused', a0.includes('[--settings][{"crossSessionInbound":"refuse"}]'), true);
         expect('the simple-work model and effort', a0.includes('[--model][haiku][--effort][low]'), true);
         const cwds = [...new Set(readFileSync(join(rec, 'cwd'), 'utf8').trim().split('\n'))];
@@ -758,25 +794,23 @@ try {
         const wrong = links.find((l) => l.evidence === 'repo');
         await core.call('ssot.cutLink', { from: wrong.from, to: wrong.to });
         expect('a cut link is gone', (await core.call('ssot.links', { source: svcId })).length, 1);
-        // The map made (the map work marks it, J-60 2): at the next start the failed place is
-        // tried once more by itself, and the items inside go on by themselves, one run per file.
+        // After a restart nothing goes on by itself (J-75); a press tries the failed place once more.
         await core.stop();
-        {
-          const { DatabaseSync } = await import('node:sqlite');
-          const db = new DatabaseSync(join(dataD, 'royal.db'));
-          db.prepare("INSERT INTO settings (key, value) VALUES ('map.ready', '1')").run();
-          db.close();
-        }
-        core = startCore(dataD, { HOME: home });
+        core = startCore(dataD, descEnv);
         await settle();
-        expect('after a restart with the map: the failed place once more, then the items inside', `${runsNow()} ${st.described} ${st.left} ${st.items.described} ${st.itemsWait}`, '7 2 1 3 false');
+        const r2 = await core.call('refresh.state');
+        expect('after a restart nothing runs by itself; when it went through is kept', `${runsNow()} ${r2.running} ${r2.lastAt === r1.lastAt}`, '6 false true');
+        await core.call('refresh.start');
+        await settle();
+        expect('a press tries the failed place once more, nothing else', `${runsNow()} ${st.described} ${st.left} ${st.items.described}`, '7 2 1 3');
         const fileCards = readFileSync(join(rec, 'prompts'), 'utf8');
         expect('a file card: the file, the repo’s description, the item', fileCards.includes('# 파일: gitops/apps/svc-a.yaml') && fileCards.includes('레포 설명: 시험용 서비스') && fileCards.includes('## 1. Deployment shop/svc-a'), true);
         expect('a Secret document in the same file never handed over', fileCards.includes(SECRETMARK) || fileCards.includes('svc-a-key'), false);
         // The links are counted from what is stored.
         expect('after a restart: links counted from what is stored', st.links.confirmed, 1);
         expect('a cut link is not made again when links are made at start', (await core.call('ssot.links', { source: svcId })).map((l) => l.evidence).sort().join(' '), 'image');
-        // A source added is described by itself: its place, then its file (27 items in two cards).
+        // A source added is described by itself (the refresh's last three steps,
+        // not a press): its place, then its file (27 items in two cards).
         // Names alone link nothing (J-60): 27 workloads named many-w1 ... many-w27 run another image.
         const workload = (i) => `apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: many-w${i}\nspec:\n  template:\n    spec:\n      containers:\n        - name: w\n          image: busybox:1\n`;
         const many = repo('many', { 'README.md': '# many\n' });
@@ -784,8 +818,12 @@ try {
         let before = runsNow();
         const told = core.events('ssot.changed');
         const describedBefore = (await core.call('ssot.summary')).totals.described;
+        const lastBeforeAdd = (await core.call('refresh.state')).lastAt;
+        seen = core.refreshSteps().length;
         for (const d of [many, ops2]) await core.call('ssot.add', { kind: 'repo', location: d });
         await settle();
+        const r3 = await core.call('refresh.state');
+        expect('an added source follows: places, map, items, and is no press', `${core.refreshSteps().slice(seen).slice(0, 3).join(' ')} ${r3.pressed} ${r3.lastAt === lastBeforeAdd}`, 'places map items false true');
         const srcOf = async (name) => (await core.call('ssot.summary')).sources.find((x) => x.name === name);
         const manyId = (await srcOf('many')).id;
         expect('names alone link nothing', `${(await core.call('ssot.links', { source: manyId })).length} ${(await srcOf('many')).linksConfirmed}`, '0 0');
@@ -812,13 +850,17 @@ try {
           db.close();
         }
         before = runsNow();
-        core = startCore(dataD, { HOME: home });
+        core = startCore(dataD, descEnv);
         await settle();
         // Links are made again at start in the background: waited for, up to ten seconds.
         for (let i = 0; i < 50 && (await core.call('ssot.links', { source: manyId })).length > 0; i++) await sleep(200);
         expect('an old link by name is gone after a restart', (await core.call('ssot.links', { source: manyId })).length, 0);
-        // At the next start what is left goes on by itself: the broken place again, and the 22 items in one card (3 answered).
-        expect('after a restart, what is left goes on by itself', `${runsNow() - before} ${await ops2Left()}`, '2 19');
+        // After a restart nothing goes on by itself; a press goes on with what is
+        // left: the broken place again, and the 22 items in one card (3 answered).
+        expect('after a restart nothing goes on by itself', `${runsNow() - before} ${await ops2Left()}`, '0 22');
+        await core.call('refresh.start');
+        await settle();
+        expect('a press goes on with what is left', `${runsNow() - before} ${await ops2Left()}`, '2 19');
         const openRuns = async () => {
           const { DatabaseSync } = await import('node:sqlite');
           const db = new DatabaseSync(join(dataD, 'royal.db'), { readOnly: true });
@@ -835,20 +877,48 @@ try {
         await core.call('ssot.add', { kind: 'repo', location: ops3 });
         await settle();
         expect('stopped for the week: why, and no run', `${st.blocked?.includes('이번 주 사용량이 75%라 멈췄습니다(70%에서 멈춤)')} ${runsNow() - before}`, 'true 0');
-        // The person holds it: kept after a restart, nothing starts by itself; '이어 하기' goes on.
+        const r4 = await core.call('refresh.state');
+        expect('the steps that stopped for the week say why', `${r4.steps.map((x) => `${x.step}:${x.state}`).join(' ')} ${r4.steps.find((x) => x.step === 'places').why?.includes('75%')}`, 'places:missed map:missed items:missed true');
+        // The person holds the refresh (멈춤): kept after a restart, nothing starts
+        // by itself; quick presses of 최신화 start one run (a row per phase), not one each.
         rmSync(join(rec, 'usage-high'));
-        await core.call('describe.pause');
+        await core.call('refresh.pause');
         await core.stop();
-        core = startCore(dataD, { HOME: home });
+        core = startCore(dataD, descEnv);
         await settle();
-        expect('held after a restart: nothing runs by itself', `${st.held} ${runsNow() - before}`, 'true 0');
-        // Quick presses of '이어 하기' start one run (a row per phase), not one each, and leave nothing open.
+        expect('held after a restart: nothing runs by itself', `${(await core.call('refresh.state')).held} ${runsNow() - before}`, 'true 0');
         const rowsBefore = (await openRuns()).all;
-        await Promise.all([1, 2, 3].map(() => core.call('describe.start')));
+        await Promise.all([1, 2, 3].map(() => core.call('refresh.start')));
         await settle();
         const after3 = await openRuns();
-        expect('three quick presses: one run, nothing left open', `${after3.all - rowsBefore <= 2} ${after3.open} ${st.held}`, 'true 0 false');
+        expect('three quick presses: one run, nothing left open', `${after3.all - rowsBefore <= 2} ${after3.open} ${(await core.call('refresh.state')).held}`, 'true 0 false');
         expect('the held source is described after going on', (await srcOf('ops3')).toDescribe, 0);
+        // 멈춤 in the middle of a step: the step ends its runs going and stops,
+        // held, and says where; after a restart it is still there and nothing ran;
+        // 이어 하기 goes on from that step, not from the first.
+        await core.call('refresh.pause');
+        for (const nm of ['slow-a', 'slow-b', 'slow-c']) await core.call('ssot.add', { kind: 'repo', location: repo(nm, { 'README.md': `# ${nm}\n` }) });
+        const lastBeforeSlow = (await core.call('refresh.state')).lastAt;
+        await core.call('refresh.start');
+        for (let i = 0; i < 100 && (await core.call('refresh.state')).step !== 'places'; i++) await sleep(50);
+        await sleep(500);
+        await core.call('refresh.pause');
+        await settle();
+        const r7 = await core.call('refresh.state');
+        expect('멈춤 in a step: it stops there, held, and says where', `${r7.running} ${r7.held} ${r7.step} ${r7.steps.map((x) => x.state).join(',')}`, 'false true places done,done,paused,wait,wait');
+        const leftAtPause = st.left;
+        before = runsNow();
+        await core.stop();
+        core = startCore(dataD, descEnv);
+        await settle();
+        const r8 = await core.call('refresh.state');
+        expect('after a restart: still held at that step, nothing ran', `${r8.held} ${r8.step} ${r8.steps.find((x) => x.step === 'places').state} ${runsNow() - before} ${st.left === leftAtPause}`, 'true places paused 0 true');
+        seen = core.refreshSteps().length;
+        await core.call('refresh.resume');
+        await settle();
+        const r9 = await core.call('refresh.state');
+        expect('이어 하기 goes on from that step, not from the first', core.refreshSteps().slice(seen).join(' '), 'places map items');
+        expect('then it has gone through: when, nothing held, the places left only the broken one', `${r9.step} ${r9.held} ${r9.lastAt !== lastBeforeSlow} ${st.left}`, 'null false true 1');
       } finally {
         rmSync(descRoot, { recursive: true, force: true });
       }
