@@ -121,6 +121,11 @@ const SORT_PLACES = AT_ONCE;
 // Only told apart and counted; the answer itself is never logged.
 const LIMITED = /rate[ _-]?limit|usage limit|limit reached|\b429\b|overloaded|\b529\b/i;
 const failKind = (r: WorkResult): string => (LIMITED.test(r.text) ? 'limited' : (r.error ?? 'failed'));
+// A run a limit turned away is asked again after a wait that doubles each
+// time in a row (1 minute, then 2, 4 ... up to 15), at most LIMIT_TRIES times.
+const LIMIT_WAIT = Math.max(10, Number(process.env.ROYAL_MAP_LIMIT_WAIT_MS) || 60_000);
+const LIMIT_WAIT_MAX = 15 * 60_000;
+const LIMIT_TRIES = 5;
 const BROWSE_MS = 12 * 60_000;
 const CARD_MS = 4 * 60_000;
 const BROWSE_TURNS = 45;
@@ -309,6 +314,9 @@ export class MapWork {
   private gate = new Gate(AT_ONCE);
   private tried = 0;
   private sinceUsage = 0;
+  // A limit turned a run away: no run starts before this time (all runs wait together).
+  private coolUntil = 0;
+  private limitedInRow = 0;
   private readonly running = new Map<string, { source: number; name: string; step: MapStep }>();
   // The work going now, to wait for (the refresh button's flow, J-75).
   private working: Promise<void> | null = null;
@@ -481,6 +489,8 @@ export class MapWork {
     this.paused = false;
     this.tried = 0;
     this.sinceUsage = 0;
+    this.coolUntil = 0;
+    this.limitedInRow = 0;
     this.emit(this.state());
     await this.readWeek(agent, true);
     if (this.weekFull()) {
@@ -565,35 +575,49 @@ export class MapWork {
   }
 
   // One AI run through the gate, counted; the week is read now and then.
+  // Until the wait a limit set is over (or the work is held or blocked).
+  private async cooled(): Promise<void> {
+    for (let w = this.coolUntil - Date.now(); w > 0 && !this.stopped(); w = this.coolUntil - Date.now()) await new Promise((r) => setTimeout(r, Math.min(w, 2_000)));
+  }
+
   private async ask(agent: AgentPlugin, cmd: Command, input: string, ms: number, run: number): Promise<{ r: WorkResult; turns: number }> {
-    const out = await this.gate.run(async () => {
-      const t = Date.now();
-      try {
-        return await runCmd(cmd, input, ms);
-      } finally {
-        this.st.spent.ms += Date.now() - t;
+    for (let attempt = 1; ; attempt++) {
+      const out = await this.gate.run(async () => {
+        await this.cooled();
+        const t = Date.now();
+        try {
+          return await runCmd(cmd, input, ms);
+        } finally {
+          this.st.spent.ms += Date.now() - t;
+        }
+      });
+      const r = agent.readWork!(out.stdout);
+      const { turns, apiMs, outTokens } = runInfo(out.stdout);
+      this.st.spent.calls++;
+      this.st.spent.turns += turns;
+      this.st.spent.costUsd += r.costUsd ?? 0;
+      this.st.spent.apiMs += apiMs;
+      this.st.spent.outTokens += outTokens;
+      this.db.prepare('UPDATE map_runs SET calls = calls + 1, turns = turns + ?, cost_usd = cost_usd + ?, tokens = tokens + ? WHERE id = ?').run(turns, r.costUsd ?? 0, r.tokens ?? 0, run);
+      if (!r.ok && failKind(r) === 'limited') {
+        // Every run waits, longer each time in a row; this one is asked again.
+        this.st.spent.limited++;
+        this.limitedInRow++;
+        this.coolUntil = Math.max(this.coolUntil, Date.now() + Math.min(LIMIT_WAIT_MAX, LIMIT_WAIT * 2 ** (this.limitedInRow - 1)));
+        if (attempt < LIMIT_TRIES && !this.stopped()) continue;
+      } else if (r.ok) this.limitedInRow = 0;
+      this.tried++;
+      if (!r.ok) {
+        this.st.failed++;
+        if (this.tried >= FIRST_FAILS && this.st.failed === this.tried && this.st.spent.costUsd === 0 && this.st.spent.limited === 0) this.st.blocked = '지도 만들기가 잇달아 실패해 멈췄습니다. 에이전트 로그인을 확인해 주세요.';
       }
-    });
-    const r = agent.readWork!(out.stdout);
-    const { turns, apiMs, outTokens } = runInfo(out.stdout);
-    this.tried++;
-    this.st.spent.calls++;
-    this.st.spent.turns += turns;
-    this.st.spent.costUsd += r.costUsd ?? 0;
-    this.st.spent.apiMs += apiMs;
-    this.st.spent.outTokens += outTokens;
-    this.db.prepare('UPDATE map_runs SET calls = calls + 1, turns = turns + ?, cost_usd = cost_usd + ?, tokens = tokens + ? WHERE id = ?').run(turns, r.costUsd ?? 0, r.tokens ?? 0, run);
-    if (!r.ok) {
-      this.st.failed++;
-      if (failKind(r) === 'limited') this.st.spent.limited++;
-      if (this.tried >= FIRST_FAILS && this.st.failed === this.tried && this.st.spent.costUsd === 0) this.st.blocked = '지도 만들기가 잇달아 실패해 멈췄습니다. 에이전트 로그인을 확인해 주세요.';
+      if (++this.sinceUsage >= USAGE_EVERY) {
+        this.sinceUsage = 0;
+        await this.readWeek(agent, false);
+        this.weekFull();
+      }
+      return { r, turns };
     }
-    if (++this.sinceUsage >= USAGE_EVERY) {
-      this.sinceUsage = 0;
-      await this.readWeek(agent, false);
-      this.weekFull();
-    }
-    return { r, turns };
   }
 
   private openRun(place: Place, step: MapStep): number {

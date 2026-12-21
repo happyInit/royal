@@ -68,6 +68,13 @@ process.stdin.on('end', () => {
     const first = files[0];
     done({ summary: '시험용 레포', parts: [{ path: path.dirname(first) + '/', what: '시험용 폴더', place: '', file: first, line: 1, quote: fs.readFileSync(first, 'utf8').split('\\n')[0] }], links, followed: ['시험'], unknown: [] });
   } else if (input.startsWith('# 가려낼 것:')) {
+    // The first card is turned away once by a limit, as a busy plan does.
+    const limited = rec + '/limited';
+    if (!fs.existsSync(limited)) {
+      fs.writeFileSync(limited, '1');
+      console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: true, num_turns: 1, result: 'API Error: 429 rate_limit_error', total_cost_usd: 0, usage: { input_tokens: 0, output_tokens: 0 } }));
+      return;
+    }
     const n = [...input.matchAll(/^## 묶음 (\\d+) · /gm)].map((m) => m[1]);
     // The first card is answered keyed by example (one key too many), as a model sometimes does.
     const once = rec + '/keyed-past';
@@ -114,7 +121,7 @@ const svc = repo('svc-a', {
   'src/client.test.ts': "const fake = 'payments-api';\n",
 });
 
-const proc = spawn(electron, ['dist/core/main.js'], { env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', ROYAL_DATA_DIR: data, HOME: home, ROYAL_AI_WORK: '', ROYAL_MAP_WORK: '' }, stdio: ['pipe', 'pipe', 'pipe'] });
+const proc = spawn(electron, ['dist/core/main.js'], { env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', ROYAL_DATA_DIR: data, HOME: home, ROYAL_AI_WORK: '', ROYAL_MAP_WORK: '', ROYAL_MAP_LIMIT_WAIT_MS: '300' }, stdio: ['pipe', 'pipe', 'pipe'] });
 let log = '';
 proc.stderr.on('data', (d) => (log += String(d)));
 const pending = new Map();
@@ -149,6 +156,7 @@ try {
   let st = ran.state;
   expect('run waits for the end, says how it ended and counts this start', `${ran.ended} ${st.running} ${st.run.done}/${st.run.total}`, 'done false 4/4');
   expect('both steps done for both places, nothing blocked', `${st.places.browsed}/${st.places.total} ${st.places.sorted}/${st.places.total} ${st.blocked}`, '2/2 2/2 null');
+  expect('a run a limit turned away waited and was asked again (counted, not failed)', `${st.spent.limited} ${st.failed}`, '1 0');
   expect('nothing left to do', (await call('map.jobs')).length, 0);
   expect('a second run has nothing to do (only what changed is mapped again)', (await call('map.run')).state.run, { done: 0, total: 0 });
   // The refresh button's way (J-75): read everything again, then map only what changed.
