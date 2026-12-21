@@ -1,0 +1,93 @@
+# Royal
+
+여러 AI 에이전트 세션에 일을 맡기고, 결정은 사람이 단계마다 버튼으로 내리는 데스크톱 작업 앱입니다. 아직 만드는 중인 개인 프로젝트입니다.
+
+[English](#english)
+
+## 왜 만들었나
+
+AI 에이전트 세션을 여러 개 띄워 일하다 보니 같은 불편이 되풀이됐습니다.
+
+- 세션마다 따로 물어 와서 결정할 것이 한꺼번에 몰립니다.
+- 시스템이 어떻게 생겼는지, 지난번에 무엇을 정했는지를 일할 때마다 다시 찾습니다.
+- 글로만 정해 둔 규칙은 세션이 길어지면 빠뜨립니다.
+
+진행 표, 세션 사이 메시지, 점검표를 손으로 맞춰 쓰던 방식을 앱 하나로 굳히려고 만들었습니다.
+
+## 추구하는 것
+
+- **결정은 사람이, 정리는 앱이.** 일을 단계(Preflop → Flop → Turn → River → Showdown)로 나누고, 일의 중요도만큼만 묻습니다. 추천과 근거를 함께 보여 주고, 사람은 버튼(Call · Raise · Check · Fold)으로 고릅니다. 결정을 대신하지 않고, 결정할 자리와 근거를 정리합니다.
+- **기억은 앱이 쥔다.** 레포와 문서에서 프로젝트의 사실(SSOT)을 모아 두고, 에이전트가 일할 때 바로 꺼내 쓰게 합니다.
+- **규칙은 프로그램이 지킨다.** 단계 순서 같은 규칙을 AI의 기억에 맡기지 않고 코드와 버튼이 지킵니다.
+- **에이전트는 바꿔 끼운다.** 앱이 위에 있고 에이전트는 부품입니다. 지금은 Claude Code를 먼저 붙였습니다. 앱은 깔려 있는 에이전트를 실행만 하고, 에이전트의 로그인 정보를 받거나 저장하지 않습니다.
+- **특정 일에 묶지 않는다.** 만든 사람은 인프라 일에 쓰지만, 누구나 자기 프로젝트에 맞춰 쓸 수 있게 만듭니다.
+
+## 지금 되는 것
+
+- 에이전트 등록, 세션, 터미널
+- 이 컴퓨터의 레포를 찾아 등록하고, AI가 레포마다 설명을 다는 것
+- 대장 AI Iris와 이야기하는 창
+- 판(board): 일 하나에 에이전트 세션 하나, 단계와 버튼
+- 레포 사이의 연결을 읽어 만드는 지도(시험 중)
+
+아직 초기라 자주 바뀝니다. 화면은 한국어뿐이고 macOS에서만 써 봤습니다.
+
+## 실행
+
+Node.js와 Claude Code가 깔려 있어야 합니다.
+
+```
+npm install
+npm start
+```
+
+## 라이선스
+
+[MIT](LICENSE)
+
+---
+
+## English
+
+Royal is a desktop app for handing work to several AI agent sessions while a person makes the decisions, one button at each stage. It is a personal project and still early.
+
+### Why
+
+Working with many agent sessions at once kept running into the same problems.
+
+- Each session asks on its own, so decisions pile up all at once.
+- How the system is laid out and what was decided last time get looked up again for every piece of work.
+- Rules that exist only as text get dropped as a session grows long.
+
+Royal turns the hand-kept status table, messages between sessions and checklists into one app.
+
+### What it aims for
+
+- **People decide, the app prepares.** Work is split into stages (Preflop → Flop → Turn → River → Showdown), and the app asks only as much as the work's importance calls for. It shows a recommendation with its reasons, and the person answers with a button (Call · Raise · Check · Fold). It does not decide for you.
+- **The app holds the memory.** It gathers a project's facts (the SSOT) from repositories and documents, so an agent can use them without searching again.
+- **The program keeps the rules.** Rules such as the order of stages live in code and buttons, not in an AI's memory.
+- **Agents are parts.** The app sits above the agent, and agents can be swapped. Claude Code comes first. The app only runs the agent you have installed, and it does not take or store the agent's login.
+- **Not tied to one kind of work.** Its author uses it for infrastructure work, and it is built so anyone can fit it to their own project.
+
+### What works now
+
+- Registering an agent, sessions, a terminal
+- Finding the repositories on this computer, and AI-written descriptions for each
+- A window for talking with Iris, the lead AI
+- Boards: one agent session per piece of work, with stages and buttons
+- A map built by reading how repositories connect (in testing)
+
+It changes often. The interface is in Korean only, and it has been used only on macOS.
+
+### Run
+
+You need Node.js and Claude Code installed.
+
+```
+npm install
+npm start
+```
+
+### License
+
+[MIT](LICENSE)
