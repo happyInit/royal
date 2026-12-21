@@ -129,6 +129,72 @@ const MIGRATIONS: string[] = [
      kind TEXT NOT NULL,
      text TEXT NOT NULL
    );`,
+  // 12. The map (지도, J-69 ~ J-74): what each place holds and what it leans
+  //     on, found by reading it the way a person taking it over would. Each
+  //     line keeps its evidence (file, line, the line as it was), where it
+  //     came from (origin: 'doc' a document says · 'file' seen in a file ·
+  //     'ai' an AI decided on that line · 'shape' decided for the lines of the
+  //     same shape) and when it was checked, at which version. A run is one
+  //     step for one place: 'browse' (an agent reads it) or 'sort' (a worker
+  //     decides on the program's candidate lines).
+  `CREATE TABLE map_runs (
+     id INTEGER PRIMARY KEY,
+     source_id INTEGER NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
+     step TEXT NOT NULL,
+     version TEXT,
+     started_at TEXT NOT NULL,
+     ended_at TEXT,
+     state TEXT NOT NULL,
+     error TEXT,
+     agent TEXT,
+     model TEXT,
+     calls INTEGER NOT NULL DEFAULT 0,
+     turns INTEGER NOT NULL DEFAULT 0,
+     cost_usd REAL NOT NULL DEFAULT 0,
+     tokens INTEGER NOT NULL DEFAULT 0,
+     masked INTEGER NOT NULL DEFAULT 0,
+     asked INTEGER NOT NULL DEFAULT 0,
+     yes INTEGER NOT NULL DEFAULT 0,
+     no INTEGER NOT NULL DEFAULT 0,
+     unsure INTEGER NOT NULL DEFAULT 0,
+     summary TEXT,
+     notes TEXT,
+     week_start REAL,
+     week_end REAL
+   );
+   CREATE TABLE map_parts (
+     id INTEGER PRIMARY KEY,
+     source_id INTEGER NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
+     path TEXT NOT NULL,
+     what TEXT NOT NULL,
+     place TEXT NOT NULL DEFAULT '',
+     part TEXT NOT NULL,
+     line INTEGER NOT NULL,
+     quote TEXT NOT NULL,
+     origin TEXT NOT NULL,
+     checked_at TEXT NOT NULL,
+     version TEXT
+   );
+   CREATE TABLE map_lines (
+     id INTEGER PRIMARY KEY,
+     source_id INTEGER NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
+     from_item INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+     to_item INTEGER REFERENCES items(id) ON DELETE CASCADE,
+     to_name TEXT NOT NULL,
+     to_count INTEGER NOT NULL DEFAULT 0,
+     rel TEXT NOT NULL,
+     part TEXT NOT NULL,
+     line INTEGER NOT NULL,
+     quote TEXT NOT NULL,
+     origin TEXT NOT NULL,
+     at TEXT NOT NULL DEFAULT '',
+     why TEXT NOT NULL DEFAULT '',
+     checked_at TEXT NOT NULL,
+     version TEXT
+   );
+   CREATE INDEX map_lines_from ON map_lines (from_item);
+   CREATE INDEX map_lines_to ON map_lines (to_item);
+   CREATE INDEX map_lines_source ON map_lines (source_id, origin);`,
 ];
 
 export function openDb(file: string | null): DatabaseSync {

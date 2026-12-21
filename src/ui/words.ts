@@ -3,6 +3,7 @@
 // particle depends on the word before it.
 const SSOT = 'SSOT';
 const LINK = '배포 연결';
+const MAP = '지도';
 
 export const W = {
   ssot: SSOT,
@@ -20,4 +21,11 @@ export const W = {
   // A repo's link to the deploy documents that run it (J-55): a document names
   // the repo's address or runs an image named like it. Never by name (J-60).
   link: LINK,
+  // The map (J-74): what each item leans on and what leans on it, each line
+  // with its evidence and where it came from.
+  map: MAP,
+  mapFind: `${MAP}에서 항목 이름으로 찾기`,
+  leansOn: '기대는 것',
+  leanedOn: '기대어 오는 것',
+  origin: { doc: '문서가 말함', file: '파일에서 확인', ai: 'AI가 읽고 정함', shape: '같은 모양으로 정함', program: '배포 문서로 확인' },
 } as const;

@@ -360,3 +360,27 @@ button.ssot-total:hover { border-color: var(--muted); }
 /* Iris on top of an open board, when the floating circle is pressed */
 .irismain.float { position: fixed; right: 22px; bottom: 100px; width: 460px; height: min(640px, 72vh); max-width: none; margin: 0; padding: 8px 12px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 12px 32px rgba(0,0,0,.3); z-index: 40; }
 .irismain.float .imchip { max-width: 230px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* The map in the SSOT window (J-74): its line, finding an item, an item's card. */
+.mapbox { margin-top: 10px; text-align: left; font-size: 12.5px; }
+.mapline { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; padding: 8px 10px; background: var(--panel); border: 1px solid var(--line); border-radius: 2px; }
+.mapline .mapnum { flex: 1 1 auto; min-width: 0; }
+.mapwarn { flex-basis: 100%; color: var(--muted); font-size: 11.5px; }
+#map-find { display: block; width: 100%; margin-top: 6px; box-sizing: border-box; }
+.mapfound { display: block; width: 100%; text-align: left; padding: 4px 10px; background: none; border: 0; border-bottom: 1px solid var(--line); color: var(--fg); font: inherit; font-size: 12px; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mapfound:hover { background: var(--panel); }
+.mapcard { margin-top: 8px; padding: 8px 10px; background: var(--panel); border: 1px solid var(--line); border-radius: 2px; }
+.maphead { display: flex; gap: 10px; align-items: baseline; }
+.maphead b { flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.maphead .mapmeta { flex: 1 1 auto; }
+.mapdesc { margin-top: 4px; }
+.mapsec { margin-top: 10px; font-weight: 600; }
+.mapl { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 2px 8px; align-items: baseline; padding: 3px 0; border-bottom: 1px solid var(--line); }
+.mapl.in { grid-template-columns: minmax(0, 1fr) auto auto; }
+.mapl .mapend { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
+button.mapend { background: none; border: 0; padding: 0; color: var(--fg); font: inherit; cursor: pointer; text-decoration: underline; text-decoration-color: var(--line); }
+.mapl .maprel { white-space: nowrap; color: var(--muted); }
+.mapmeta { color: var(--muted); font-size: 11px; white-space: nowrap; }
+.mapev { grid-column: 1 / -1; color: var(--muted); font-size: 11px; font-family: ui-monospace, monospace; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mapl.shape .mapend, .mapl.ai .mapend { color: var(--fg); }
+

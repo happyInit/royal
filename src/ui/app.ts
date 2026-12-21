@@ -7,6 +7,7 @@ import { connect, foundLine, initRegister, isRunning, renderRegister } from './r
 import { initDescribe, renderDescribe } from './describe';
 import { initIrisMain, irisMainModelChanged, irisMainSend, irisMainShown, renderIrisMain } from './irismain';
 import { modelsShown, renderModels } from './models';
+import { initMap, renderMap } from './map';
 import { initScan, renderScan, scanShown } from './scan';
 import { initSsot, loadSsot, renderSsot, ssotShown } from './ssot';
 import { busy, down, loadPlugins, onChange, plugins, refreshAll, registered, setRegistered, statusOf, usable, type PluginView } from './state';
@@ -215,6 +216,7 @@ function render(): void {
   $('describe-side').hidden = ready.length === 0;
   renderRegister();
   renderSsot();
+  renderMap();
   renderModels();
   renderScan();
   renderDescribe();
@@ -270,6 +272,7 @@ async function init(): Promise<void> {
   initTerminals({ onChange: refreshBrief });
   initRegister({ home });
   initSsot();
+  initMap();
   initScan();
   initDescribe();
   initIrisMain();

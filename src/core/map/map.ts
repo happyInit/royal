@@ -1,0 +1,866 @@
+// The map (지도, J-60 · J-69 ~ J-74): what each place holds and what it leans
+// on, made the way an agent that takes over a repo works (12-21 사용자: "너가 일을
+// 맡았을 때 어떻게하나를 생각해보고 그 흐름대로").
+//   browse (1 ~ 3): an agent reads the place's documents, compares them with
+//     what the program counted, opens samples and follows one to the end. It
+//     gets three file tools (list, search, open) and nothing else, inside a
+//     folder holding only what the program may hand over, through the net (J-74 2).
+//   sort (4): the program finds the lines where another item's name is
+//     written; a worker without tools decides on them, once per name in code
+//     and once per shape elsewhere (J-74 1). Only then is a line drawn.
+// Every line keeps its evidence (file, line, the line as it was), where it came
+// from and when it was checked. Places holding items go first, so the basic
+// map shows early (J-74 4). What the agents are told is bundle text
+// (map-browse.md, map-sort.md), never code. The program finds and checks; an
+// AI decides; nothing is linked because names look alike alone (J-60).
+import { spawn } from 'node:child_process';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import type { DatabaseSync } from 'node:sqlite';
+import { MAP_READY, WEEK_STOP } from '../ai/describe';
+import { net } from '../ai/net';
+import { inTx } from '../db';
+import type { WorkModels } from '../models';
+import type { Catalog } from '../ssot/catalog';
+import type { AgentPlugin, Command, WorkResult } from '../types';
+import * as P from './prep';
+
+export type MapStep = 'browse' | 'sort';
+// doc: a document says · file: seen in a file · ai: an AI decided on that
+// line · shape: decided for the lines of the same shape · program: a deploy
+// document names the repo (the program's own links, catalog.linkDeploys).
+export type MapOrigin = 'doc' | 'file' | 'ai' | 'shape' | 'program';
+
+export interface MapJob {
+  source: number;
+  name: string;
+  step: MapStep;
+  config: boolean;
+}
+
+export interface MapState {
+  running: boolean;
+  // The person held it: kept across restarts, so nothing starts by itself.
+  held: boolean;
+  blocked: string | null;
+  // Places the map reads (those holding items: config), and how far each step is.
+  places: { total: number; config: number; browsed: number; sorted: number; configBrowsed: number; configSorted: number };
+  // What runs now.
+  now: { source: number; name: string; step: MapStep }[];
+  // The lines drawn, by where they came from; those whose other end is a
+  // name in several places, none nearer (unresolved), or outside the SSOT.
+  lines: { total: number; doc: number; file: number; ai: number; shape: number; several: number; outside: number };
+  parts: number;
+  failed: number;
+  // This start by the agent's own count.
+  spent: { calls: number; turns: number; costUsd: number; masked: number };
+  week: { start: number | null; now: number | null; resetsAt: string | null };
+  weekStop: number;
+  agent: string | null;
+  model: string | null;
+  startedAt?: string;
+  endedAt?: string;
+}
+
+export interface MapEnd {
+  id: number | null;
+  kind: string;
+  name: string;
+  where: string;
+  part: string;
+}
+
+export interface MapLine {
+  id: number;
+  // The item at the other end; null when the name is in several places (count)
+  // or is nothing in the SSOT (outside).
+  other: MapEnd | null;
+  name: string;
+  count: number;
+  rel: string;
+  origin: MapOrigin;
+  at: string;
+  why: string;
+  evidence: { where: string; part: string; line: number; quote: string } | null;
+  checkedAt: string | null;
+  version: string | null;
+}
+
+export interface MapItem {
+  item: MapEnd & { id: number; source: number; description: string | null; generated: boolean };
+  // For a place: what the reading agent said it is and how it is laid out.
+  place: { summary: string | null; checkedAt: string | null; version: string | null; parts: { path: string; what: string; place: string; part: string; line: number; quote: string; origin: MapOrigin }[] } | null;
+  // What this item leans on, and what leans on it.
+  out: MapLine[];
+  in: MapLine[];
+  outTotal: number;
+  inTotal: number;
+}
+
+const AT_ONCE = 3;
+// Places side by side in a sort step (their cards share the AT_ONCE runs).
+const SORT_PLACES = 2;
+const BROWSE_MS = 12 * 60_000;
+const CARD_MS = 4 * 60_000;
+const BROWSE_TURNS = 45;
+const PER_CARD = 30;
+const HELD = 'map.held';
+const FIRST_FAILS = 3;
+const USAGE_EVERY = 10;
+const LIST_MAX = 200;
+
+// Runs a command with text on stdin. Neither the text nor the answer is ever logged.
+function runCmd(cmd: Command, input: string, ms: number): Promise<{ code: number | null; stdout: string }> {
+  return new Promise((resolve, reject) => {
+    const p = spawn(cmd.file, cmd.args, { cwd: cmd.cwd, env: cmd.env, stdio: ['pipe', 'pipe', 'ignore'] });
+    let out = '';
+    const timer = setTimeout(() => {
+      p.kill('SIGTERM');
+      reject(new Error('timed out'));
+    }, ms);
+    p.stdout.on('data', (c: Buffer) => {
+      if (out.length < 8 << 20) out += c.toString('utf8');
+    });
+    p.on('error', (e) => {
+      clearTimeout(timer);
+      reject(e);
+    });
+    p.on('close', (code) => {
+      clearTimeout(timer);
+      resolve({ code, stdout: out });
+    });
+    p.stdin.on('error', () => undefined);
+    p.stdin.end(input);
+  });
+}
+
+// The run that reads a place's folder: the agent's own headless work command
+// (no MCP server, no session kept, nothing waits for a person, no messages
+// from other sessions), with three file tools instead of none, confined to the
+// folder it starts in (--restricted: no settings files are read, so a repo's
+// own settings and hooks never apply, and file tools stay in the working
+// folder; code.claude.com/docs/en/cli-reference), with room for several turns
+// and no claude.ai connectors. Until the agent plugin offers such a run itself
+// (asked of its owner), only the Claude plugin's command is taken, and only
+// when it has every flag this relies on.
+export function readOnlyCommand(cmd: Command, agent: string, turns: number): Command {
+  if (agent !== 'claude') throw new Error('this agent cannot read for the map');
+  const a = [...cmd.args];
+  const tools = a.indexOf('--tools');
+  const max = a.indexOf('--max-turns');
+  const need = ['--strict-mcp-config', '--no-session-persistence', '--permission-prompts'];
+  if (a[0] !== '-p' || tools === -1 || a[tools + 1] !== '' || max === -1 || need.some((f) => !a.includes(f))) throw new Error('unexpected work command');
+  a[tools + 1] = 'Read,Grep,Glob';
+  a[max + 1] = String(turns);
+  a.splice(1, 0, '--restricted');
+  return { ...cmd, args: a, env: { ...cmd.env, ENABLE_CLAUDEAI_MCP_SERVERS: 'false' } };
+}
+
+// The one JSON object in an answer; anything around it is dropped. The
+// object is found by its braces (strings minded), so words around it that
+// hold braces do no harm; a comma left before a closing brace is forgiven.
+export function jsonIn(text: string): Record<string, unknown> | null {
+  const parse = (s: string): Record<string, unknown> | null => {
+    for (const t of [s, s.replace(/,\s*([}\]])/g, '$1')]) {
+      try {
+        const o = JSON.parse(t) as unknown;
+        if (o && typeof o === 'object' && !Array.isArray(o)) return o as Record<string, unknown>;
+      } catch {
+        // try the next way
+      }
+    }
+    return null;
+  };
+  for (let a = text.indexOf('{'); a !== -1; a = text.indexOf('{', a + 1)) {
+    let depth = 0;
+    let quoted = false;
+    for (let i = a; i < text.length; i++) {
+      const c = text[i];
+      if (quoted) {
+        if (c === '\\') i++;
+        else if (c === '"') quoted = false;
+      } else if (c === '"') quoted = true;
+      else if (c === '{') depth++;
+      else if (c === '}' && --depth === 0) {
+        const o = parse(text.slice(a, i + 1));
+        if (o) return o;
+        break;
+      }
+    }
+  }
+  const a = text.indexOf('{');
+  const b = text.lastIndexOf('}');
+  return a !== -1 && b > a ? parse(text.slice(a, b + 1)) : null;
+}
+
+const str = (v: unknown, max = 300): string => (typeof v === 'string' ? v.trim().replace(/\s+/g, ' ').slice(0, max) : '');
+const arr = (v: unknown): Record<string, unknown>[] => (Array.isArray(v) ? v.filter((x): x is Record<string, unknown> => !!x && typeof x === 'object') : []);
+const int = (v: unknown): number | null => (typeof v === 'number' && Number.isInteger(v) ? v : typeof v === 'string' && /^\d+$/.test(v) ? Number(v) : null);
+
+function turnsOf(stdout: string): number {
+  try {
+    const o = JSON.parse(stdout.trim().split('\n').pop() ?? '') as { num_turns?: unknown };
+    return typeof o.num_turns === 'number' ? o.num_turns : 0;
+  } catch {
+    return 0;
+  }
+}
+
+// Text of a bundle file: the last bundle that has it wins.
+function bundleText(files: string[]): string {
+  let out = '';
+  for (const f of files) {
+    try {
+      const t = fs.readFileSync(f, 'utf8').trim();
+      if (t) out = t;
+    } catch {
+      // a bundle without this file
+    }
+  }
+  return out;
+}
+
+// At most n at once.
+class Gate {
+  private waiting: (() => void)[] = [];
+  constructor(private free: number) {}
+  async run<T>(fn: () => Promise<T>): Promise<T> {
+    if (this.free > 0) this.free--;
+    else await new Promise<void>((r) => this.waiting.push(r));
+    try {
+      return await fn();
+    } finally {
+      const next = this.waiting.shift();
+      if (next) next();
+      else this.free++;
+    }
+  }
+}
+
+type Place = ReturnType<Catalog['mapPlaces']>[number];
+
+interface Decision {
+  v: 'yes' | 'no' | 'unsure';
+  to: number | 'many' | null;
+  ex: number;
+  rel: string;
+  at: string;
+  why: string;
+}
+
+const VERDICT: Record<string, Decision['v']> = { 가리킨다: 'yes', 아니다: 'no', 모르겠다: 'unsure' };
+
+export function parseDecisions(text: string, n: number): Map<number, Decision> {
+  const o = jsonIn(text);
+  const out = new Map<number, Decision>();
+  if (!o) return out;
+  for (let k = 1; k <= n; k++) {
+    const d = o[String(k)] as Record<string, unknown> | undefined;
+    if (!d || typeof d !== 'object') continue;
+    const v = VERDICT[str(d.v)];
+    if (!v) continue;
+    const to = str(d.to) === '여럿' ? 'many' : int(d.to);
+    out.set(k, { v, to, ex: int(d.ex) ?? 1, rel: str(d.rel, 40), at: str(d.at, 40), why: str(d.why, 200) });
+  }
+  return out;
+}
+
+interface NewLine {
+  from: number;
+  to: number | null;
+  name: string;
+  count: number;
+  rel: string;
+  part: string;
+  line: number;
+  quote: string;
+  origin: MapOrigin;
+  at: string;
+  why: string;
+}
+
+export class MapWork {
+  private st: MapState;
+  private starting = false;
+  private paused = false;
+  private weekStopUntil: number | null = null;
+  private weekTimer: ReturnType<typeof setTimeout> | null = null;
+  private gate = new Gate(AT_ONCE);
+  private tried = 0;
+  private sinceUsage = 0;
+  private readonly running = new Map<string, { source: number; name: string; step: MapStep }>();
+
+  constructor(
+    private readonly db: DatabaseSync,
+    private readonly catalog: Catalog,
+    private readonly models: WorkModels,
+    private readonly agents: () => AgentPlugin[],
+    // Where the reading agents' folders go (one per place, removed after its read).
+    private readonly dir: string,
+    // Royal's empty work folder: the sorting runs and /usage run there.
+    private readonly workDir: string,
+    // Bundle files with what the agents are told (a later bundle replaces it).
+    private readonly texts: { browse: string[]; sort: string[] },
+    private readonly emit: (s: MapState) => void,
+    private readonly off = false,
+  ) {
+    this.st = {
+      running: false, held: false, blocked: null,
+      places: { total: 0, config: 0, browsed: 0, sorted: 0, configBrowsed: 0, configSorted: 0 },
+      now: [], lines: { total: 0, doc: 0, file: 0, ai: 0, shape: 0, several: 0, outside: 0 }, parts: 0, failed: 0,
+      spent: { calls: 0, turns: 0, costUsd: 0, masked: 0 }, week: { start: null, now: null, resetsAt: null }, weekStop: WEEK_STOP, agent: null, model: null,
+    };
+  }
+
+  // ---- What is left, and running it (for the work schedule: J-74).
+
+  // What the map still has to do, in the order it does it: places holding
+  // items first, each step for all of them, then the other places. A step is
+  // done for a place at the version last read; a new version makes it again.
+  jobs(): MapJob[] {
+    const places = this.catalog.mapPlaces();
+    const done = new Set((this.db.prepare("SELECT source_id, step, version FROM map_runs WHERE state = 'done'").all() as unknown as { source_id: number; step: string; version: string }[]).map((r) => `${r.source_id}:${r.step}:${r.version}`));
+    const out: MapJob[] = [];
+    for (const config of [true, false])
+      for (const step of ['browse', 'sort'] as const)
+        for (const p of places) if (p.config === config && !done.has(`${p.id}:${step}:${p.version}`)) out.push({ source: p.id, name: p.name, step, config });
+    return out;
+  }
+
+  state(): MapState {
+    this.st.held = this.held();
+    const places = this.catalog.mapPlaces();
+    const done = this.db.prepare("SELECT source_id, step, version FROM map_runs WHERE state = 'done'").all() as unknown as { source_id: number; step: string; version: string }[];
+    const has = (p: Place, step: MapStep): boolean => done.some((d) => d.source_id === p.id && d.step === step && d.version === p.version);
+    this.st.places = {
+      total: places.length,
+      config: places.filter((p) => p.config).length,
+      browsed: places.filter((p) => has(p, 'browse')).length,
+      sorted: places.filter((p) => has(p, 'sort')).length,
+      configBrowsed: places.filter((p) => p.config && has(p, 'browse')).length,
+      configSorted: places.filter((p) => p.config && has(p, 'sort')).length,
+    };
+    const by = this.db.prepare('SELECT origin, count(*) AS n FROM map_lines GROUP BY origin').all() as unknown as { origin: string; n: number }[];
+    const n = (o: string): number => by.find((x) => x.origin === o)?.n ?? 0;
+    const open = this.db.prepare('SELECT sum(CASE WHEN to_count > 1 THEN 1 ELSE 0 END) AS several, sum(CASE WHEN to_count <= 1 THEN 1 ELSE 0 END) AS outside FROM map_lines WHERE to_item IS NULL').get() as unknown as { several: number | null; outside: number | null };
+    this.st.lines = { total: by.reduce((a, x) => a + x.n, 0), doc: n('doc'), file: n('file'), ai: n('ai'), shape: n('shape'), several: open.several ?? 0, outside: open.outside ?? 0 };
+    this.st.parts = (this.db.prepare('SELECT count(*) AS n FROM map_parts').get() as unknown as { n: number }).n;
+    this.st.now = [...this.running.values()];
+    return this.st;
+  }
+
+  // Runs left going when the app closed are closed as stopped; the steps go again.
+  unfinished(): void {
+    this.db.prepare("UPDATE map_runs SET state = 'stopped', ended_at = started_at WHERE state = 'running'").run();
+  }
+
+  pause(): MapState {
+    this.setHeld(true);
+    if (this.st.running) this.paused = true;
+    this.emit(this.state());
+    return this.st;
+  }
+
+  // Lifts a hold and goes on with what is left.
+  resume(): Promise<MapState> {
+    this.setHeld(false);
+    if (!this.st.running && !this.starting) this.weekStopUntil = null;
+    return this.start();
+  }
+
+  // Goes on by itself with what is left (for the work schedule to call):
+  // not while held, in a week stopped for usage, or while running.
+  auto(): void {
+    if (this.held() || this.st.running || this.starting) return;
+    if (this.weekStopUntil !== null && Date.now() < this.weekStopUntil) return;
+    if (!this.jobs().length) return;
+    void this.start();
+  }
+
+  private held(): boolean {
+    return this.db.prepare('SELECT 1 FROM settings WHERE key = ?').get(HELD) !== undefined;
+  }
+
+  private setHeld(on: boolean): void {
+    if (on) this.db.prepare("INSERT INTO settings (key, value) VALUES (?, '1') ON CONFLICT (key) DO NOTHING").run(HELD);
+    else this.db.prepare('DELETE FROM settings WHERE key = ?').run(HELD);
+  }
+
+  // Runs what is left (or only the given places), in the background. Returns at once.
+  async start(opts: { sources?: number[] } = {}): Promise<MapState> {
+    if (this.st.running || this.starting) {
+      this.paused = false;
+      this.emit(this.state());
+      return this.state();
+    }
+    this.starting = true;
+    try {
+      return await this.begin(opts);
+    } finally {
+      this.starting = false;
+      this.emit(this.state());
+    }
+  }
+
+  private async begin(opts: { sources?: number[] }): Promise<MapState> {
+    this.st.blocked = null;
+    if (this.off) {
+      this.st.blocked = '점검 중이라 AI로 지도를 만들지 않습니다.';
+      return this.state();
+    }
+    let launch: { agent: string; args: string[] };
+    try {
+      launch = await this.models.launch('simple');
+    } catch {
+      this.st.blocked = '모델을 고를 수 있는 에이전트가 없습니다.';
+      return this.state();
+    }
+    const agent = this.agents().find((a) => a.id === launch.agent);
+    if (!agent?.workCommand || !agent.readWork) {
+      this.st.blocked = '이 에이전트는 화면 없이 일을 돌리지 못합니다.';
+      return this.state();
+    }
+    // A place's own deploy items (the program's links) are self, not pointers: made first.
+    await this.catalog.linkDeploys();
+    this.relink();
+    const only = opts.sources ? new Set(opts.sources) : null;
+    const jobs = this.jobs().filter((j) => !only || only.has(j.source));
+    if (!jobs.length) return this.state();
+    Object.assign(this.st, {
+      running: true, failed: 0, agent: agent.id,
+      model: launch.args.includes('--model') ? (launch.args[launch.args.indexOf('--model') + 1] ?? null) : null,
+      spent: { calls: 0, turns: 0, costUsd: 0, masked: 0 }, startedAt: new Date().toISOString(), endedAt: undefined,
+      week: { start: null, now: null, resetsAt: null },
+    });
+    this.paused = false;
+    this.tried = 0;
+    this.sinceUsage = 0;
+    this.emit(this.state());
+    await this.readWeek(agent, true);
+    if (this.weekFull()) {
+      this.st.running = false;
+      return this.state();
+    }
+    void this.work(agent, launch.args, jobs);
+    return this.state();
+  }
+
+  private stopped(): boolean {
+    return this.paused || this.st.blocked !== null;
+  }
+
+  private async work(agent: AgentPlugin, args: string[], jobs: MapJob[]): Promise<void> {
+    // Steps in order (places with items first); places side by side within one.
+    const groups: MapJob[][] = [];
+    for (const j of jobs) {
+      const last = groups[groups.length - 1];
+      if (last && last[0]!.step === j.step && last[0]!.config === j.config) last.push(j);
+      else groups.push([j]);
+    }
+    try {
+      for (const group of groups) {
+        if (this.stopped()) break;
+        const index = P.buildIndex(this.indexRows());
+        const places = new Map(this.catalog.mapPlaces().map((p) => [p.id, p]));
+        let next = 0;
+        const worker = async (): Promise<void> => {
+          while (!this.stopped() && next < group.length) {
+            const job = group[next++]!;
+            const place = places.get(job.source);
+            if (!place) continue;
+            const key = `${job.source}:${job.step}`;
+            this.running.set(key, { source: job.source, name: job.name, step: job.step });
+            this.emit(this.state());
+            try {
+              if (job.step === 'browse') await this.browse(agent, args, place, index);
+              else await this.sort(agent, args, place, index);
+            } finally {
+              this.running.delete(key);
+              this.emit(this.state());
+            }
+          }
+        };
+        const width = group[0]!.step === 'browse' ? AT_ONCE : SORT_PLACES;
+        await Promise.all(Array.from({ length: Math.min(width, group.length) }, worker));
+      }
+    } finally {
+      await this.readWeek(agent, false);
+      this.st.running = false;
+      this.paused = false;
+      this.st.endedAt = new Date().toISOString();
+      // The map is made once every place had both steps: the items inside are described then (J-64).
+      if (!this.jobs().length) this.db.prepare("INSERT INTO settings (key, value) VALUES (?, '1') ON CONFLICT (key) DO NOTHING").run(MAP_READY);
+      this.emit(this.state());
+    }
+  }
+
+  // Lines a reading agent drew whose other end was not one item are tried
+  // again, by the program only: a place added since, or a name that an
+  // address now resolves. Returns how many found their item.
+  relink(): number {
+    const rows = this.db.prepare("SELECT id, source_id, from_item, to_name, part FROM map_lines WHERE to_item IS NULL AND origin IN ('doc', 'file')").all() as unknown as { id: number; source_id: number; from_item: number; to_name: string; part: string }[];
+    if (!rows.length) return 0;
+    const index = P.buildIndex(this.indexRows());
+    const own = new Map(this.catalog.mapPlaces().map((p) => [p.id, p.item]));
+    let n = 0;
+    inTx(this.db, () => {
+      const set = this.db.prepare('UPDATE map_lines SET to_item = ?, to_count = ? WHERE id = ?');
+      for (const r of rows) {
+        const ts = P.lookup(index, r.to_name).filter((t) => t.id !== r.from_item && t.id !== own.get(r.source_id));
+        const t = P.nearest(r.source_id, r.part, ts);
+        if (t) n++;
+        set.run(t?.id ?? null, t ? 0 : ts.length, r.id);
+      }
+    });
+    return n;
+  }
+
+  // One AI run through the gate, counted; the week is read now and then.
+  private async ask(agent: AgentPlugin, cmd: Command, input: string, ms: number, run: number): Promise<{ r: WorkResult; turns: number }> {
+    const out = await this.gate.run(() => runCmd(cmd, input, ms));
+    const r = agent.readWork!(out.stdout);
+    const turns = turnsOf(out.stdout);
+    this.tried++;
+    this.st.spent.calls++;
+    this.st.spent.turns += turns;
+    this.st.spent.costUsd += r.costUsd ?? 0;
+    this.db.prepare('UPDATE map_runs SET calls = calls + 1, turns = turns + ?, cost_usd = cost_usd + ?, tokens = tokens + ? WHERE id = ?').run(turns, r.costUsd ?? 0, r.tokens ?? 0, run);
+    if (!r.ok) {
+      this.st.failed++;
+      if (this.tried >= FIRST_FAILS && this.st.failed === this.tried && this.st.spent.costUsd === 0) this.st.blocked = '지도 만들기가 잇달아 실패해 멈췄습니다. 에이전트 로그인을 확인해 주세요.';
+    }
+    if (++this.sinceUsage >= USAGE_EVERY) {
+      this.sinceUsage = 0;
+      await this.readWeek(agent, false);
+      this.weekFull();
+    }
+    return { r, turns };
+  }
+
+  private openRun(place: Place, step: MapStep): number {
+    return Number(
+      this.db
+        .prepare("INSERT INTO map_runs (source_id, step, version, started_at, state, agent, model, week_start) VALUES (?, ?, ?, ?, 'running', ?, ?, ?)")
+        .run(place.id, step, place.version, new Date().toISOString(), this.st.agent, this.st.model, this.st.week.now).lastInsertRowid,
+    );
+  }
+
+  private closeRun(run: number, state: 'done' | 'failed', fields: { error?: string; summary?: string; notes?: unknown; masked?: number; asked?: number; yes?: number; no?: number; unsure?: number } = {}): void {
+    this.db
+      .prepare('UPDATE map_runs SET state = ?, ended_at = ?, error = ?, summary = coalesce(?, summary), notes = ?, masked = ?, asked = ?, yes = ?, no = ?, unsure = ?, week_end = ? WHERE id = ?')
+      .run(state, new Date().toISOString(), fields.error ?? null, fields.summary ?? null, fields.notes === undefined ? null : JSON.stringify(fields.notes), fields.masked ?? 0, fields.asked ?? 0, fields.yes ?? 0, fields.no ?? 0, fields.unsure ?? 0, this.st.week.now, run);
+  }
+
+  private parts(source: number): P.PartRow[] {
+    return this.db.prepare('SELECT part, state, reason, generated FROM parts WHERE source_id = ? ORDER BY part').all(source) as unknown as P.PartRow[];
+  }
+
+  private items(source: number): P.ItemRow[] {
+    return this.db.prepare("SELECT id, part, locator, kind, name, generated, name_only FROM items WHERE source_id = ? AND part <> ''").all(source) as unknown as P.ItemRow[];
+  }
+
+  private indexRows(): P.IndexRow[] {
+    return this.db.prepare('SELECT i.id, i.source_id, i.part, i.kind, i.name, i.generated, s.kind AS skind, s.name AS sname FROM items i JOIN sources s ON s.id = i.source_id').all() as unknown as P.IndexRow[];
+  }
+
+  // A place names itself, and the deploy items a deploy document says run it (self, not a pointer).
+  private selfNames(place: Place): Set<string> {
+    const rows = this.db
+      .prepare("SELECT t.name FROM links l JOIN items t ON t.id = l.to_item WHERE l.from_item = ? AND l.kind = 'deployed-as' AND l.evidence IN ('repo', 'image')")
+      .all(place.item) as unknown as { name: string }[];
+    return new Set([place.name, ...rows.map((r) => (r.name.includes('/') ? r.name.split('/').pop()! : r.name))]);
+  }
+
+  private summaryOf(place: Place): string {
+    const r = this.db.prepare("SELECT summary FROM map_runs WHERE source_id = ? AND step = 'browse' AND state = 'done' AND summary IS NOT NULL ORDER BY id DESC LIMIT 1").get(place.id) as unknown as { summary: string } | undefined;
+    return r?.summary ?? (this.catalog.placeDescription(place.id) ?? '아직 없음').split('\n')[0]!;
+  }
+
+  // ---- Step 1 ~ 3: an agent reads the place.
+
+  private async browse(agent: AgentPlugin, args: string[], place: Place, index: P.NameIndex): Promise<void> {
+    const run = this.openRun(place, 'browse');
+    const dir = path.join(this.dir, String(place.id));
+    try {
+      const parts = this.parts(place.id);
+      const items = this.items(place.id);
+      const f = P.prepare(dir, await this.catalog.mapFiles(place.id), parts, items);
+      this.st.spent.masked += f.stats.masked;
+      const instructions = bundleText(this.texts.browse);
+      if (!instructions) throw new Error('no map instructions in the bundles');
+      const cmd = readOnlyCommand(await agent.workCommand!({ cwd: dir, modelArgs: args, instructions }), agent.id, BROWSE_TURNS);
+      // Everything handed over goes through the net, the program's own text too.
+      const input = net(`${P.countsText(place.name, parts, items)}\n\n위 지시대로 이 레포를 훑고, 마지막 메시지에 JSON 하나만 써라.\n`);
+      this.st.spent.masked += input.masked;
+      const { r } = await this.ask(agent, cmd, input.text, BROWSE_MS, run);
+      if (!r.ok) throw new Error(r.error ?? 'failed');
+      const o = jsonIn(r.text);
+      if (!o) throw new Error('no map in the answer');
+      const got = this.writeBrowse(place, o, f.texts, f.ranges, index, dir);
+      this.closeRun(run, 'done', { summary: str(o.summary, 400), masked: f.stats.masked, notes: { folder: f.stats, checks: got.checks, followed: (Array.isArray(o.followed) ? o.followed : []).map((x) => str(x)).slice(0, 20), unknown: (Array.isArray(o.unknown) ? o.unknown : []).map((x) => str(x)).slice(0, 20) } });
+    } catch (e) {
+      this.closeRun(run, 'failed', { error: (e as Error).message.slice(0, 80) });
+      // The kind of failure only: what was handed over and the answer never go to a log.
+      console.error(`[map] reading a place failed: ${(e as Error).message.slice(0, 80)}`);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  // A path as the agent wrote it, as the repo has it.
+  private static rel(file: string, dir: string): string {
+    let f = file.trim();
+    if (path.isAbsolute(f) && f.startsWith(dir + path.sep)) f = f.slice(dir.length + 1);
+    return f.replace(/^\.\//, '').replace(/^\/+/, '');
+  }
+
+  // What the agent cites is kept only where the quoted text is on the line (or
+  // near it, or elsewhere in the file: then that line); a line with no such
+  // evidence is dropped. Lines from documents stay 'a document says'.
+  private writeBrowse(place: Place, o: Record<string, unknown>, texts: Map<string, string>, ranges: Map<string, P.Range[]>, index: P.NameIndex, dir: string): { checks: Record<P.Check, number> } {
+    const checks: Record<P.Check, number> = { exact: 0, near: 0, file: 0, miss: 0 };
+    const cite = (x: Record<string, unknown>): { part: string; line: number; quote: string } | null => {
+      const part = MapWork.rel(str(x.file, 500), dir);
+      const c = P.checkQuote(texts.get(part), int(x.line) ?? 0, str(x.quote, 500));
+      checks[c.check]++;
+      if (c.check === 'miss') return null;
+      return { part, line: c.line, quote: (texts.get(part)?.split('\n')[c.line - 1] ?? '').trim().slice(0, 300) };
+    };
+    const now = new Date().toISOString();
+    const parts = arr(o.parts).flatMap((x) => {
+      const c = cite(x);
+      const what = str(x.what);
+      return c && what ? [{ path: str(x.path, 200) || c.part, what, place: str(x.place, 80), ...c }] : [];
+    });
+    const lines: NewLine[] = [];
+    for (const x of arr(o.links)) {
+      const c = cite(x);
+      if (!c) continue;
+      const from = P.containing(ranges.get(c.part), c.line)?.id ?? place.item;
+      const name = str(x.name, 200);
+      const ts = (name ? P.lookup(index, name) : []).filter((t) => t.id !== from && t.id !== place.item);
+      const t = P.nearest(place.id, c.part, ts);
+      lines.push({ from, to: t?.id ?? null, name: name || str(x.to, 200), count: t ? 0 : ts.length, rel: str(x.rel, 40) || '가리킴', ...c, origin: str(x.origin).includes('문서') ? 'doc' : 'file', at: '', why: str(x.to, 200) });
+    }
+    inTx(this.db, () => {
+      this.db.prepare("DELETE FROM map_lines WHERE source_id = ? AND origin IN ('doc', 'file')").run(place.id);
+      this.db.prepare('DELETE FROM map_parts WHERE source_id = ?').run(place.id);
+      const addPart = this.db.prepare('INSERT INTO map_parts (source_id, path, what, place, part, line, quote, origin, checked_at, version) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
+      for (const p of parts) addPart.run(place.id, p.path, p.what, p.place, p.part, p.line, p.quote, 'file', now, place.version);
+      this.insert(place, lines, now);
+    });
+    return { checks };
+  }
+
+  private insert(place: Place, lines: NewLine[], now: string): void {
+    const add = this.db.prepare('INSERT INTO map_lines (source_id, from_item, to_item, to_name, to_count, rel, part, line, quote, origin, at, why, checked_at, version) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
+    const seen = new Set<string>();
+    for (const l of lines) {
+      const key = `${l.from}:${l.to ?? l.name}:${l.part}:${l.line}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      add.run(place.id, l.from, l.to, l.name, l.count, l.rel, l.part, l.line, l.quote, l.origin, l.at, l.why, now, place.version);
+    }
+  }
+
+  // ---- Step 4: the program's candidates, decided by a worker.
+
+  private async sort(agent: AgentPlugin, args: string[], place: Place, index: P.NameIndex): Promise<void> {
+    const run = this.openRun(place, 'sort');
+    try {
+      const f = P.prepare(null, await this.catalog.mapFiles(place.id), this.parts(place.id), this.items(place.id));
+      this.st.spent.masked += f.stats.masked;
+      const { cands, stats } = P.scan(f.texts, f.ranges, index, this.selfNames(place));
+      const us = P.units(cands, f.texts, f.ranges);
+      const instructions = bundleText(this.texts.sort);
+      if (!instructions) throw new Error('no map instructions in the bundles');
+      const summary = this.summaryOf(place);
+      const decided = new Map<P.Unit, { d: Decision; shown: P.Target[] }>();
+      let failedCards = 0;
+      const cards: P.Unit[][] = [];
+      for (let k = 0; k < us.length; k += PER_CARD) cards.push(us.slice(k, k + PER_CARD));
+      await Promise.all(
+        cards.map(async (list) => {
+          if (this.stopped()) return;
+          const card = this.card(place, summary, list, f.texts);
+          // A card whose answer could not be read is asked once more.
+          for (let attempt = 1; attempt <= 2 && !this.stopped(); attempt++) {
+            try {
+              const cmd = await agent.workCommand!({ cwd: this.workDir, modelArgs: args, instructions });
+              const { r } = await this.ask(agent, cmd, card.text, CARD_MS, run);
+              if (!r.ok) throw new Error(r.error ?? 'failed');
+              const got = parseDecisions(r.text, list.length);
+              if (!got.size) throw new Error('no decisions in the answer');
+              list.forEach((u, k) => {
+                const d = got.get(k + 1);
+                if (d) decided.set(u, { d, shown: card.shown[k]! });
+              });
+              return;
+            } catch (e) {
+              console.error(`[map] a card failed (${attempt}): ${(e as Error).message.slice(0, 80)}`);
+            }
+          }
+          failedCards++;
+        }),
+      );
+      if (this.stopped() && decided.size < us.length) throw new Error('stopped');
+      const now = new Date().toISOString();
+      const lines: NewLine[] = [];
+      const count = { yes: 0, no: 0, unsure: 0 };
+      for (const [u, { d, shown }] of decided) {
+        count[d.v]++;
+        if (d.v !== 'yes') continue;
+        const line = (m: P.Member, t: P.Target | null, n: number, origin: MapOrigin): void => {
+          lines.push({
+            from: P.containing(f.ranges.get(m.file), m.line)?.id ?? place.item,
+            to: t?.id ?? null, name: m.name, count: t ? 0 : n, rel: d.rel || '가리킴', part: m.file, line: m.line,
+            quote: (f.texts.get(m.file)?.split('\n')[m.line - 1] ?? '').trim().slice(0, 300), origin, at: d.at, why: d.why,
+          });
+        };
+        const chosen = typeof d.to === 'number' ? shown[d.to - 1] : undefined;
+        if (u.type === 'name') {
+          const ex = u.examples[d.ex - 1] ?? u.examples[0]!;
+          line(ex, chosen ?? null, ex.targets.length, 'ai');
+        } else {
+          for (const m of u.members) {
+            const ts = chosen ? m.targets.filter((t) => t.kind === chosen.kind) : m.targets;
+            const t = ts.length ? P.nearest(place.id, m.file, ts) : null;
+            line(m, t, ts.length, u.examples.includes(m) ? 'ai' : 'shape');
+          }
+        }
+      }
+      inTx(this.db, () => {
+        this.db.prepare("DELETE FROM map_lines WHERE source_id = ? AND origin IN ('ai', 'shape')").run(place.id);
+        this.insert(place, lines, now);
+      });
+      this.closeRun(run, failedCards === cards.length && cards.length > 0 ? 'failed' : 'done', {
+        asked: us.length, ...count, masked: f.stats.masked,
+        notes: { candidates: stats, units: { name: us.filter((u) => u.type === 'name').length, shape: us.filter((u) => u.type === 'shape').length }, cards: cards.length, failedCards },
+        error: failedCards ? `${failedCards} of ${cards.length} cards failed` : undefined,
+      });
+    } catch (e) {
+      this.closeRun(run, 'failed', { error: (e as Error).message.slice(0, 80) });
+      console.error(`[map] sorting a place failed: ${(e as Error).message.slice(0, 80)}`);
+    }
+  }
+
+  // One card: each unit with its examples (the line and the lines around it)
+  // and the items its first example's name may be, nearest first.
+  private card(place: Place, summary: string, list: P.Unit[], texts: Map<string, string>): { text: string; shown: P.Target[][] } {
+    const label = (t: P.Target): string => `${t.kind} ${t.name} [${t.source === place.id ? '이 레포' : t.where}: ${t.part || '(레포 자체)'}${t.generated ? ', 기계가 만든 것' : ''}]`;
+    const out = [`# 가려낼 것: ${place.name}`, `레포 설명: ${summary}`, ''];
+    const shown: P.Target[][] = [];
+    list.forEach((u, k) => {
+      const ex1 = u.examples[0]!;
+      const ts = P.byNearness(place.id, ex1.file, ex1.targets);
+      shown.push(ts.slice(0, 6));
+      out.push(u.type === 'name' ? `## ${k + 1} · 코드의 이름 묶음: '${ex1.name}' (${u.members.length}곳)` : `## ${k + 1} · 설정의 모양 묶음 (${u.members.length}곳)`);
+      out.push(`상대 후보(보기 1의 이름 '${ex1.name}'): ${ts.slice(0, 6).map((t, j) => `(${j + 1}) ${label(t)}`).join(' · ')}${ts.length > 6 ? ` 외 ${ts.length - 6}곳` : ''}`);
+      u.examples.forEach((m, j) => {
+        out.push(`보기 ${j + 1}: ${m.file}:${m.line}${u.type === 'shape' && j > 0 ? ` (이름 '${m.name}')` : ''}`, ...P.around(texts.get(m.file), m.line, j === 0 ? 2 : 1));
+      });
+      out.push('');
+    });
+    const n = net(out.join('\n'));
+    this.st.spent.masked += n.masked;
+    return { text: n.text, shown };
+  }
+
+  // ---- The week's usage (as the describing does).
+
+  private async readWeek(agent: AgentPlugin, first: boolean): Promise<void> {
+    if (!agent.usageCommand || !agent.readUsage) return;
+    try {
+      const out = await runCmd(await agent.usageCommand(this.workDir), '', 60_000);
+      const u = agent.readUsage(out.stdout);
+      if (u.weekPercent === null) return;
+      if (first) this.st.week.start = u.weekPercent;
+      this.st.week.now = u.weekPercent;
+      this.st.week.resetsAt = u.resetsAt;
+    } catch {
+      // The week stays unknown; the map goes on.
+    }
+  }
+
+  private weekFull(): boolean {
+    const now = this.st.week.now;
+    if (now === null || now < WEEK_STOP) return false;
+    const at = this.st.week.resetsAt ? Date.parse(this.st.week.resetsAt) : NaN;
+    const when = Number.isFinite(at) && at > Date.now() ? new Date(at) : null;
+    this.st.blocked = `이번 주 사용량이 ${now}%라 멈췄습니다(${WEEK_STOP}%에서 멈춤).`;
+    this.weekStopUntil = when ? when.getTime() : Date.now() + 3600_000;
+    if (this.weekTimer) clearTimeout(this.weekTimer);
+    this.weekTimer = setTimeout(() => {
+      this.weekTimer = null;
+      this.weekStopUntil = null;
+      this.st.blocked = null;
+      this.auto();
+    }, Math.min(this.weekStopUntil - Date.now() + 60_000, 7 * 86_400_000));
+    this.weekTimer.unref?.();
+    return true;
+  }
+
+  // ---- Asking the map (the screen, and later the boards' agents: J-73).
+
+  // Items whose name holds the text, with how many lines each has.
+  find(q: string, limit = 60): (MapEnd & { id: number; out: number; in: number })[] {
+    const text = q.trim();
+    if (text.length < 2) return [];
+    return this.db
+      .prepare(
+        `SELECT i.id, i.kind, i.name, s.name AS "where", i.part,
+           (SELECT count(*) FROM map_lines l WHERE l.from_item = i.id) AS "out",
+           (SELECT count(*) FROM map_lines l WHERE l.to_item = i.id) AS "in"
+         FROM items i JOIN sources s ON s.id = i.source_id
+         WHERE i.name LIKE ? ESCAPE '\\'
+         ORDER BY (i.part = '') DESC, i.generated, length(i.name), s.name, i.part LIMIT ?`,
+      )
+      .all(`%${text.replace(/[\\%_]/g, (c) => `\\${c}`)}%`, limit) as unknown as (MapEnd & { id: number; out: number; in: number })[];
+  }
+
+  // One item: what it leans on and what leans on it, each line with its
+  // evidence, where it came from and when it was checked. A place also gets
+  // what the reading agent said of it and how it is laid out.
+  item(id: number): MapItem {
+    const it = this.db
+      .prepare('SELECT i.id, i.kind, i.name, i.part, i.source_id AS source, i.description, i.generated, s.name AS "where" FROM items i JOIN sources s ON s.id = i.source_id WHERE i.id = ?')
+      .get(id) as unknown as (MapEnd & { id: number; source: number; description: string | null; generated: number }) | undefined;
+    if (!it) throw new Error(`no item ${id}`);
+    const cols = `l.id, l.to_name AS name, l.to_count AS count, l.rel, l.origin, l.at, l.why, l.part, l.line, l.quote, l.checked_at AS checkedAt, l.version, es.name AS evWhere,
+      o.id AS oid, o.kind AS okind, o.name AS oname, os.name AS owhere, o.part AS opart`;
+    type Row = { id: number; name: string; count: number; rel: string; origin: MapOrigin; at: string; why: string; part: string; line: number; quote: string; checkedAt: string; version: string | null; evWhere: string; oid: number | null; okind: string | null; oname: string | null; owhere: string | null; opart: string | null };
+    const toLine = (r: Row): MapLine => ({
+      id: r.id, other: r.oid === null ? null : { id: r.oid, kind: r.okind ?? '', name: r.oname ?? '', where: r.owhere ?? '', part: r.opart ?? '' },
+      name: r.name, count: r.count, rel: r.rel, origin: r.origin, at: r.at, why: r.why,
+      evidence: { where: r.evWhere, part: r.part, line: r.line, quote: r.quote }, checkedAt: r.checkedAt, version: r.version,
+    });
+    const order = "ORDER BY CASE l.origin WHEN 'file' THEN 0 WHEN 'doc' THEN 1 WHEN 'ai' THEN 2 ELSE 3 END, l.id";
+    const out = (this.db.prepare(`SELECT ${cols} FROM map_lines l JOIN sources es ON es.id = l.source_id LEFT JOIN items o ON o.id = l.to_item LEFT JOIN sources os ON os.id = o.source_id WHERE l.from_item = ? ${order} LIMIT ?`).all(id, LIST_MAX) as unknown as Row[]).map(toLine);
+    const inn = (this.db.prepare(`SELECT ${cols} FROM map_lines l JOIN sources es ON es.id = l.source_id JOIN items o ON o.id = l.from_item JOIN sources os ON os.id = o.source_id WHERE l.to_item = ? ${order} LIMIT ?`).all(id, LIST_MAX) as unknown as Row[]).map(toLine);
+    // The program's own links (a deploy document names the repo: catalog.linkDeploys).
+    const prog = (dir: 'out' | 'in'): MapLine[] =>
+      (
+        this.db
+          .prepare(
+            `SELECT o.id, o.kind, o.name, o.part, s.name AS "where", l.evidence FROM links l JOIN items o ON o.id = ${dir === 'out' ? 'l.to_item' : 'l.from_item'} JOIN sources s ON s.id = o.source_id
+             WHERE ${dir === 'out' ? 'l.from_item' : 'l.to_item'} = ? AND l.kind = 'deployed-as' AND l.evidence IN ('repo', 'image')`,
+          )
+          .all(id) as unknown as (MapEnd & { id: number; evidence: string })[]
+      ).map((o) => ({ id: 0, other: { id: o.id, kind: o.kind, name: o.name, where: o.where, part: o.part }, name: o.name, count: 0, rel: dir === 'out' ? '배포됨' : '배포함', origin: 'program', at: '', why: o.evidence === 'repo' ? '배포 문서가 레포 주소를 가리킴' : '배포 문서의 이미지 이름', evidence: null, checkedAt: null, version: null }));
+    const total = (col: string): number => (this.db.prepare(`SELECT count(*) AS n FROM map_lines WHERE ${col} = ?`).get(id) as unknown as { n: number }).n;
+    let place: MapItem['place'] = null;
+    if (it.part === '') {
+      const r = this.db.prepare("SELECT summary, ended_at, version FROM map_runs WHERE source_id = ? AND step = 'browse' AND state = 'done' ORDER BY id DESC LIMIT 1").get(it.source) as unknown as { summary: string | null; ended_at: string; version: string } | undefined;
+      const parts = this.db.prepare('SELECT path, what, place, part, line, quote, origin FROM map_parts WHERE source_id = ? ORDER BY path').all(it.source) as unknown as NonNullable<MapItem['place']>['parts'];
+      place = { summary: r?.summary ?? null, checkedAt: r?.ended_at ?? null, version: r?.version ?? null, parts };
+    }
+    return {
+      item: { ...it, generated: it.generated === 1 },
+      place,
+      out: [...prog('out'), ...out],
+      in: [...prog('in'), ...inn],
+      outTotal: total('from_item'),
+      inTotal: total('to_item'),
+    };
+  }
+}

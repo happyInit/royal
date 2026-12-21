@@ -539,6 +539,46 @@ export class Catalog {
     return asked.length ? plugin.readFiles(src.location, asked, src.version) : new Map();
   }
 
+  // ---- The map (J-69 ~ J-74).
+
+  // The places the map reads: sources that hand over their text and have been
+  // read, those holding items (config) first. Each with its own item.
+  mapPlaces(): { id: number; name: string; version: string; item: number; config: boolean }[] {
+    return (
+      this.db
+        .prepare(
+          `SELECT s.id, s.name, s.version, i.id AS item,
+             EXISTS (SELECT 1 FROM items j WHERE j.source_id = s.id AND j.part <> '') AS config
+           FROM sources s JOIN items i ON i.source_id = s.id AND i.part = ''
+           WHERE s.version IS NOT NULL AND s.kind IN (${sqlList(this.textKinds())})
+           ORDER BY config DESC, s.id`,
+        )
+        .all() as unknown as { id: number; name: string; version: string; item: number; config: number }[]
+    ).map((r) => ({ ...r, config: r.config === 1 }));
+  }
+
+  // The parts of a place an agent may open for the map, and their content at
+  // the version last read. Never one left unread on purpose (it holds
+  // values), a link or a submodule; a file that failed only because its
+  // format did not read (a template, a syntax error) is still text and is given.
+  async mapFiles(source: number): Promise<Map<string, Buffer>> {
+    const src = this.row(source);
+    const plugin = this.plugin(src.kind);
+    if (!plugin.readFiles || !src.version) return new Map();
+    const ok = (
+      this.db
+        .prepare(
+          `SELECT part FROM parts WHERE source_id = ? AND (
+             (state IN ('parsed', 'listed') AND coalesce(reason, '') NOT IN ('link', 'submodule'))
+             OR (state = 'failed' AND reason IN ('template', 'YAML error', 'JSON error', 'HCL error')))`,
+        )
+        .all(source) as unknown as { part: string }[]
+    ).map((p) => p.part);
+    const out = new Map<string, Buffer>();
+    for (let k = 0; k < ok.length; k += 400) for (const [f, b] of await plugin.readFiles(src.location, ok.slice(k, k + 400), src.version)) out.set(f, b);
+    return out;
+  }
+
   // Source items inside the places (not machine-made, not kept by name only,
   // in sources that can hand over their text): all of them and how many have
   // a description, for every source or one.

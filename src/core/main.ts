@@ -9,6 +9,7 @@ import { openDb } from './db';
 import { Boards } from './boards/boards';
 import { loadFlow } from './boards/flow';
 import { IrisChat } from './iris/chat';
+import { MapWork } from './map/map';
 import { IRIS_INSTRUCTIONS, irisTools } from './iris/front';
 import { chosenLogins } from './logins';
 import { resetUserEnv, userEnv } from './env';
@@ -150,6 +151,21 @@ const describer = new Describer(
   // A check of the window (ROYAL_AI_WORK=off from the shell) never runs AI work.
   process.env.ROYAL_AI_WORK === 'off',
 );
+// The map (J-69 ~ J-74): an agent reads each place, a worker decides on the
+// program's candidate lines. The work schedule calls mapWork.auto(); a check
+// (ROYAL_AI_WORK=off) runs no AI unless ROYAL_MAP_WORK=on asks for the map alone.
+const mapWork = new MapWork(
+  db,
+  catalog,
+  models,
+  () => [...plugins.values()].filter((a) => store.isAttached(a.id)),
+  dataDir ? path.join(dataDir, 'map') : path.join(os.tmpdir(), `royal-map-${process.pid}`),
+  workDir,
+  { browse: bundleFiles('map-browse.md'), sort: bundleFiles('map-sort.md') },
+  (s) => send({ event: 'map.progress', params: s }),
+  process.env.ROYAL_AI_WORK === 'off' && process.env.ROYAL_MAP_WORK !== 'on',
+);
+mapWork.unfinished();
 // The Iris conversation: the agent's own, drawn by Royal, in the work folder
 // the person set. Iris is the front desk: it opens boards and reads how they
 // stand, with Royal's tools only; the boards do the work.
@@ -372,6 +388,15 @@ const handlers: Record<string, (p: Params) => unknown> = {
   // The screen's '이어 하기' and '다시': describing goes by itself, so a press only lifts a hold or tries again.
   'describe.start': () => describer.resume(),
   'describe.pause': () => describer.pause(),
+  // The map: what is left and running it, holding it, and asking it (an item
+  // by name; one item with what it leans on and what leans on it).
+  'map.state': () => mapWork.state(),
+  'map.jobs': () => mapWork.jobs(),
+  'map.start': (p) => mapWork.start({ sources: Array.isArray(p.sources) ? p.sources.map(rowId) : undefined }),
+  'map.resume': () => mapWork.resume(),
+  'map.pause': () => mapWork.pause(),
+  'map.find': (p) => mapWork.find(typeof p.q === 'string' ? p.q.slice(0, 200) : ''),
+  'map.item': (p) => mapWork.item(rowId(p.id)),
   // The Iris conversation.
   'iris.state': () => iris.state(),
   'iris.folder': (p) => iris.setFolder(folder(p.folder)),
