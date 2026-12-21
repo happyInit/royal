@@ -396,7 +396,7 @@ const handlers: Record<string, (p: Params) => unknown> = {
   'map.built': () => mapWork.built(),
   'map.jobs': () => mapWork.jobs(),
   'map.start': (p) => mapWork.start({ sources: Array.isArray(p.sources) ? p.sources.map(rowId) : undefined }),
-  'map.run': () => mapWork.run(),
+  'map.run': (p) => mapWork.run({ press: p.press === true }),
   'map.resume': () => mapWork.resume(),
   'map.pause': () => mapWork.pause(),
   'map.find': (p) => mapWork.find(typeof p.q === 'string' ? p.q.slice(0, 200) : ''),

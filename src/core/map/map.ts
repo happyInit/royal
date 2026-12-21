@@ -38,6 +38,14 @@ export interface MapJob {
   config: boolean;
 }
 
+// How a run ended: everything left was done (some steps may have failed and
+// wait for the next run), the person held it, or it stopped by itself (why).
+export interface MapRunEnd {
+  ended: 'done' | 'paused' | 'blocked';
+  why?: string;
+  state: MapState;
+}
+
 export interface MapState {
   running: boolean;
   // The person held it: kept across restarts, so nothing starts by itself.
@@ -391,10 +399,19 @@ export class MapWork {
 
   // Runs what is left and waits until it ends: the places never mapped and
   // those read at a new version since (a refresh maps only what changed).
-  async run(opts: { sources?: number[] } = {}): Promise<MapState> {
+  // Says how it ended: done, held by the person, or stopped by itself and why.
+  // A press (the refresh button) lifts a hold; a run that goes by itself
+  // (after the first SSOT build) does not run while the person holds it.
+  async run(opts: { sources?: number[]; press?: boolean } = {}): Promise<MapRunEnd> {
+    if (opts.press) this.setHeld(false);
+    else if (this.held()) return { ended: 'paused', state: this.state() };
     await this.start(opts);
+    const held = (): boolean => this.paused || this.held();
     await this.settled();
-    return this.state();
+    const state = this.state();
+    if (state.blocked) return { ended: 'blocked', why: state.blocked, state };
+    if (held() || state.run.done < state.run.total) return { ended: 'paused', state };
+    return { ended: 'done', state };
   }
 
   // Ends when the work going now ends (at once when none goes).

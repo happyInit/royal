@@ -23,7 +23,6 @@ interface FoundRow {
 let st: MapState | null = null;
 let found: FoundRow[] = [];
 let card: MapItem | null = null;
-let busy = false;
 
 const n = (v: number): string => v.toLocaleString('ko-KR');
 const day = (iso: string | null): string => (iso ? new Date(iso).toLocaleDateString('ko-KR', { month: '2-digit', day: '2-digit' }) : '');
@@ -47,20 +46,8 @@ async function openItem(id: number): Promise<void> {
   changed();
 }
 
-async function press(method: 'map.resume' | 'map.pause'): Promise<void> {
-  busy = true;
-  changed();
-  try {
-    st = await call<MapState>(method);
-  } catch (e) {
-    toast(W.map, errText(e), 'red');
-  } finally {
-    busy = false;
-    changed();
-  }
-}
-
-// How far the map is, in one line, with the button to go on or hold.
+// How far the map is, in one line. Running and holding it is the refresh
+// button's (J-75: one button for everything), so the line only shows.
 function progress(s: MapState): HTMLDivElement {
   const line = el('div', 'mapline');
   const p = s.places;
@@ -70,14 +57,8 @@ function progress(s: MapState): HTMLDivElement {
     `선 ${n(l.total)}(${W.origin.doc} ${n(l.doc)} · ${W.origin.file} ${n(l.file)} · ${W.origin.ai} ${n(l.ai)} · ${W.origin.shape} ${n(l.shape)})`,
     `짜임 ${n(s.parts)}`,
   ];
-  if (s.running) parts.push(`도는 중: ${s.now.map((x) => `${x.name}(${x.step === 'browse' ? '훑기' : '가려내기'})`).join(', ') || '준비'}`);
+  if (s.running) parts.push(`도는 중 ${n(s.run.done)}/${n(s.run.total)}: ${s.now.map((x) => `${x.name}(${x.step === 'browse' ? '훑기' : '가려내기'})`).join(', ') || '준비'}`);
   line.append(el('span', 'mapnum', parts.join(' · ')));
-  const left = p.total * 2 - p.browsed - p.sorted;
-  const b = el('button', 'x', s.running ? '멈춤' : '이어 하기');
-  b.id = 'map-go';
-  b.disabled = busy || (!s.running && left === 0);
-  b.onclick = () => void press(s.running ? 'map.pause' : 'map.resume');
-  line.append(b);
   if (s.blocked) line.append(el('div', 'mapwarn', s.blocked));
   return line;
 }

@@ -136,18 +136,22 @@ try {
   const jobs = await call('map.jobs');
   expect('jobs: the place holding items first, each step for all, then the code repo', jobs.map((j) => `${j.name}:${j.step}:${j.config}`), ['gitops:browse:true', 'gitops:sort:true', 'svc-a:browse:false', 'svc-a:sort:false']);
   // The refresh button's way: run and wait until it ends.
-  let st = await call('map.run');
-  expect('run waits for the end and counts this start', `${st.running} ${st.run.done}/${st.run.total}`, 'false 4/4');
+  const ran = await call('map.run');
+  let st = ran.state;
+  expect('run waits for the end, says how it ended and counts this start', `${ran.ended} ${st.running} ${st.run.done}/${st.run.total}`, 'done false 4/4');
   expect('both steps done for both places, nothing blocked', `${st.places.browsed}/${st.places.total} ${st.places.sorted}/${st.places.total} ${st.blocked}`, '2/2 2/2 null');
   expect('nothing left to do', (await call('map.jobs')).length, 0);
-  expect('a second run has nothing to do (only what changed is mapped again)', (await call('map.run')).run, { done: 0, total: 0 });
+  expect('a second run has nothing to do (only what changed is mapped again)', (await call('map.run')).state.run, { done: 0, total: 0 });
   // The refresh button's way (J-75): read everything again, then map only what changed.
   writeFileSync(join(svc, 'src/notify.ts'), "export const hook = 'http://payments-api:8080/notify';\n");
   git(svc, 'add', '-A');
   git(svc, 'commit', '-q', '-m', 'second');
   expect('reading everything again: only the repo with a new commit changed', await call('ssot.readAll'), [svcId]);
   expect('then the map has only that place to do', (await call('map.jobs')).map((j) => `${j.name}:${j.step}`), ['svc-a:browse', 'svc-a:sort']);
-  expect('and maps only it', (await call('map.run')).run, { done: 2, total: 2 });
+  expect('and maps only it', (await call('map.run')).state.run, { done: 2, total: 2 });
+  await call('map.pause');
+  expect('held: a run that goes by itself does not run', (await call('map.run')).ended, 'paused');
+  expect('a press lifts the hold', (await call('map.run', { press: true })).ended, 'done');
   const built = await call('map.built');
   expect('made: when, complete, not running', `${typeof built.builtAt} ${built.complete} ${built.running}`, 'string true false');
   expect('progress went to the screen', mapEvents > 0, true);
