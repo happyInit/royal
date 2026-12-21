@@ -320,9 +320,14 @@ export function buildIndex(rows: IndexRow[]): NameIndex {
 // The items a name an agent wrote may be. Besides the name as written: the
 // host of an address (scheme, port and path left aside), a cluster's service
 // address <service>.<namespace>.svc (that namespace's service first; the
-// naming every Kubernetes cluster uses), and the value of NAME=value.
+// naming every Kubernetes cluster uses), the value of NAME=value, a package
+// by its name (@scope/name/... as npm writes it) and owner/name/... by its
+// second part (a repo on a code host, an item in a namespace).
 export function lookup(index: NameIndex, name: string): Target[] {
   const tries: { key: string; ns?: string }[] = [{ key: name.trim() }];
+  const path = name.trim().replace(/^[a-z][a-z0-9+.-]*:\/\/[^/]+\//i, '').replace(/\.git$/, '');
+  const pkg = /^@[^/\s]+\/([^/\s@]+)/.exec(path) ?? /^[A-Za-z0-9_.-]+\/([A-Za-z0-9_.-]+)(?:[/@]|$)/.exec(path);
+  if (pkg) tries.push({ key: pkg[1]! });
   const value = name.includes('=') ? name.slice(name.indexOf('=') + 1).trim() : name.trim();
   const host = value.replace(/^[a-z][a-z0-9+.-]*:\/\//i, '').replace(/^[^@/]*@/, '').split(/[/?#]/)[0]!.replace(/:\d+$/, '');
   const svc = /^([a-z0-9-]+)\.([a-z0-9-]+)\.svc(\.cluster\.local)?$/i.exec(host);

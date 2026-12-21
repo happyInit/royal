@@ -716,28 +716,33 @@ export class MapWork {
       let failedCards = 0;
       const cards: P.Unit[][] = [];
       for (let k = 0; k < us.length; k += PER_CARD) cards.push(us.slice(k, k + PER_CARD));
+      // One card asked once: its decisions kept, or false when the answer could not be read.
+      const decide = async (list: P.Unit[]): Promise<boolean> => {
+        if (this.stopped()) return false;
+        const card = this.card(place, summary, list, f.texts);
+        try {
+          const cmd = await agent.workCommand!({ cwd: this.workDir, modelArgs: args, instructions });
+          const { r } = await this.ask(agent, cmd, card.text, CARD_MS, run);
+          if (!r.ok) throw new Error(r.error ?? 'failed');
+          const got = parseDecisions(r.text, list.length);
+          if (!got.size) throw new Error('no decisions in the answer');
+          list.forEach((u, k) => {
+            const d = got.get(k + 1);
+            if (d) decided.set(u, { d, shown: card.shown[k]! });
+          });
+          return true;
+        } catch (e) {
+          console.error(`[map] a card failed (${list.length}): ${(e as Error).message.slice(0, 80)}`);
+          return false;
+        }
+      };
       await Promise.all(
         cards.map(async (list) => {
-          if (this.stopped()) return;
-          const card = this.card(place, summary, list, f.texts);
-          // A card whose answer could not be read is asked once more.
-          for (let attempt = 1; attempt <= 2 && !this.stopped(); attempt++) {
-            try {
-              const cmd = await agent.workCommand!({ cwd: this.workDir, modelArgs: args, instructions });
-              const { r } = await this.ask(agent, cmd, card.text, CARD_MS, run);
-              if (!r.ok) throw new Error(r.error ?? 'failed');
-              const got = parseDecisions(r.text, list.length);
-              if (!got.size) throw new Error('no decisions in the answer');
-              list.forEach((u, k) => {
-                const d = got.get(k + 1);
-                if (d) decided.set(u, { d, shown: card.shown[k]! });
-              });
-              return;
-            } catch (e) {
-              console.error(`[map] a card failed (${attempt}): ${(e as Error).message.slice(0, 80)}`);
-            }
-          }
-          failedCards++;
+          if (await decide(list)) return;
+          // An answer that could not be read is asked again in two halves (shorter answers).
+          const half = Math.ceil(list.length / 2);
+          const halves = list.length > 1 ? [list.slice(0, half), list.slice(half)] : [list];
+          if ((await Promise.all(halves.map(decide))).some((ok) => !ok)) failedCards++;
         }),
       );
       if (this.stopped() && decided.size < us.length) throw new Error('stopped');
