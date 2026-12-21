@@ -9,10 +9,11 @@
 //     written; a worker without tools decides on them, once per name in code
 //     and once per shape elsewhere (J-74 1). Only then is a line drawn.
 // Every line keeps its evidence (file, line, the line as it was), where it came
-// from and when it was checked. Places holding items go first, so the basic
-// map shows early (J-74 4). What the agents are told is bundle text
-// (map-browse.md, map-sort.md), never code. The program finds and checks; an
-// AI decides; nothing is linked because names look alike alone (J-60).
+// from and when it was checked. Places holding items go first, each sorted as
+// soon as it is read, so the basic map shows early (J-74 4). What the agents
+// are told is bundle text (map-browse.md, map-sort.md), never code. The program
+// finds and checks; an AI decides; nothing is linked because names look alike
+// alone (J-60).
 import { spawn } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -111,12 +112,11 @@ export interface MapItem {
   inTotal: number;
 }
 
-// Runs at once. A check may try another number (ROYAL_MAP_AT_ONCE, 1 to 16).
-const AT_ONCE = Math.min(16, Math.max(1, Math.trunc(Number(process.env.ROYAL_MAP_AT_ONCE)) || 3));
-// Places side by side in a sort step. Their cards share the AT_ONCE runs, and
-// most places have few cards (code repos: 3 on average), so as many places as
-// runs keep every run busy.
-const SORT_PLACES = AT_ONCE;
+// Runs at once: 10 (12-21 사용자). As many places go side by side, each read
+// and then sorted; their reading and their cards share these runs (code repos
+// have 3 cards on average), so every run stays busy. A check may try another
+// number (ROYAL_MAP_AT_ONCE, 1 to 16).
+const AT_ONCE = Math.min(16, Math.max(1, Math.trunc(Number(process.env.ROYAL_MAP_AT_ONCE)) || 10));
 // An answer saying a limit (the plan's, or a busy server) turned the run away.
 // Only told apart and counted; the answer itself is never logged.
 const LIMITED = /rate[ _-]?limit|usage limit|limit reached|\b429\b|overloaded|\b529\b/i;
@@ -343,16 +343,16 @@ export class MapWork {
 
   // ---- What is left, and running it (for the work schedule: J-74).
 
-  // What the map still has to do, in the order it does it: places holding
-  // items first, each step for all of them, then the other places. A step is
+  // What the map still has to do, in the order it starts it: places holding
+  // items first, then the other places, each read and then sorted. A step is
   // done for a place at the version last read; a new version makes it again.
   jobs(): MapJob[] {
     const places = this.catalog.mapPlaces();
     const done = new Set((this.db.prepare("SELECT source_id, step, version FROM map_runs WHERE state = 'done'").all() as unknown as { source_id: number; step: string; version: string }[]).map((r) => `${r.source_id}:${r.step}:${r.version}`));
     const out: MapJob[] = [];
     for (const config of [true, false])
-      for (const step of ['browse', 'sort'] as const)
-        for (const p of places) if (p.config === config && !done.has(`${p.id}:${step}:${p.version}`)) out.push({ source: p.id, name: p.name, step, config });
+      for (const p of places)
+        for (const step of ['browse', 'sort'] as const) if (p.config === config && !done.has(`${p.id}:${step}:${p.version}`)) out.push({ source: p.id, name: p.name, step, config });
     return out;
   }
 
@@ -496,24 +496,24 @@ export class MapWork {
   }
 
   private async work(agent: AgentPlugin, args: string[], jobs: MapJob[]): Promise<void> {
-    // Steps in order (places with items first); places side by side within one.
-    const groups: MapJob[][] = [];
-    for (const j of jobs) {
-      const last = groups[groups.length - 1];
-      if (last && last[0]!.step === j.step && last[0]!.config === j.config) last.push(j);
-      else groups.push([j]);
-    }
+    // Places in order (those holding items first), AT_ONCE side by side. A
+    // place is sorted as soon as it is read, without waiting for the others'
+    // reading (12-21 사용자: 훑자마자 선 정하기): no run stands idle between the
+    // steps. Sorting needs only the place's own reading (its summary), never
+    // another's.
+    const chains = new Map<number, MapJob[]>();
+    for (const j of jobs) chains.set(j.source, [...(chains.get(j.source) ?? []), j]);
+    const queue = [...chains.values()];
     try {
-      for (const group of groups) {
-        if (this.stopped()) break;
-        const index = P.buildIndex(this.indexRows());
-        const places = new Map(this.catalog.mapPlaces().map((p) => [p.id, p]));
-        let next = 0;
-        const worker = async (): Promise<void> => {
-          while (!this.stopped() && next < group.length) {
-            const job = group[next++]!;
+      // What the names may be: the items the catalog holds, which the map does not change.
+      const index = P.buildIndex(this.indexRows());
+      const places = new Map(this.catalog.mapPlaces().map((p) => [p.id, p]));
+      let next = 0;
+      const worker = async (): Promise<void> => {
+        while (!this.stopped() && next < queue.length) {
+          for (const job of queue[next++]!) {
             const place = places.get(job.source);
-            if (!place) continue;
+            if (!place || this.stopped()) break;
             const key = `${job.source}:${job.step}`;
             this.running.set(key, { source: job.source, name: job.name, step: job.step });
             this.emit(this.state());
@@ -526,10 +526,9 @@ export class MapWork {
               this.emit(this.state());
             }
           }
-        };
-        const width = group[0]!.step === 'browse' ? AT_ONCE : SORT_PLACES;
-        await Promise.all(Array.from({ length: Math.min(width, group.length) }, worker));
-      }
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(AT_ONCE, queue.length) }, worker));
     } finally {
       await this.readWeek(agent, false);
       this.st.running = false;

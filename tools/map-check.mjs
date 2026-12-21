@@ -68,7 +68,13 @@ process.stdin.on('end', () => {
     });
     links.push({ from: 'x', to: 'y', name: '', rel: '부름', file: files[0], line: 1, quote: 'no such line anywhere', origin: '파일에서 확인' });
     const first = files[0];
-    done({ summary: '시험용 레포', parts: [{ path: path.dirname(first) + '/', what: '시험용 폴더', place: '', file: first, line: 1, quote: fs.readFileSync(first, 'utf8').split('\\n')[0] }], links, followed: ['시험'], unknown: [] });
+    const answer = () => done({ summary: '시험용 레포', parts: [{ path: path.dirname(first) + '/', what: '시험용 폴더', place: '', file: first, line: 1, quote: fs.readFileSync(first, 'utf8').split('\\n')[0] }], links, followed: ['시험'], unknown: [] });
+    // The code repo is read slowly the first time: its reading still goes on when the config repo is sorted.
+    const slow = rec + '/slow';
+    if (files.includes('src/client.ts') && !fs.existsSync(slow)) {
+      fs.writeFileSync(slow, '1');
+      setTimeout(answer, 1500);
+    } else answer();
   } else if (input.startsWith('# 가려낼 것:')) {
     // The first card is turned away once by a limit, as a busy plan does.
     const limited = rec + '/limited';
@@ -129,9 +135,15 @@ proc.stderr.on('data', (d) => (log += String(d)));
 const pending = new Map();
 let nextId = 1;
 let mapEvents = 0;
+// What ran at once, each time the screen was told.
+const seenNow = [];
 createInterface({ input: proc.stdout }).on('line', (line) => {
   const msg = JSON.parse(line);
-  if (msg.event === 'map.progress') mapEvents++;
+  if (msg.event === 'map.progress') {
+    mapEvents++;
+    const now = msg.params.now.map((x) => `${x.name}:${x.step}`);
+    if (now.length) seenNow.push(now);
+  }
   if (msg.event || !pending.has(msg.id)) return;
   const { resolve, reject } = pending.get(msg.id);
   pending.delete(msg.id);
@@ -152,13 +164,15 @@ try {
   const opsId = await call('ssot.add', { kind: 'repo', location: ops });
   const svcId = await call('ssot.add', { kind: 'repo', location: svc });
   const jobs = await call('map.jobs');
-  expect('jobs: the place holding items first, each step for all, then the code repo', jobs.map((j) => `${j.name}:${j.step}:${j.config}`), ['gitops:browse:true', 'gitops:sort:true', 'svc-a:browse:false', 'svc-a:sort:false']);
+  expect('jobs: the place holding items first, each read then sorted, then the code repo', jobs.map((j) => `${j.name}:${j.step}:${j.config}`), ['gitops:browse:true', 'gitops:sort:true', 'svc-a:browse:false', 'svc-a:sort:false']);
   // The refresh button's way: run and wait until it ends.
   const ran = await call('map.run');
   let st = ran.state;
   expect('run waits for the end, says how it ended and counts this start', `${ran.ended} ${st.running} ${st.run.done}/${st.run.total}`, 'done false 4/4');
   expect('both steps done for both places, nothing blocked', `${st.places.browsed}/${st.places.total} ${st.places.sorted}/${st.places.total} ${st.blocked}`, '2/2 2/2 null');
   expect('a run a limit turned away waited and was asked again (counted, not failed)', `${st.spent.limited} ${st.failed}`, '1 0');
+  expect('the place holding items starts first', seenNow[0], ['gitops:browse']);
+  expect('a place is sorted as soon as it is read: the config repo was sorted while the code repo was still being read', seenNow.some((n) => n.includes('gitops:sort') && n.includes('svc-a:browse')), true);
   expect('nothing left to do', (await call('map.jobs')).length, 0);
   expect('a second run has nothing to do (only what changed is mapped again)', (await call('map.run')).state.run, { done: 0, total: 0 });
   // The refresh button's way (J-75): read everything again, then map only what changed.
