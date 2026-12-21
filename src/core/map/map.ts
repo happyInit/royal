@@ -584,6 +584,8 @@ export class MapWork {
     for (let attempt = 1; ; attempt++) {
       const out = await this.gate.run(async () => {
         await this.cooled();
+        // Held or blocked while waiting: nothing more is asked; the step is done again next time.
+        if (this.stopped()) throw new Error('stopped');
         const t = Date.now();
         try {
           return await runCmd(cmd, input, ms);
