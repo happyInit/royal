@@ -501,6 +501,25 @@ try {
   expect('a board gives the options there really are (12-22 user)', `${jnote.includes('as many as there really are, one to five')} ${jnote.includes('one to three')}`, 'true false');
   await call('boards.press', { id: j.id, button: 'fold' });
 
+  // J-95 (12-22 user 16:49): the header is the last stage a report finished.
+  // At Turn, a Call answered by a report that ran the work and checked it
+  // (headed River) takes the board to River; Showdown comes with the next Call.
+  const r95 = await call('boards.open', { task: 'BOARD 실행 확인' });
+  await until('the Preflop report (J-95)', () => reports(r95.id) === 1);
+  const note95 = starts().at(-1).args[starts().at(-1).args.indexOf('--append-system-prompt') + 1] ?? '';
+  await call('boards.press', { id: r95.id, button: 'call', pick: 'own', text: 'HDR:Turn 해 보자' });
+  await until('the Turn report (J-95)', () => reports(r95.id) === 2);
+  const at95 = [(await call('boards.view', { id: r95.id })).stage];
+  await call('boards.press', { id: r95.id, button: 'call', pick: 'own', text: 'HDR:River 실행하고 확인까지' });
+  await until('the report that ran it and checked it', () => reports(r95.id) === 3);
+  at95.push((await call('boards.view', { id: r95.id })).stage);
+  await call('boards.press', { id: r95.id, button: 'call' });
+  await until('the Showdown report (J-95)', () => reports(r95.id) === 4);
+  at95.push((await call('boards.view', { id: r95.id })).stage);
+  expect('at Turn, a Call answered with River (ran it and checked it) is River; the next Call Showdown', at95.join(' '), 'Turn River Showdown');
+  expect('a board is told: the header is the last stage finished, ran and checked is River, Showdown with the next Call', `${note95.includes('the last stage the report finished')} ${note95.includes('has finished River, not Turn')} ${note95.includes("Showdown comes with the person's next Call")}`, 'true true true');
+  await call('boards.press', { id: r95.id, button: 'fold' });
+
   // The archive (보관함, 12-22 user): an ended board is put away, its record
   // kept; one not ended only when the person says fold; out again; deleted for
   // good from the archive only, with its record and what Royal kept for it.

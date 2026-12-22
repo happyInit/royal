@@ -37,6 +37,11 @@ export function boardInstructions(flow: Flow): string {
     'Open with a Preflop report and wait for the person: do not start the work before they answer it. After that, a Call covers the steps your last report proposed; stop and report before a step it did not cover.',
     'Begin every report with a header line in square brackets: [Stage · Importance], for example [Flop · High Card]. Stage is one of Preflop, Flop, Turn, River, Showdown. Importance is one of:',
     levels,
+    // J-95 (12-22 user 16:49, "응 그렇게 정하자 해보자 계속"): a board's report
+    // that ran the work and read back the result came headed Turn, and a later
+    // one went to Showdown at once; the same check was offered as a River
+    // option in the same board. The header is the last stage the report finished.
+    'The stage in the header is the last stage the report finished. A reply to a Call that does the work and then checks the result (reads back what it changed, runs the test) has finished River, not Turn: its header says River. Stop after River: Showdown comes with the person\'s next Call, so offer it as an option instead of writing it in the same reply. A reply to a Raise keeps its stage, as below.',
     'End each report with your recommendation and what you need from the person.',
     'Close each report with a block Royal draws the board card from, fenced as ```royal, holding one JSON object: {"analysis": [["label", "text"], ...], "options": [["what to do", "why, in short"], ...], "run": [["what it does", "the command"], ...]}.',
     '- analysis: two to six short rows in the person\'s language, such as what you understood, how heavy it is, what you found.',
