@@ -195,6 +195,9 @@ const MIGRATIONS: string[] = [
    CREATE INDEX map_lines_from ON map_lines (from_item);
    CREATE INDEX map_lines_to ON map_lines (to_item);
    CREATE INDEX map_lines_source ON map_lines (source_id, origin);`,
+  // 13. The archive (보관함, 12-22 user): an ended board put away from the lists,
+  //     its record kept, until it is taken out or deleted.
+  `ALTER TABLE boards ADD COLUMN archived_at TEXT;`,
 ];
 
 export function openDb(file: string | null): DatabaseSync {

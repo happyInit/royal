@@ -79,8 +79,19 @@ if (a[0] === '-p' && flag('--output-format') === 'json') {
   });
   return;
 }
+// The reply under way, when it can be stopped (SLOW): ends it at once.
+let cancelTurn = null;
 rl.createInterface({ input: process.stdin }).on('line', async (line) => {
   const msg = JSON.parse(line);
+  // Changes to the running conversation (a stop, a model, an effort level),
+  // noted in rec/controls. A stop ends the reply under way (SLOW); SLOWDEAF
+  // does not end on a stop, to see Royal end the process after its wait.
+  if (msg.type === 'control_request' && ['interrupt', 'set_model', 'apply_flag_settings'].includes(msg.request.subtype)) {
+    fs.appendFileSync(rec + '/controls', JSON.stringify({ pid: process.pid, request: msg.request }) + '\\n');
+    out({ type: 'control_response', response: { subtype: 'success', request_id: msg.request_id, response: msg.request.subtype === 'interrupt' ? { still_queued: [] } : {} } });
+    if (msg.request.subtype === 'interrupt' && cancelTurn) cancelTurn();
+    return;
+  }
   // The agent's own list of models (what its /model menu offers), without a model run.
   if (msg.type === 'control_request' && msg.request.subtype === 'initialize') {
     const lv = ['low', 'medium', 'high', 'xhigh', 'max'];
@@ -103,6 +114,10 @@ rl.createInterface({ input: process.stdin }).on('line', async (line) => {
     out({ type: 'control_response', response: { subtype: 'success', request_id: msg.request_id, response: { mcpServers } } });
     return;
   }
+  if (msg.type === 'control_request') {
+    out({ type: 'control_response', response: { subtype: 'error', request_id: msg.request_id, error: 'Unsupported control request subtype: ' + msg.request.subtype } });
+    return;
+  }
   const m = msg.message;
   const text = (m.content.find((c) => c.type === 'text') || {}).text || '';
   const img = m.content.find((c) => c.type === 'image');
@@ -115,7 +130,23 @@ rl.createInterface({ input: process.stdin }).on('line', async (line) => {
     out({ type: 'result', subtype: 'success', is_error: false, total_cost_usd: 0 });
     return;
   }
-  if (text.includes('SLOW')) await new Promise((r) => setTimeout(r, 30000));
+  if (text.includes('SLOWDEAF')) await new Promise((r) => setTimeout(r, 30000));
+  else if (text.includes('SLOW')) {
+    const stopped = await new Promise((r) => {
+      const t = setTimeout(() => r(false), 30000);
+      cancelTurn = () => {
+        clearTimeout(t);
+        r(true);
+      };
+    });
+    cancelTurn = null;
+    if (stopped) {
+      out({ type: 'result', subtype: 'error_during_execution', is_error: true, total_cost_usd: 0 });
+      return;
+    }
+  }
+  // A reply that names its stage (HDR:<stage>), with an option that goes back to Turn (J-82).
+  const hdr = /HDR:(\\w+)/.exec(text);
   if (front && text.startsWith('OPEN ')) {
     // Iris passes a request for work to a new board.
     out({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 't9', name: 'mcp__royal__open_board', input: { request: text.slice(5) } }] } });
@@ -135,6 +166,7 @@ rl.createInterface({ input: process.stdin }).on('line', async (line) => {
     const r = await ask('AskUserQuestion', { questions: [q] });
     reply = r.behavior === 'allow' ? r.updatedInput.answers['Color?'] : 'no answer';
   } else if (text.includes('BOARD')) reply = '[Preflop · High Card] 이해한 일: 시험 요청입니다. 기획: 상태를 보고 답합니다.\\n\\n\`\`\`royal\\n' + JSON.stringify({ analysis: [['이해한 일', '시험 요청입니다'], ['중요도', 'High Card · 가벼운 일'], ['이전 기록', '찾은 것 없음'], ['계획', '상태를 보고 답합니다']], options: [['이해한 대로 Flop으로 간다', '지금 상태부터 본다'], ['범위를 줄여 다시 정한다', '직접 입력에 고칠 말을 적고 Raise']], run: [['노드 상태 보기', FAKE_RUN]] }) + '\\n\`\`\`';
+  else if (hdr) reply = '[' + hdr[1] + ' · High Card] 단계 시험입니다.\\n\\n\`\`\`royal\\n' + JSON.stringify({ analysis: [['받은 말', text]], options: [['HDR:Flop 앞으로 간다', '뒤로 가는 표시 없음'], ['HDR:Turn 고치러 돌아간다', '고칠 것이 있음', 'Turn']] }) + '\\n\`\`\`';
   else if (text === 'Call' || text.startsWith('Call:')) reply = '[Showdown · High Card] 다 했습니다.\\n\\n\`\`\`royal\\n' + JSON.stringify({ analysis: [['결과', '다 했습니다'], ['받은 말', text]] }) + '\\n\`\`\`';
   else if (text.includes('MD')) reply = '**Iris** 시험 답입니다.\\n\\n- 첫째 줄\\n- 둘째 줄\\n\\n\`\`\`\\nls -la\\n\`\`\`';
   else if (img) reply = 'image ' + img.source.media_type + ' ' + Buffer.from(img.source.data, 'base64').length;

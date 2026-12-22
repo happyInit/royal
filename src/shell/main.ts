@@ -16,7 +16,10 @@ const CORE_METHODS = new Set([
   'ssot.repos', 'ssot.chooseRepo', 'ssot.links', 'ssot.cutLink', 'scan.plan', 'scan.start', 'scan.state',
   // Describing is run and held by the refresh button now (J-75); the screen only reads how it stands.
   'describe.state', 'refresh.state', 'refresh.start', 'refresh.resume', 'refresh.pause',
+  // The week's usage for the battery by the refresh button (read by the core only).
+  'usage.state',
   'boards.list', 'boards.view', 'boards.open', 'boards.raise', 'boards.press', 'boards.answer', 'boards.stop', 'boards.news', 'boards.pick',
+  'boards.archive', 'boards.unarchive', 'boards.remove',
   'iris.state', 'iris.folder', 'iris.send', 'iris.stop', 'iris.reset', 'iris.answer', 'iris.pick', 'logins.state',
   // The map in the SSOT window (src/ui/map.ts): its line, finding an item, an item's card.
   'map.state', 'map.find', 'map.item',
@@ -260,6 +263,24 @@ function createWindow(): void {
           keyIn('Escape');
           const foldGone = await until(`!document.getElementById('ask-1')`, 3_000);
           console.log(`smoke: 보류 and the keys on the buttons=${String(words)}, 더 보기 opens the agent's own words=${orig} and folds back=${folded}, arrows go through the options=${s1 === s0 + 1 && s2 === s0}, 4 opens Fold's reason with nothing typed=${foldBox}, Esc closes it=${foldGone}: ${JSON.stringify([s0, s1, s2])}`);
+          // The own-words box (12-22 user): empty, 1 goes in as a digit (no Call) and
+          // 3 opens Check's box (no digit typed); a Call button holding the keys is
+          // never pressed by Enter or Space. Real keys; the option picked goes back to 1.
+          await run(`document.querySelector('${P(1)} .free').focus(); true`);
+          keyIn('1', true);
+          const oneTyped = await until(`document.querySelector('${P(1)} .free')?.value === '1'`, 3_000);
+          await run(`(() => { const f = document.querySelector('${P(1)} .free'); f.value = ''; f.dispatchEvent(new Event('input')); f.focus(); return true; })()`);
+          keyIn('3', true);
+          const checkBox = await until(`document.activeElement?.id === 'ask-1' && document.activeElement.value === '' && document.querySelector('${P(1)} .free')?.value === ''`, 3_000);
+          keyIn('Escape');
+          await until(`!document.getElementById('ask-1')`, 3_000);
+          await run(`document.querySelector('${P(1)} .opt input[value="1"]').click(); document.querySelector('${P(1)} [data-act="call"]').focus(); true`);
+          keyIn('Enter');
+          keyIn('Space', true);
+          await wait(700);
+          const held = (await core.call('boards.view', { id: 1 })) as { state: string; stage: string | null };
+          await run(`document.activeElement?.blur(); true`);
+          console.log(`smoke: the empty box takes 1 as a digit=${oneTyped}, 3 there opens Check's box=${checkBox}, Enter and Space never press the Call button=${held.state === 'mine' && held.stage === 'Preflop'}`);
           // A command the person runs: on the card whole (not folded, not cut), and its copy
           // button copies it whole. The page's clipboard is stood in for, so the person's own is untouched.
           const cmd = ((await core.call('boards.view', { id: 1 })) as { card?: { run?: [string, string][] } }).card?.run?.[0]?.[1] ?? '';
@@ -437,12 +458,24 @@ function createWindow(): void {
           // that need it say why) and the button says when it went through.
           const buildNotes = `[...document.querySelectorAll('.toast')].filter((t) => /구성을 마쳤습니다/.test(t.textContent)).length`;
           const notesBefore = Number(await run(buildNotes));
-          const byTerm = await until(`!document.getElementById('refreshbtn').hidden && document.getElementById('refreshbtn').nextElementSibling?.id === 'termbtn' && !document.getElementById('describe-side')`, 5_000);
+          const byTerm = await until(`!document.getElementById('refreshbtn').hidden && document.getElementById('refreshbtn').nextElementSibling?.id === 'weekbat' && document.getElementById('weekbat').nextElementSibling?.id === 'termbtn' && !document.getElementById('describe-side')`, 5_000);
           await click('#refreshbtn');
-          const went = await until(`/^최신화\\d\\d:\\d\\d$/.test(document.getElementById('refreshbtn').textContent) && document.getElementById('refreshbtn').classList.contains('warn')`, 20_000);
+          // When it went through, the date first (12-22 user): '최신화' then '12-22 09:04'.
+          const went = await until(`/^최신화\\d{1,2}-\\d{1,2} \\d\\d:\\d\\d$/.test(document.getElementById('refreshbtn').textContent) && document.getElementById('refreshbtn').classList.contains('warn')`, 20_000);
           const rs = (await core.call('refresh.state', {})) as { lastAt: string | null; steps: { step: string; state: string }[] };
           const noBuildNote = Number(await run(buildNotes)) <= notesBefore;
           console.log(`smoke: 최신화 by 터미널 and no 설명 line=${byTerm}, a press goes through and says when, the AI steps why not=${went && !!rs.lastAt}, its own reading tells no 'SSOT 구성' notice=${noBuildNote}: ${String(await run(`document.getElementById('refreshbtn').textContent`))} · ${rs.steps.map((x) => `${x.step}:${x.state}`).join(' ')}`);
+          // The week's usage as a battery by 최신화 (12-22 user): what is left, from the
+          // core's own news (a check reads no plan, so the news is made here).
+          const weekNews = (percent: number): void => void win?.webContents.send('royal:event', 'usage.state', { percent, resetsAt: '2026-12-26T00:00:00.000Z', at: new Date().toISOString() });
+          const batHidden = await until(`document.getElementById('weekbat').hidden`, 1_000);
+          weekNews(37);
+          const bat = await until(`!document.getElementById('weekbat').hidden && document.getElementById('weekbat').textContent === '63%' && document.getElementById('weekbat').title.startsWith('이번 주 남은 양 63% (쓴 양 37%)') && !document.getElementById('weekbat').classList.contains('low')`, 3_000);
+          await shot('refresh-0-battery');
+          weekNews(85);
+          const low = await until(`document.getElementById('weekbat').textContent === '15%' && document.getElementById('weekbat').classList.contains('low')`, 3_000);
+          console.log(`smoke: the week's usage as a battery by 최신화: hidden before a value=${batHidden}, what is left=${bat}, amber under 20%=${low}: ${String(await run(`document.getElementById('weekbat').title.replace(/\\n/g, ' / ')`))}`);
+          weekNews(37);
           // While it runs and when it stopped, drawn from the core's own news.
           const running = { running: true, held: false, pressed: true, steps: [{ step: 'fetch', state: 'done' }, { step: 'new', state: 'done' }, { step: 'places', state: 'done' }, { step: 'map', state: 'run' }, { step: 'items', state: 'wait' }], step: 'map', done: 3, total: 16, name: 'gitops', lastAt: rs.lastAt };
           win?.webContents.send('royal:event', 'refresh.progress', running);
@@ -458,8 +491,44 @@ function createWindow(): void {
           await shot('refresh-2-stopped');
           // 이어 하기 asks the core to go on; the core's own state answers it (nothing stopped there: a press).
           await click('#refreshbtn');
-          const back = await until(`/^최신화\\d\\d:\\d\\d$/.test(document.getElementById('refreshbtn').textContent)`, 20_000);
+          const back = await until(`/^최신화\\d{1,2}-\\d{1,2} \\d\\d:\\d\\d$/.test(document.getElementById('refreshbtn').textContent)`, 20_000);
           console.log(`smoke: 이어 하기 goes on and ends as the core says=${back}`);
+          // The archive (보관함, 12-22 user): a board dragged from the list on the left onto
+          // its line is put away; out again with 꺼내기; 지우기 asks once, then deletes it.
+          // A board not ended opens with the Fold box that folds and puts away.
+          await core.call('boards.press', { id: 1, button: 'call' });
+          await until(`/끝남 1/.test(document.querySelector('#boards-side .gl[data-key="done"]')?.textContent ?? '')`, 5_000);
+          await click('#boards-side .gl[data-key="done"]');
+          await until(`!!document.getElementById('board-1')`, 3_000);
+          // A board row dragged onto a target, as the card drag above: the page's own drag
+          // events (a real mouse drag is the system's own loop, which input events do not drive).
+          // Says whether the target lit up while the board was over it.
+          const dragTo = async (from: string, to: string): Promise<boolean> =>
+            (await run(`(() => { const dt = new DataTransfer(); const src = document.querySelector(${JSON.stringify(from)}); src.dispatchEvent(new DragEvent('dragstart', { bubbles: true, dataTransfer: dt })); const t = document.querySelector(${JSON.stringify(to)}); const r = t.getBoundingClientRect(); const at = { bubbles: true, cancelable: true, dataTransfer: dt, clientX: r.left + 20, clientY: r.top + r.height / 2 }; t.dispatchEvent(new DragEvent('dragover', at)); const lit = t.classList.contains('dropover'); t.dispatchEvent(new DragEvent('drop', at)); src.dispatchEvent(new DragEvent('dragend', { bubbles: true, dataTransfer: dt })); return lit; })()`)) === true;
+          const shelf = '#boards-side .gl[data-key="archive"]';
+          const lit = await dragTo('#board-1', shelf);
+          const putAway = await until(`/보관함 1/.test(document.querySelector('${shelf}')?.textContent ?? '') && /끝남 0/.test(document.querySelector('#boards-side .gl[data-key="done"]')?.textContent ?? '')`, 5_000);
+          const away = (await core.call('boards.view', { id: 1 })) as { archivedAt: string | null };
+          await click(shelf);
+          const rowBtns = await until(`[...document.querySelectorAll('#boards-side .li.arc .arcb .x')].map((x) => x.textContent).join() === '꺼내기,지우기'`, 3_000);
+          await run(`[...document.querySelectorAll('#boards-side .li.arc .arcb .x')].find((x) => x.textContent === '꺼내기').click(); true`);
+          const takenOut = await until(`/보관함 0/.test(document.querySelector('${shelf}')?.textContent ?? '') && /끝남 1/.test(document.querySelector('#boards-side .gl[data-key="done"]')?.textContent ?? '')`, 5_000);
+          await dragTo('#board-1', shelf);
+          await until(`!!document.querySelector('#boards-side .li.arc')`, 5_000);
+          await run(`[...document.querySelectorAll('#boards-side .li.arc .arcb .x')].find((x) => x.textContent === '지우기').click(); true`);
+          const asked = await until(`/되돌릴 수 없습니다/.test(document.querySelector('#boards-side .li.arc .arcw')?.textContent ?? '') && [...document.querySelectorAll('#boards-side .li.arc .arcb .x')].map((x) => x.textContent).join() === '꺼내기,정말 지우기,취소'`, 3_000);
+          await shot('board-archive');
+          await run(`[...document.querySelectorAll('#boards-side .li.arc .arcb .x')].find((x) => x.textContent === '정말 지우기').click(); true`);
+          const deleted = await until(`/보관함 0/.test(document.querySelector('${shelf}')?.textContent ?? '') && !document.getElementById('board-1')`, 5_000);
+          const noBoard1 = !((await core.call('boards.list', {})) as { id: number }[]).some((x) => x.id === 1);
+          console.log(`smoke: dragged onto 보관함, it lights up=${lit} and puts the board away=${putAway && !!away.archivedAt}, its row takes it out=${rowBtns && takenOut}, 지우기 asks once=${asked} and deletes it=${deleted && noBoard1}`);
+          await dragTo('#board-2', shelf);
+          const foldAsk = await until(`document.activeElement?.id === 'ask-2' && /접고 보관할까요/.test(document.querySelector('${P(2)} .ask')?.textContent ?? '') && /접고 보관/.test(document.querySelector('${P(2)} [data-act="foldOk"]')?.textContent ?? '')`, 5_000);
+          await shot('board-archive-fold');
+          keyIn('Escape');
+          await until(`!document.getElementById('ask-2')`, 3_000);
+          const stays = (await core.call('boards.view', { id: 2 })) as { state: string; archivedAt: string | null };
+          console.log(`smoke: a board not ended dropped there asks to fold and put away=${foldAsk}, nothing done without the answer=${stays.state === 'mine' && !stays.archivedAt}`);
           app.quit();
           return;
         }

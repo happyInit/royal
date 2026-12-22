@@ -33,7 +33,8 @@ const expect = (label, got, want) => {
   console.log(`${ok ? 'ok  ' : 'FAIL'} ${label}: ${got}${ok ? '' : ` (want ${want})`}`);
 };
 
-const core = spawn(electron, ['dist/core/main.js'], { env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', ROYAL_DATA_DIR: data, HOME: home }, stdio: ['pipe', 'pipe', 'pipe'] });
+// A stopped reply that does not end is waited for 0.8 s here (10 s in the app).
+const core = spawn(electron, ['dist/core/main.js'], { env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', ROYAL_DATA_DIR: data, HOME: home, ROYAL_STOP_WAIT_MS: '800' }, stdio: ['pipe', 'pipe', 'pipe'] });
 let log = '';
 core.stderr.on('data', (d) => (log += d));
 const pending = new Map();
@@ -43,6 +44,7 @@ const asks = [];
 const boardEvents = [];
 const boardAsks = [];
 const boardOpened = [];
+const boardRemoved = [];
 createInterface({ input: core.stdout }).on('line', (line) => {
   const m = JSON.parse(line);
   if (m.event === 'iris.event') events.push(m.params);
@@ -50,6 +52,7 @@ createInterface({ input: core.stdout }).on('line', (line) => {
   if (m.event === 'board.event') boardEvents.push(m.params);
   if (m.event === 'board.ask') boardAsks.push(m.params);
   if (m.event === 'board.opened') boardOpened.push(m.params);
+  if (m.event === 'board.removed') boardRemoved.push(m.params);
   if (m.event || !pending.has(m.id)) return;
   const { resolve, reject } = pending.get(m.id);
   pending.delete(m.id);
@@ -80,6 +83,9 @@ const dones = () => events.filter((e) => e.type === 'done').length;
 const texts = () => events.filter((e) => e.type === 'text').map((e) => e.text);
 // Each conversation the stand-in was started for (not the runs that only ask for the model list).
 const starts = () => readFileSync(join(rec, 'starts'), 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((s) => !s.args.join(' ').includes('disableAllHooks'));
+// The changes Royal asked of a running conversation (a stop, a model, an effort level).
+const controls = () => (existsSync(join(rec, 'controls')) ? readFileSync(join(rec, 'controls'), 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : []);
+const stops = () => events.filter((e) => e.type === 'done' && e.error === 'stopped').length;
 
 const untilAsync = async (what, cond, ms = 15000) => {
   const t = Date.now();
@@ -174,14 +180,31 @@ try {
   expect('its text comes with it, not as a reply of its own', `${use?.text.startsWith('Current week')} ${texts().at(-1)?.startsWith('Current week')}`, 'true false');
   expect('one process for the whole conversation', new Set(starts().map((s) => s.pid)).size, 1);
 
-  // Stopping a reply ends the process; the next message goes on with the same conversation.
+  // Stopping a reply keeps the process (K-62: each start connects the MCP
+  // servers again, and a sign-in can ask for a password each time): the agent
+  // ends the reply, and the next message goes on in the same process.
   const session = (await call('iris.state')).session;
+  const startsAtStop = starts().length;
   await call('iris.send', { text: 'SLOW' });
-  st = await call('iris.stop');
-  expect('stopped: no process, not busy', `${st.running} ${st.busy}`, 'false false');
+  await call('iris.stop');
+  await until('the stopped reply to end', () => stops() === 1);
+  st = await call('iris.state');
+  expect('stopped: the process stays, not busy', `${st.running} ${st.busy}`, 'true false');
+  expect('the stop was asked of the agent, its process not ended', `${controls().filter((c) => c.request.subtype === 'interrupt').length} ${starts().length - startsAtStop}`, '1 0');
+  expect('said once on the screen', events.filter((e) => e.type === 'notice' && e.text.startsWith('멈췄습니다')).length, 1);
   await call('iris.send', { text: 'again' });
   await until('the reply after stopping', () => texts().at(-1) === 'echo: again');
-  expect('the next message resumes the conversation', starts().at(-1).args.join(' ').includes(`--resume ${session}`), true);
+  expect('the next message goes on in the same process', starts().length - startsAtStop, 0);
+  // A reply that does not end when asked: its process ends after the wait, and
+  // the next message resumes the same conversation (the way before K-62).
+  await call('iris.send', { text: 'SLOWDEAF' });
+  await call('iris.stop');
+  await until('the reply that does not end to be ended', () => stops() === 2, 5000);
+  st = await call('iris.state');
+  expect('not ended by the agent: its process ends after the wait', `${st.running} ${st.busy}`, 'false false');
+  await call('iris.send', { text: 'again2' });
+  await until('the reply after the wait', () => texts().at(-1) === 'echo: again2');
+  expect('then the next message resumes the conversation', `${starts().length - startsAtStop} ${starts().at(-1).args.join(' ').includes(`--resume ${session}`)}`, '1 true');
 
   // A new conversation is not resumed.
   st = await call('iris.reset');
@@ -304,11 +327,11 @@ try {
   const gStart = starts().find((x) => x.args[x.args.indexOf('--mcp-config') + 1].endsWith(`b${g.id}-mcp.json`));
   const gammaStarts = starts().length;
   await call('boards.raise', { id: g.id, text: 'after gamma' });
-  await until('the reply after gamma', () => btext(g.id) === 'echo: after gamma');
+  await until('the reply after gamma', () => btext(g.id) === 'echo: Raise: after gamma');
   const afterGamma = starts().at(-1).args;
   expect('the next start leaves gamma out and goes on with the conversation', `${starts().length - gammaStarts} ${denied(afterGamma).includes('mcp__gamma')} ${afterGamma.join(' ').includes(`--resume sess-${gStart.pid}`)}`, '1 true true');
   await call('boards.raise', { id: g.id, text: 'once more' });
-  await until('the reply once more', () => btext(g.id) === 'echo: once more');
+  await until('the reply once more', () => btext(g.id) === 'echo: Raise: once more');
   expect('no second restart once gamma is left out', starts().length - gammaStarts, 1);
   // A Raise with a picture (12-21: the card's box takes pictures like the Iris window's): the
   // picture reaches the board's session, and the board's record says how many went.
@@ -330,7 +353,7 @@ try {
   expect('Check: later, with when to look again', `${v.state} ${v.note}`, 'later 다른 판이 끝나면');
   await call('boards.raise', { id: c.id, text: '범위를 줄여서' });
   await until('the reply to a Raise', () => reports(c.id) === 2);
-  expect('a Raise goes as written, then waits for the person', `${btext(c.id)} ${(await call('boards.view', { id: c.id })).state}`, 'echo: 범위를 줄여서 mine');
+  expect('a Raise goes as written, with the stage, then waits for the person', `${btext(c.id)} ${(await call('boards.view', { id: c.id })).state}`, 'echo: Raise · Preflop: 범위를 줄여서 mine');
   await call('boards.press', { id: c.id, button: 'call', pick: 'own', text: '내 안으로 간다' });
   await until('the report after a Call with the person’s own plan', () => reports(c.id) === 3);
   expect('a Call with the person’s own plan sends it', (await call('boards.view', { id: c.id })).card?.analysis.find((r) => r[0] === '받은 말')?.[1], 'Call: 내 안으로 간다');
@@ -361,22 +384,84 @@ try {
   await refused('an effort level the model does not take', 'iris.pick', { model: 'test-opus-8', effort: 'xhigh' }, 'unknown effort level');
   const ip = await call('iris.pick', { model: 'opus', effort: 'low' });
   expect('Iris’s own pick; the first-run pick stays', `${ip.pick?.model} ${ip.pick?.effort} ${JSON.stringify((await call('models.window')).picks.important) === firstRun}`, 'opus low true');
-  const irisSession = (await call('iris.state')).session;
+  const startsAtPick = starts().length;
   await call('iris.send', { text: 'picked' });
   await until('Iris’s reply after the pick', () => texts().at(-1) === 'echo: picked');
-  const ia = starts().at(-1).args.join(' ');
-  expect('Iris goes on with the same conversation on her pick', `${ia.includes('--model opus --effort low')} ${ia.includes(`--resume ${irisSession}`)}`, 'true true');
+  const asked = (n) => controls().slice(-n).map((x) => JSON.stringify(x.request)).join(' ');
+  expect('Iris’s pick goes on her running process, not a new one', `${starts().length - startsAtPick} ${asked(2)}`, '0 {"subtype":"set_model","model":"opus"} {"subtype":"apply_flag_settings","settings":{"effortLevel":"low"}}');
   const pb = await call('boards.open', { task: 'BOARD 고른 모델' });
   await until('the report on Iris’s pick', () => reports(pb.id) === 1);
   expect('a new board starts with Iris’s pick and keeps it', `${starts().at(-1).args.join(' ').includes('--model opus --effort low')} ${(await call('boards.view', { id: pb.id })).pick?.effort}`, 'true low');
   const bp = await call('boards.pick', { id: pb.id, model: 'opus', effort: 'high' });
   expect('the board’s own pick, Iris’s stays', `${bp.pick?.effort} ${(await call('iris.state')).pick?.effort}`, 'high low');
+  const startsAtBoardPick = starts().length;
   await call('boards.raise', { id: pb.id, text: '다시' });
   await until('the reply on the board’s pick', () => reports(pb.id) === 2);
-  const pa = starts().at(-1).args.join(' ');
-  expect('the board goes on with its conversation on its own pick', `${pa.includes('--model opus --effort high')} ${pa.includes('--resume')}`, 'true true');
+  expect('the board’s pick goes on its running process, not a new one', `${starts().length - startsAtBoardPick} ${asked(2)}`, '0 {"subtype":"set_model","model":"opus"} {"subtype":"apply_flag_settings","settings":{"effortLevel":"high"}}');
   await call('boards.press', { id: pb.id, button: 'fold' });
   await refused('an ended board’s model is not changed', 'boards.pick', { id: pb.id, effort: 'low' }, 'the board has ended');
+
+  // A board's stop keeps its session too (K-62): the board waits for the
+  // person once the reply has ended, and the stopped reply is no report.
+  const s1 = await call('boards.open', { task: 'BOARD 멈춤' });
+  await until('the report to stop after', () => reports(s1.id) === 1);
+  const startsAtBoardStop = starts().length;
+  await call('boards.raise', { id: s1.id, text: 'SLOW' });
+  await call('boards.stop', { id: s1.id });
+  await untilAsync('the stopped board to wait for the person', async () => (await call('boards.view', { id: s1.id })).state === 'mine');
+  const sv = await call('boards.view', { id: s1.id });
+  expect('a stopped board: no report from the stopped reply, the person’s turn', `${sv.records.filter((r) => r.kind === 'report').length} ${sv.state}`, '1 mine');
+  await call('boards.raise', { id: s1.id, text: '이어서' });
+  await until('the reply after the board’s stop', () => reports(s1.id) === 3);
+  expect('the next Raise goes on in the same process', starts().length - startsAtBoardStop, 0);
+  await call('boards.press', { id: s1.id, button: 'fold' });
+
+  // J-82 (12-22 user): a Raise never moves a board, River included; a Call
+  // moves it forward, and back only when the option Called goes back.
+  const j = await call('boards.open', { task: 'BOARD 단계' });
+  await until('the Preflop report', () => reports(j.id) === 1);
+  await call('boards.raise', { id: j.id, text: 'HDR:Flop 질문' });
+  await until('the reply to the Raise', () => reports(j.id) === 2);
+  let jv = await call('boards.view', { id: j.id });
+  expect('a Raise goes with the stage; its reply does not move the board', `${jv.card?.analysis.find((r) => r[0] === '받은 말')?.[1]} · ${jv.stage}`, 'Raise · Preflop: HDR:Flop 질문 · Preflop');
+  expect('said once on the board’s screen', boardEvents.filter((e) => e.id === j.id && e.ev.type === 'notice' && e.ev.text.startsWith('판 단계는 Preflop 그대로')).length, 1);
+  await call('boards.press', { id: j.id, button: 'call', pick: 'own', text: 'HDR:River 가자' });
+  await until('the reply to the Call', () => reports(j.id) === 3);
+  expect('a Call moves it forward', (await call('boards.view', { id: j.id })).stage, 'River');
+  await call('boards.raise', { id: j.id, text: 'HDR:Turn 하나 더' });
+  await until('the reply to a Raise at River', () => reports(j.id) === 4);
+  expect('a Raise at River stays at River', (await call('boards.view', { id: j.id })).stage, 'River');
+  await call('boards.press', { id: j.id, button: 'call', pick: 1 });
+  await until('the reply to a Call that does not go back', () => reports(j.id) === 5);
+  expect('a Call does not take it back by itself', (await call('boards.view', { id: j.id })).stage, 'River');
+  await call('boards.press', { id: j.id, button: 'call', pick: 2 });
+  await until('the reply to the option going back', () => reports(j.id) === 6);
+  jv = await call('boards.view', { id: j.id });
+  expect('the option that goes back takes it back (the card names where)', `${jv.stage} ${jv.card?.back?.join(',')}`, 'Turn ,Turn');
+  const jnote = starts().at(-1).args[starts().at(-1).args.indexOf('--append-system-prompt') + 1] ?? '';
+  expect('a board is told: a Raise never moves it, going back is an option', `${jnote.includes('A Raise never moves the board')} ${jnote.includes('third item')}`, 'true true');
+  expect('a board gives the options there really are (12-22 user)', `${jnote.includes('as many as there really are, one to five')} ${jnote.includes('one to three')}`, 'true false');
+  await call('boards.press', { id: j.id, button: 'fold' });
+
+  // The archive (보관함, 12-22 user): an ended board is put away, its record
+  // kept; one not ended only when the person says fold; out again; deleted for
+  // good from the archive only, with its record and what Royal kept for it.
+  const a1 = await call('boards.open', { task: 'BOARD 보관' });
+  await until('the report on the board to put away', () => reports(a1.id) === 1);
+  await refused('a board not ended is not put away by itself', 'boards.archive', { id: a1.id }, 'the board has not ended');
+  let av = await call('boards.archive', { id: a1.id, fold: true, note: '보관함으로' });
+  expect('put away when the person says fold: folded with the reason, in the archive', `${av.state} ${av.note} ${!!av.archivedAt}`, 'folded 보관함으로 true');
+  const d0 = dones();
+  await call('iris.send', { text: 'STATUS' });
+  await until('the live board after putting one away', () => dones() > d0);
+  expect('Iris does not list a board put away', texts().at(-1).includes(`Board ${a1.id} `), false);
+  av = await call('boards.unarchive', { id: a1.id });
+  expect('taken out: back on the lists', av.archivedAt, null);
+  await refused('only a board in the archive is deleted', 'boards.remove', { id: a1.id }, 'only an archived board is deleted');
+  await call('boards.archive', { id: a1.id });
+  await call('boards.remove', { id: a1.id });
+  expect('deleted: gone from the boards, said so', `${(await call('boards.list')).some((x) => x.id === a1.id)} ${boardRemoved.some((x) => x.id === a1.id)}`, 'false true');
+  await refused('a deleted board has no view', 'boards.view', { id: a1.id }, `no board ${a1.id}`);
 
   // Nothing chosen: none of the agent's MCP servers starts on a board (only Royal's own tool).
   await call('ssot.choose', { kind: 'mcp', name: 'alpha', on: false });
@@ -391,6 +476,10 @@ try {
     const values = saved.prepare('SELECT key, value FROM settings').all();
     saved.close();
     expect('only server names are kept, not their settings', JSON.stringify(values).includes('FAKE-KEY'), false);
+    const left = new DatabaseSync(join(data, 'royal.db'), { readOnly: true });
+    const logRows = left.prepare('SELECT count(*) AS n FROM board_log WHERE board_id = ?').get(a1.id).n;
+    left.close();
+    expect('a deleted board leaves no record and no settings of its own', `${logRows} ${values.filter((v) => v.key.startsWith(`board.${a1.id}.`)).length}`, '0 0');
     expect('the names kept for the folder', values.find((v) => v.key === `mcp.known:${realpathSync(work)}`)?.value, '["alpha","beta","claude.ai Example Docs","gamma"]');
   }
 

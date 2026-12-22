@@ -10,7 +10,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import type { ChatPick, WorkModels } from '../models';
 import { AgentChat, type Ask, type IrisState } from '../iris/chat';
 import type { AgentPlugin, ChatEvent, FoundTool, ModelPick } from '../types';
-import { boardInstructions, type Card, type Flow, readCard, readHeader } from './flow';
+import { boardInstructions, type Card, type Flow, readCard, readHeader, type Stage, STAGES } from './flow';
 
 // going: the session is working · mine: a report waits for the person ·
 // later: Check · done: ended after Showdown · folded: Fold.
@@ -40,6 +40,8 @@ export interface Board {
   note: string | null;
   // The model and effort level it runs with (kept from Iris's when it opened); null: the first-run pick.
   pick: ChatPick | null;
+  // When it was put in the archive (보관함); null while it is on the lists.
+  archivedAt: string | null;
 }
 
 // A line of the briefing's 받은 보고: a board's report or its end.
@@ -71,12 +73,21 @@ export interface BoardView extends Board {
   records: { at: string; kind: string; text: string }[];
 }
 
-type Row = { id: number; title: string; task: string; state: BoardState; stage: string | null; importance: string | null; created_at: string; updated_at: string; ended_at: string | null };
+type Row = { id: number; title: string; task: string; state: BoardState; stage: string | null; importance: string | null; created_at: string; updated_at: string; ended_at: string | null; archived_at: string | null };
+
+// What the person last sent a board, which decides what the reply's header
+// may do to its stage (J-82): the request, a Raise, or a Call (and the earlier
+// stage the option Called goes back to, when it goes back).
+type Said = { kind: 'task' } | { kind: 'raise' } | { kind: 'call'; back: Stage | null };
 
 export class Boards {
   private chats = new Map<number, AgentChat>();
   // The last report text of the reply under way, per board.
   private lastText = new Map<number, string>();
+  // What the person last sent each board (lastSaid reads the record after a restart).
+  private said = new Map<number, Said>();
+  // Boards told once in this reply that a header did not move them.
+  private kept = new Set<number>();
 
   constructor(
     private readonly db: DatabaseSync,
@@ -114,8 +125,14 @@ export class Boards {
     if (!this.db.prepare("SELECT 1 FROM settings WHERE key = 'workFolder'").get()) throw new Error('no work folder');
     const title = (name?.trim() || text).split('\n')[0]!.slice(0, 60);
     const now = new Date().toISOString();
-    const id = Number(this.db.prepare("INSERT INTO boards (title, task, state, created_at, updated_at) VALUES (?, ?, 'going', ?, ?)").run(title, text, now, now).lastInsertRowid);
+    // A number is never given again, even after its board is deleted: the
+    // person knows boards by number (SQLite would give the highest one again).
+    const top = this.db.prepare("SELECT max(coalesce((SELECT max(id) FROM boards), 0), coalesce((SELECT CAST(value AS INTEGER) FROM settings WHERE key = 'boards.lastId'), 0)) AS n").get() as unknown as { n: number };
+    const id = top.n + 1;
+    this.db.prepare("INSERT INTO boards (id, title, task, state, created_at, updated_at) VALUES (?, ?, ?, 'going', ?, ?)").run(id, title, text, now, now);
+    this.db.prepare("INSERT INTO settings (key, value) VALUES ('boards.lastId', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value").run(String(id));
     this.record(id, 'task', text);
+    this.said.set(id, { kind: 'task' });
     // The board keeps the model Iris has now; its card's chip changes it later.
     await this.models.pin(`board.${id}`);
     this.send('board.opened', { id, by });
@@ -137,7 +154,7 @@ export class Boards {
     const today = new Date().toDateString();
     const order: Record<BoardState, number> = { mine: 0, going: 1, later: 2, done: 3, folded: 4 };
     const rows = this.list()
-      .filter((b) => !b.endedAt || new Date(b.endedAt).toDateString() === today)
+      .filter((b) => !b.archivedAt && (!b.endedAt || new Date(b.endedAt).toDateString() === today))
       .sort((a, b) => order[a.state] - order[b.state] || b.updatedAt.localeCompare(a.updatedAt));
     if (!rows.length) return 'No boards are open, and none ended today.';
     return rows
@@ -209,10 +226,13 @@ export class Boards {
   async raise(id: number, text: string, images: { mediaType: string; data: string }[] = []): Promise<Board> {
     const t = text.trim();
     if (!t && !images.length) throw new Error('empty message');
-    this.workable(id);
+    const b = this.workable(id);
     this.record(id, 'raise', withPictures(t, images.length));
+    this.said.set(id, { kind: 'raise' });
+    this.kept.delete(id);
     this.setState(id, 'going');
-    await this.chat(id).send({ text: t, images });
+    // The stage goes with the words, so the session answers at it (J-82).
+    await this.chat(id).send({ text: `Raise${b.stage ? ` · ${b.stage}` : ''}: ${t}`.trimEnd(), images });
     return this.board(this.row(id));
   }
 
@@ -229,6 +249,8 @@ export class Boards {
     }
     let said = 'Call';
     let images: { mediaType: string; data: string }[] = [];
+    // A plain Call goes with the recommendation, the first option.
+    let back = how.pick === undefined ? (b.card?.back?.[0] ?? null) : null;
     if (how.pick === 'own') {
       const own = how.text?.trim();
       if (!own) throw new Error('empty plan');
@@ -238,8 +260,11 @@ export class Boards {
       const option = b.card?.options[how.pick - 1];
       if (!option) throw new Error('no such option');
       said = `Call: ${how.pick}. ${option[0]}`;
+      back = b.card?.back?.[how.pick - 1] ?? null;
     }
     this.record(id, 'button', withPictures(said, images.length));
+    this.said.set(id, { kind: 'call', back });
+    this.kept.delete(id);
     if (b.stage === 'Showdown') this.end(id, 'done');
     else {
       this.setState(id, 'going');
@@ -256,10 +281,14 @@ export class Boards {
     return this.board(this.row(id));
   }
 
-  // Stops the reply under way; the board waits for the person.
+  // Stops the reply under way. The session ends the reply and stays (its
+  // 'stopped' done puts the board in the person's hands, onChat); the board
+  // shows 멈추는 중 until then, a moment as a rule.
   stop(id: number): Board {
-    this.chats.get(id)?.stop();
-    if (this.row(id).state === 'going') {
+    const c = this.chats.get(id);
+    c?.stop();
+    if (c?.isStopping()) this.say(id, '멈추는 중');
+    else if (this.row(id).state === 'going') {
       this.setState(id, 'mine');
       this.say(id, '멈췄습니다 · 답을 기다립니다');
     }
@@ -277,6 +306,48 @@ export class Boards {
 
   shutdown(): void {
     for (const c of this.chats.values()) c.shutdown();
+  }
+
+  // Into the archive (보관함, 12-22 user: "좌측 패널에서 드래그 앤 드롭으로
+  // 보관함에 넣으면 저절로 보관되면 좋겠어"): off the lists, its record kept. A
+  // board not ended is folded first, with the person's reason, only when they
+  // said so (fold); a reply under way ends with its session, as with Fold.
+  archive(id: number, fold = false, note?: string): Board {
+    const b = this.board(this.row(id));
+    if (b.state !== 'done' && b.state !== 'folded') {
+      if (!fold) throw new Error('the board has not ended');
+      const why = note?.trim().slice(0, 500) ?? '';
+      this.record(id, 'button', `Fold${why ? ` · ${why}` : ''}`);
+      this.end(id, 'folded');
+    }
+    this.db.prepare('UPDATE boards SET archived_at = ? WHERE id = ?').run(new Date().toISOString(), id);
+    this.changed(id);
+    return this.board(this.row(id));
+  }
+
+  // Out of the archive, back where an ended board shows.
+  unarchive(id: number): Board {
+    this.row(id);
+    this.db.prepare('UPDATE boards SET archived_at = NULL WHERE id = ?').run(id);
+    this.changed(id);
+    return this.board(this.row(id));
+  }
+
+  // Gone for good, from the archive only: the board, its record (the request,
+  // reports, buttons and decisions; board_log goes with it) and what Royal kept
+  // for it. The agent's own record of the conversation stays with the agent:
+  // Royal never touches it (Claude Code deletes it after cleanupPeriodDays,
+  // 30 days by default, code.claude.com/docs/en/settings-reference).
+  remove(id: number): void {
+    if (!this.row(id).archived_at) throw new Error('only an archived board is deleted');
+    this.chats.get(id)?.close();
+    this.chats.delete(id);
+    this.db.prepare('DELETE FROM boards WHERE id = ?').run(id);
+    this.db.prepare('DELETE FROM settings WHERE key LIKE ?').run(`board.${id}.%`);
+    this.said.delete(id);
+    this.lastText.delete(id);
+    this.kept.delete(id);
+    this.send('board.removed', { id });
   }
 
   // ---- inside
@@ -299,7 +370,7 @@ export class Boards {
       meaning: this.flow().importance.find((l) => l.name === r.importance)?.meaning ?? null,
       session: session ? session.value.slice(0, 8) : null,
       createdAt: r.created_at, updatedAt: r.updated_at, endedAt: r.ended_at, asks: this.chats.get(r.id)?.state().asks ?? [],
-      card, words, raised: raised ?? null, note, pick: this.models.chatPick(`board.${r.id}`),
+      card, words, raised: raised ?? null, note, pick: this.models.chatPick(`board.${r.id}`), archivedAt: r.archived_at,
     };
   }
 
@@ -359,23 +430,67 @@ export class Boards {
     return c;
   }
 
+  // A report's header on the board (J-82, 12-22 user). The importance is
+  // taken as written. The stage moves only as the person's last word allows:
+  // a reply to a Raise keeps it, at any stage; a reply to a Call moves it
+  // forward, and back only to the earlier stage of the option Called (the card
+  // names it); the request's first reply sets it. A stage not taken is said
+  // once on the board's screen; the board's stage stays.
+  private takeHeader(id: number, h: { stage: Stage | null; importance: string | null }): void {
+    const now = this.row(id).stage as Stage | null;
+    let stage = h.stage;
+    if (stage && now && stage !== now) {
+      const said = this.lastSaid(id);
+      const ahead = STAGES.indexOf(stage) > STAGES.indexOf(now);
+      const taken = said.kind === 'task' || (said.kind === 'call' && (ahead || said.back === stage));
+      if (!taken) {
+        if (!this.kept.has(id)) {
+          this.kept.add(id);
+          this.chats.get(id)?.notice({ type: 'notice', text: `판 단계는 ${now} 그대로입니다(${said.kind === 'raise' ? 'Raise에 답한 보고는 단계를 바꾸지 않습니다' : '뒤로 가는 선택지를 Call했을 때만 뒤로 갑니다'}).` });
+        }
+        stage = now;
+      }
+    }
+    this.db.prepare('UPDATE boards SET stage = coalesce(?, stage), importance = coalesce(?, importance), updated_at = ? WHERE id = ?').run(stage, h.importance, new Date().toISOString(), id);
+  }
+
+  // What the person last sent the board: kept in this run of the app, else
+  // read from its record (after a restart, a Call's way back is not known).
+  private lastSaid(id: number): Said {
+    const kept = this.said.get(id);
+    if (kept) return kept;
+    const r = this.db.prepare("SELECT kind, text FROM board_log WHERE board_id = ? AND kind IN ('task', 'raise', 'button') ORDER BY id DESC LIMIT 1").get(id) as unknown as { kind: string; text: string } | undefined;
+    if (r?.kind === 'raise') return { kind: 'raise' };
+    if (r?.kind === 'button' && r.text.startsWith('Call')) return { kind: 'call', back: null };
+    return { kind: 'task' };
+  }
+
   private onChat(id: number, event: string, params: unknown): void {
     if (event === 'board.event') {
       const ev = params as ChatEvent;
-      if (ev.type === 'text') {
+      // What a stopped reply still says is no report and moves nothing.
+      if (ev.type === 'text' && !this.chats.get(id)?.isStopping()) {
         this.lastText.set(id, ev.text);
         const h = readHeader(ev.text, this.flow());
-        if (h) this.db.prepare('UPDATE boards SET stage = ?, importance = coalesce(?, importance), updated_at = ? WHERE id = ?').run(h.stage, h.importance, new Date().toISOString(), id);
+        if (h) this.takeHeader(id, h);
       }
       if (ev.type === 'done') {
         const text = this.lastText.get(id);
         this.lastText.delete(id);
-        if (text) this.record(id, 'report', text);
-        // The reply is over: the board waits for the person's button.
+        this.kept.delete(id);
         const r = this.row(id);
-        if (r.state === 'going') {
-          this.setState(id, 'mine');
-          this.say(id, `${r.stage ? `${r.stage} 보고` : '보고'} · 답을 기다립니다`);
+        if (ev.error === 'stopped') {
+          if (r.state === 'going') {
+            this.setState(id, 'mine');
+            this.say(id, '멈췄습니다 · 답을 기다립니다');
+          }
+        } else {
+          if (text) this.record(id, 'report', text);
+          // The reply is over: the board waits for the person's button.
+          if (r.state === 'going') {
+            this.setState(id, 'mine');
+            this.say(id, `${r.stage ? `${r.stage} 보고` : '보고'} · 답을 기다립니다`);
+          }
         }
       }
       this.send('board.event', { id, ev });

@@ -1,7 +1,10 @@
 // The Iris conversation (step 2, J-57): the agent's own conversation, drawn by
 // Royal. One process per conversation, kept running between messages, so the
 // folder's start and end hooks run once for it (K-21: a session board sees one
-// session, not one per message). It runs in the work folder the person set:
+// session, not one per message). It stays through a stop and a change of
+// model or effort level too (K-62, 12-22 user: "그 판이 완전히 종료되기전까진 그냥
+// 계속 유지"): each start connects the agent's MCP servers again, and a
+// server's sign-in can ask the person for a password each time. It runs in the work folder the person set:
 // that folder's instructions, settings and hooks apply (check ⓕ), and Royal
 // never goes into a repo folder inside it by itself. The model is the one for
 // important work, given at launch only.
@@ -18,7 +21,7 @@ import * as path from 'node:path';
 import * as readline from 'node:readline';
 import type { DatabaseSync } from 'node:sqlite';
 import type { ChatPick, WorkModels } from '../models';
-import type { AgentPlugin, ChatEvent, ChatMessage, FoundTool, ModelPick } from '../types';
+import type { AgentPlugin, ChatControl, ChatEvent, ChatMessage, FoundTool, ModelPick } from '../types';
 
 // The name Royal's approval tool runs under in the conversation's MCP config.
 const OWN_SERVER = 'royal';
@@ -51,6 +54,9 @@ export interface IrisState {
 }
 
 const LOG_MAX = 2000;
+// How long a stopped reply has to end on its own before its process ends
+// (a check gives a shorter wait from the shell: ROYAL_STOP_WAIT_MS).
+const STOP_WAIT = Number(process.env.ROYAL_STOP_WAIT_MS) || 10_000;
 
 // Who a conversation is: Iris, or one board (판) of work. Its own approval
 // socket and MCP config file (tag), the name it is told (name), where its
@@ -84,6 +90,14 @@ export class AgentChat {
   private loaded: { chosen: Set<string>; leftOut: Set<string> } | null = null;
   // A server neither chosen nor left out turned up: start again after this reply.
   private restartAfterTurn = false;
+  // A stop under way: the reply was asked to end and the process goes on. If
+  // the reply has not ended in STOP_WAIT, the process ends as before.
+  private stopping: NodeJS.Timeout | null = null;
+  // A model or effort level picked while a reply was under way: put on the process when it ends.
+  private pickAfterTurn = false;
+  // The changes asked of the running process and not answered yet, by id.
+  private changes = new Map<string, ChatControl>();
+  private nextChange = 1;
   // What the last conversation reported about its MCP servers (names and states).
   private seen: FoundTool[] | null = null;
   private readonly server: net.Server;
@@ -221,6 +235,19 @@ export class AgentChat {
           this.onTools(folder, ev.tools);
           continue;
         }
+        if (ev.type === 'control') {
+          if (this.proc === p) this.onControl(ev);
+          continue;
+        }
+        // The stopped reply has ended: the process waits for the next message.
+        if (ev.type === 'done' && this.stopping && this.proc === p) {
+          clearTimeout(this.stopping);
+          this.stopping = null;
+          this.busy = false;
+          this.stopped(ev.costUsd);
+          this.afterTurn();
+          continue;
+        }
         if (ev.type === 'started') {
           if (ev.session) this.set(`${this.who.key}.session`, ev.session);
           if (ev.commands.length) this.set(`${this.who.key}.commands`, JSON.stringify(ev.commands));
@@ -230,17 +257,14 @@ export class AgentChat {
         this.record(ev);
         this.emit(`${this.who.events}.event`, ev);
         if (ev.type === 'started' || ev.type === 'done') this.changed();
-        if (ev.type === 'done' && this.restartAfterTurn && this.proc === p) {
-          this.end();
-          this.changed();
-        }
+        if (ev.type === 'done' && this.proc === p) this.afterTurn();
       }
     });
     p.on('exit', (code) => {
       if (this.proc !== p) return;
-      this.proc = null;
-      this.busy = false;
-      this.dropAsks('the conversation ended');
+      const wasStopping = !!this.stopping;
+      this.end();
+      if (wasStopping) return void this.stopped();
       if (code && code !== 0) {
         const ev: ChatEvent = { type: 'notice', text: `대화 프로세스가 끝났습니다(${code}). 다음 메시지에서 이어 갑니다.` };
         this.record(ev);
@@ -251,28 +275,117 @@ export class AgentChat {
   }
 
   // A model or effort level picked in the window's chip: kept for this
-  // conversation and used from its next start. A process waiting for a
-  // message ends now, so the next message starts with the pick and goes on
-  // with the same conversation; one that is replying ends after the reply.
+  // conversation, and put on the running process without starting it again,
+  // now or after the reply under way. An agent that cannot change it while it
+  // runs, or a change that does not hold, ends the process instead, and the
+  // next message starts with the pick, going on with the same conversation.
   async setPick(pick: ModelPick): Promise<IrisState> {
     await this.models.setChatPick(this.who.key, pick);
     if (this.proc) {
-      if (this.busy) this.restartAfterTurn = true;
-      else this.end();
+      if (this.busy) this.pickAfterTurn = true;
+      else this.applyPick();
     }
     this.changed();
     return this.state();
   }
 
-  // Stops the reply under way. The process ends; the next message goes on with the same conversation.
+  // Stops the reply under way. The agent ends the reply and its process waits
+  // for the next message, which goes on with the same conversation. An agent
+  // that cannot, or a reply that has not ended in STOP_WAIT, ends the process
+  // as before. Questions waiting for the person are declined.
   stop(): IrisState {
-    if (this.proc) {
-      const ev: ChatEvent = { type: 'notice', text: '멈췄습니다. 다음 메시지에서 이어 갑니다.' };
-      this.record(ev);
-      this.emit(`${this.who.events}.event`, ev);
+    const p = this.proc;
+    if (!p || !this.busy || this.stopping) return this.state();
+    this.dropAsks('the reply was stopped');
+    const line = this.agent ? this.control(this.agent, { kind: 'stop' }) : null;
+    if (!line) {
       this.end();
+      this.stopped();
+      return this.state();
     }
+    p.stdin!.write(line);
+    this.stopping = setTimeout(() => {
+      if (this.proc !== p || !this.stopping) return;
+      this.end();
+      this.stopped();
+    }, STOP_WAIT);
+    this.stopping.unref();
+    this.changed();
     return this.state();
+  }
+
+  // Whether a stopped reply is still ending.
+  isStopping(): boolean {
+    return !!this.stopping;
+  }
+
+  // A reply ended by a stop: a 'done' the screens and boards know, and a note.
+  private stopped(costUsd: number | null = null): void {
+    const done: ChatEvent = { type: 'done', ok: false, costUsd, error: 'stopped' };
+    this.record(done);
+    this.emit(`${this.who.events}.event`, done);
+    this.notice({ type: 'notice', text: '멈췄습니다. 다음 메시지에서 같은 대화로 이어 갑니다.' });
+    this.changed();
+  }
+
+  // What waits for a reply to end: a start again for a server left out, or the pick.
+  private afterTurn(): void {
+    if (this.restartAfterTurn) {
+      this.end();
+      this.changed();
+    } else if (this.pickAfterTurn) this.applyPick();
+  }
+
+  // The pick of the moment on the running process: its model, then its effort level.
+  private applyPick(): void {
+    this.pickAfterTurn = false;
+    const p = this.proc;
+    const agent = this.agent;
+    if (!p || !agent) return;
+    void this.models.chatPickNow(this.who.key).then(
+      (pick) => {
+        if (this.proc !== p) return;
+        const lines = [this.control(agent, { kind: 'model', model: pick.model ?? null }), this.control(agent, { kind: 'effort', effort: pick.effort ?? null })];
+        if (lines.some((l) => !l)) {
+          this.end();
+          this.changed();
+          return;
+        }
+        for (const l of lines) p.stdin!.write(l!);
+      },
+      () => {
+        if (this.proc !== p) return;
+        this.end();
+        this.changed();
+      },
+    );
+  }
+
+  // The line for a change to the running process, kept by id until it is answered.
+  private control(agent: AgentPlugin, change: ChatControl): string | null {
+    const id = String(this.nextChange++);
+    const line = agent.chatControl?.(change, id) ?? null;
+    if (line) this.changes.set(id, change);
+    return line;
+  }
+
+  // The agent's answer to a change. A stop that did not hold ends the process
+  // now; a model or effort level that did not hold, after the reply under way.
+  private onControl(ev: Extract<ChatEvent, { type: 'control' }>): void {
+    const change = this.changes.get(ev.id);
+    if (!change) return;
+    this.changes.delete(ev.id);
+    if (ev.ok) return;
+    console.error(`[${this.who.tag}] change not taken (${change.kind}): ${(ev.error ?? '').slice(0, 120)}`);
+    if (change.kind === 'stop') {
+      if (!this.stopping) return;
+      this.end();
+      this.stopped();
+    } else if (this.busy) this.restartAfterTurn = true;
+    else {
+      this.end();
+      this.changed();
+    }
   }
 
   // A new conversation: the old one stays in the agent's own list.
@@ -362,6 +475,10 @@ export class AgentChat {
     this.proc = null;
     this.loaded = null;
     this.restartAfterTurn = false;
+    this.pickAfterTurn = false;
+    if (this.stopping) clearTimeout(this.stopping);
+    this.stopping = null;
+    this.changes.clear();
     this.busy = false;
     this.dropAsks('the conversation was stopped');
     p.stdin?.end();

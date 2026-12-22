@@ -5,7 +5,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import * as readline from 'node:readline';
 import { userEnv } from '../env';
-import type { AgentPlugin, AuthStatus, ChatEvent, ChatMessage, ChatOptions, ChatTools, Command, FoundTool, ModelMenu, ModelOption, ModelPick, PlanUsage, ReadOptions, SessionOptions, UsageRow, WorkOptions, WorkResult } from '../types';
+import type { AgentPlugin, AuthStatus, ChatControl, ChatEvent, ChatMessage, ChatOptions, ChatTools, Command, FoundTool, ModelMenu, ModelOption, ModelPick, PlanUsage, ReadOptions, SessionOptions, UsageRow, WorkOptions, WorkResult } from '../types';
 import { CliAgent, compareVersions, installScript, run, usualPlaces, VERSION_RE, type Candidate } from './common';
 
 const BIN = process.platform === 'win32' ? 'claude.exe' : 'claude';
@@ -170,6 +170,8 @@ const MODELS_REQUEST = 'royal-models';
 // An MCP server's state as the running conversation reports it.
 const SERVER_STATE: Record<string, FoundTool['state']> = { connected: 'ok', 'needs-auth': 'auth', failed: 'failed', pending: 'pending', disabled: 'off' };
 const TOOLS_REQUEST = 'royal-tools';
+// The ids of the changes Royal makes to a running conversation (chatControl).
+const CONTROL_ID = 'royal-change-';
 
 // Claude Code bundled inside an editor extension. Only the newest version per editor.
 async function extensionBinaries(home: string): Promise<Candidate[]> {
@@ -409,6 +411,20 @@ export class ClaudePlugin extends CliAgent implements AgentPlugin {
     return `${JSON.stringify({ type: 'control_request', request_id: TOOLS_REQUEST, request: { subtype: 'mcp_status' } })}\n`;
   }
 
+  // Changes to a running conversation, on stdin: the control requests behind
+  // the Agent SDK's interrupt(), setModel() and applyFlagSettings()
+  // (code.claude.com/docs/en/agent-sdk/typescript, which also speaks of a
+  // client sending them itself). interrupt ends the reply under way with an
+  // error_during_execution result and keeps the session open
+  // (agent-sdk/streaming-vs-single-mode); a model holds from Claude Code's next
+  // call to the model; effortLevel from the next turn, null going back to the
+  // model's own default. Checked on 2.1.353 (12-22): each answers success and
+  // the process stays; a request it does not know answers an error.
+  chatControl(change: ChatControl, id: string): string {
+    const request = change.kind === 'stop' ? { subtype: 'interrupt' } : change.kind === 'model' ? { subtype: 'set_model', model: change.model ?? 'default' } : { subtype: 'apply_flag_settings', settings: { effortLevel: change.effort } };
+    return `${JSON.stringify({ type: 'control_request', request_id: `${CONTROL_ID}${id}`, request })}\n`;
+  }
+
   chatInput(msg: ChatMessage): string {
     const content: unknown[] = [];
     if (msg.text) content.push({ type: 'text', text: msg.text });
@@ -461,7 +477,9 @@ export class ClaudePlugin extends CliAgent implements AgentPlugin {
         return [{ type: 'done', ok, costUsd: typeof o.total_cost_usd === 'number' ? o.total_cost_usd : null, error: ok ? undefined : String(o.subtype ?? 'error') }];
       }
       case 'control_response': {
-        const r = o.response as { request_id?: unknown; subtype?: unknown; response?: { mcpServers?: unknown } } | undefined;
+        const r = o.response as { request_id?: unknown; subtype?: unknown; error?: unknown; response?: { mcpServers?: unknown } } | undefined;
+        // The answer to a change on a running conversation (chatControl): whether it held.
+        if (typeof r?.request_id === 'string' && r.request_id.startsWith(CONTROL_ID)) return [{ type: 'control', id: r.request_id.slice(CONTROL_ID.length), ok: r.subtype === 'success', ...(r.subtype === 'success' ? {} : { error: String(r.error ?? r.subtype ?? 'error').slice(0, 200) }) }];
         if (r?.request_id !== TOOLS_REQUEST || r.subtype !== 'success' || !Array.isArray(r.response?.mcpServers)) return [];
         // Name and state only: the rest (settings, tools) is not read.
         const tools = (r.response.mcpServers as { name?: unknown; status?: unknown }[])

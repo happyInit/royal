@@ -111,7 +111,7 @@ type Job =
   | { kind: 'file'; source: number; part: string; items: { id: number; locator: string; kind: string; name: string }[] };
 
 // Runs a command with text on stdin. Neither the text nor the answer is ever logged.
-function runWith(cmd: Command, input: string, ms: number): Promise<{ code: number | null; stdout: string }> {
+export function runWith(cmd: Command, input: string, ms: number): Promise<{ code: number | null; stdout: string }> {
   return new Promise((resolve, reject) => {
     const p = spawn(cmd.file, cmd.args, { cwd: cmd.cwd, env: cmd.env, stdio: ['pipe', 'pipe', 'ignore'] });
     let out = '';

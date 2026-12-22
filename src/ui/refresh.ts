@@ -18,11 +18,12 @@ let drawn = '';
 const n = (v: number): string => v.toLocaleString('ko-KR');
 const MARK: Record<StepRow['state'], string> = { wait: '○', run: '●', done: '✓', missed: '!', paused: '‖' };
 
-// When it last went through: the time today, the date and time before.
+// When it last went through, the date always first (12-22 user: "시간을 보여주기보다
+// 날짜를 찍는게 더 낫지않나? 매일 최신화를 안할 수 있잖아"): '12-22 09:04'.
 function whenText(iso: string): string {
   const d = new Date(iso);
   const hm = d.toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit', hour12: false });
-  return d.toDateString() === new Date().toDateString() ? hm : `${d.getMonth() + 1}-${d.getDate()} ${hm}`;
+  return `${d.getMonth() + 1}-${d.getDate()} ${hm}`;
 }
 
 export function refreshRunning(): boolean {

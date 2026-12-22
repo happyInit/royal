@@ -10,6 +10,7 @@ import { closeIrisWindow, initIrisMain, irisMainModelChanged, irisWindowFloating
 import { modelsShown, renderModels } from './models';
 import { initMap, renderMap } from './map';
 import { closePicker, pickerOpen } from './pickmodel';
+import { initBattery, renderBattery } from './battery';
 import { initRefresh, pressRefresh, refreshRunning, renderRefresh } from './refresh';
 import { initScan, renderScan, scanShown } from './scan';
 import { initSsot, loadSsot, renderSsot, ssotShown } from './ssot';
@@ -237,6 +238,7 @@ function render(): void {
   renderModels();
   renderScan();
   renderRefresh();
+  renderBattery();
   // The refresh button's steps show only while it runs.
   if (pop === 'refreshlist' && !refreshRunning()) setPop(null);
   renderBoards();
@@ -329,6 +331,7 @@ async function init(): Promise<void> {
   initScan();
   initDescribe();
   initRefresh();
+  initBattery();
   initIrisMain();
   // Today's greeting still to come: the cards of last time wait behind it.
   initBoards(morningDue());

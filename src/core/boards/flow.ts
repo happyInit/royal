@@ -40,11 +40,14 @@ export function boardInstructions(flow: Flow): string {
     'End each report with your recommendation and what you need from the person.',
     'Close each report with a block Royal draws the board card from, fenced as ```royal, holding one JSON object: {"analysis": [["label", "text"], ...], "options": [["what to do", "why, in short"], ...], "run": [["what it does", "the command"], ...]}.',
     '- analysis: two to six short rows in the person\'s language, such as what you understood, how heavy it is, what you found.',
-    '- options: what the person can choose next, your recommendation first, one to three. None at Showdown.',
+    '- options: what the person can choose next, your recommendation first: as many as there really are, one to five. Do not make options up to fill a number. None at Showdown.',
     '- run: each command the person is to run themselves (one you hand over rather than run), whole and exact, ready to paste. Leave it out when there is none.',
     'Never shorten a command, a path, an address or a name, nor leave part of one out with "...": not in the block, not in the text. The person copies them from the card.',
     'The card shows that block (the full text is one press away), so keep the text around it short.',
-    'The person answers with buttons. "Call" goes on as recommended, within what was approved; "Call: N. <option>" goes on with your option N; "Call: <their own words>" goes on with their plan. "Check": later (stop and wait). "Fold": the board ends. Anything else they write is a Raise: a change or a question to answer, then propose again at the same stage.',
+    'The person answers with buttons. "Call" goes on as recommended, within what was approved; "Call: N. <option>" goes on with your option N; "Call: <their own words>" goes on with their plan. "Check": later (stop and wait). "Fold": the board ends. "Raise · <stage>: <their words>" is a Raise: a change or a question to answer, then propose again at the same stage.',
+    'A Raise never moves the board, at any stage, River included: the report that answers it keeps the stage it names, in its header too (Royal keeps the board at that stage either way).',
+    'A question outside the board\'s work is answered at the same stage too. If it grows into work of its own, suggest a new board for it.',
+    'When the work has to go back to an earlier stage (for example from River to Turn to fix what the check found), offer that as one of the options, with the stage it goes back to as the option\'s third item: ["what to do", "why", "Turn"]. The board goes back only when the person Calls that option.',
   ].join('\n');
 }
 
@@ -54,6 +57,9 @@ export function boardInstructions(flow: Flow): string {
 export interface Card {
   analysis: [string, string][];
   options: [string, string][];
+  // For each option, the earlier stage it goes back to, when it goes back (J-82:
+  // a board goes back only when the person Calls such an option).
+  back: (Stage | null)[];
   lines: [string, string][];
   // The commands the person runs themselves (what it does, the command), kept
   // whole: never cut or shortened (12-21 user: "내가 cli를 받아야하는데 풀로 글이
@@ -90,7 +96,9 @@ export function readCard(text: string): { card: Card | null; words: string } {
           .slice(0, 10)
       : [];
   const o = (d ?? {}) as { analysis?: unknown; options?: unknown; lines?: unknown; run?: unknown };
-  const card = { analysis: pairs(o.analysis), options: pairs(o.options).slice(0, 5), lines: pairs(o.lines), run: runs(o.run) };
+  const opts = Array.isArray(o.options) ? o.options.filter((x): x is unknown[] => Array.isArray(x) && typeof x[0] === 'string' && !!x[0].trim()).slice(0, 5) : [];
+  const stageOf = (v: unknown): Stage | null => (typeof v === 'string' ? (STAGES.find((s) => s.toLowerCase() === v.trim().toLowerCase()) ?? null) : null);
+  const card = { analysis: pairs(o.analysis), options: pairs(opts), back: opts.map((x) => stageOf(x[2])), lines: pairs(o.lines), run: runs(o.run) };
   return { card: card.analysis.length || card.options.length || card.lines.length || card.run.length ? card : null, words };
 }
 

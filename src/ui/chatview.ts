@@ -42,7 +42,8 @@ export function applyEvent(items: Item[], ev: ChatEvent): void {
     }
     case 'done':
       if (last?.kind === 'text' && last.live) last.live = false;
-      if (!ev.ok) items.push({ kind: 'notice', text: `답이 끝나지 못했습니다(${ev.error ?? '오류'}).` });
+      // A stopped reply is said by its own note (멈췄습니다 …).
+      if (!ev.ok && ev.error !== 'stopped') items.push({ kind: 'notice', text: `답이 끝나지 못했습니다(${ev.error ?? '오류'}).` });
       return;
     case 'notice':
       items.push({ kind: 'notice', text: ev.text });

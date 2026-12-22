@@ -31,6 +31,8 @@ interface CardUi {
   // Pictures put with the own words (pasted, dropped or picked with +).
   pics: Picture[];
   ask: '' | 'check' | 'fold';
+  // The fold asked for came from a drop on the archive: the board is folded and put away.
+  archive: boolean;
   note: string;
   more: boolean;
   prompt: boolean;
@@ -58,7 +60,7 @@ let late = false;
 
 const uiOf = (id: number): CardUi => {
   let u = uis.get(id);
-  if (!u) uis.set(id, (u = { pick: '1', own: '', pics: [], ask: '', note: '', more: false, prompt: false, result: '' }));
+  if (!u) uis.set(id, (u = { pick: '1', own: '', pics: [], ask: '', archive: false, note: '', more: false, prompt: false, result: '' }));
   return u;
 };
 const openIds = (): number[] => cols.flat();
@@ -312,6 +314,8 @@ function li(b: Board): HTMLElement {
 
 function group(box: HTMLElement, key: string, name: string, list: Board[], always: boolean): void {
   const head = el('div', `gl${always ? '' : ' tog'}`);
+  head.dataset.key = key;
+  if (key === 'archive') head.title = '판을 끌어 여기에 놓으면 보관합니다. 목록에서 빠지고 기록은 남습니다.';
   head.append(el('span', undefined, `${name} ${list.length}${always ? '' : unfolded.has(key) ? ' ▾' : ' ▸'}`));
   if (always) {
     const c = el('span', 'cnt');
@@ -329,19 +333,93 @@ function group(box: HTMLElement, key: string, name: string, list: Board[], alway
     };
   }
   box.append(head);
-  if (always || unfolded.has(key)) for (const b of list) box.append(li(b));
+  if (always || unfolded.has(key)) for (const b of list) box.append(key === 'archive' ? arcLi(b) : li(b));
+}
+
+// The archive (보관함, 12-22 user): rows asked to be deleted, waiting for a second press.
+const sure = new Set<number>();
+
+// A row in the archive: 꺼내기 puts it back on the lists; 지우기 asks once, then deletes it for good.
+function arcLi(b: Board): HTMLElement {
+  const r = li(b);
+  r.classList.add('arc');
+  const bar = el('div', 'arcb');
+  const back = el('button', 'x', '꺼내기');
+  back.title = '보관함에서 꺼내 끝난 판 목록으로 돌려놓습니다';
+  back.onclick = (e) => {
+    e.stopPropagation();
+    void shelve(b.id, 'out');
+  };
+  const del = el('button', `x${sure.has(b.id) ? ' del' : ''}`, sure.has(b.id) ? '정말 지우기' : '지우기');
+  del.onclick = (e) => {
+    e.stopPropagation();
+    if (sure.has(b.id)) return void shelve(b.id, 'delete');
+    sure.add(b.id);
+    drawn = '';
+    changed();
+  };
+  bar.append(back, del);
+  if (sure.has(b.id)) {
+    const no = el('button', 'x', '취소');
+    no.onclick = (e) => {
+      e.stopPropagation();
+      sure.delete(b.id);
+      drawn = '';
+      changed();
+    };
+    bar.append(no);
+  }
+  r.append(bar);
+  if (sure.has(b.id)) r.append(el('div', 'arcw', '판 기록(요청 · 보고 · 버튼 · 결정)이 Royal에서 사라지고 되돌릴 수 없습니다. Claude Code 쪽 대화 기록은 Claude Code에 남습니다.'));
+  return r;
+}
+
+// Into the archive, out of it, or deleted from it. A board put away or deleted closes its card.
+async function shelve(id: number, what: 'in' | 'out' | 'delete'): Promise<void> {
+  try {
+    if (what === 'in') await call('boards.archive', { id });
+    else if (what === 'out') await call('boards.unarchive', { id });
+    else await call('boards.remove', { id });
+    sure.delete(id);
+    if (what !== 'out' && isOpen(id)) closeCard(id);
+    if (what === 'delete') toast('판', `판 ${id}을 지웠습니다.`);
+  } catch (e) {
+    toast('판', errText(e), 'red');
+  }
+  await loadList();
+  drawn = '';
+  changed();
+}
+
+// A board dropped on the archive: an ended one is put away at once; one not
+// ended opens with the Fold box, which says it folds and puts away.
+async function dropOnArchive(id: number): Promise<void> {
+  const b = byId(id);
+  if (!b || b.archivedAt) return;
+  if (b.state === 'done' || b.state === 'folded') return void shelve(id, 'in');
+  await openBoard(id, false);
+  const u = uiOf(id);
+  u.archive = true;
+  u.ask = 'fold';
+  drawn = '';
+  changed();
+  requestAnimationFrame(() => document.getElementById(`ask-${id}`)?.focus());
 }
 
 function renderList(): void {
   // Drawn aside, then laid over what is there (a row under the mouse stays the same row).
   const box = el('div');
-  const mine = boards.filter(waits).sort((a, b) => a.updatedAt.localeCompare(b.updatedAt));
+  // The lists hold what is not in the archive (보관함, 12-22 user).
+  const live = boards.filter((b) => !b.archivedAt);
+  const mine = live.filter(waits).sort((a, b) => a.updatedAt.localeCompare(b.updatedAt));
   group(box, 'mine', '내 차례', mine, true);
   if (!mine.length) box.append(el('div', 'emptyl', '지금 내 차례인 판이 없습니다.'));
-  group(box, 'going', '진행 중', boards.filter((b) => b.state === 'going' && !b.asks.length), false);
-  group(box, 'later', '보류', boards.filter((b) => b.state === 'later' && !b.asks.length), false);
-  group(box, 'done', '오늘 끝남', boards.filter((b) => b.state === 'done' && today(b.endedAt)), false);
-  group(box, 'folded', '접음', boards.filter((b) => b.state === 'folded'), false);
+  group(box, 'going', '진행 중', live.filter((b) => b.state === 'going' && !b.asks.length), false);
+  group(box, 'later', '보류', live.filter((b) => b.state === 'later' && !b.asks.length), false);
+  // Every board that ended, not only today's (the archive takes the old ones away now).
+  group(box, 'done', '끝남', live.filter((b) => b.state === 'done'), false);
+  group(box, 'folded', '접음', live.filter((b) => b.state === 'folded'), false);
+  group(box, 'archive', '보관함', boards.filter((b) => !!b.archivedAt), false);
   patch($('boards-side'), [...box.childNodes]);
 }
 
@@ -592,7 +670,7 @@ function optionsEl(b: Board, u: CardUi): HTMLElement {
   free.rows = 1;
   free.value = u.own;
   free.placeholder = '직접 입력: 생각 · 질문 · 다른 안 · 사진';
-  free.title = 'Enter = Raise, Shift+Enter = 줄바꿈. 사진은 붙여 넣기 · 끌어 놓기 · +';
+  free.title = 'Enter = Raise, Shift+Enter = 줄바꿈. 빈 칸에서 2 · 3 · 4는 Raise · Check · Fold(1은 글자). 사진은 붙여 넣기 · 끌어 놓기 · +';
   free.spellcheck = false;
   const addPics = (files: File[]): void =>
     readPictures(files, u.pics.length, (why) => toast(`판 ${b.id}`, why, 'red'), (p) => {
@@ -665,10 +743,21 @@ function optionsEl(b: Board, u: CardUi): HTMLElement {
       if (c) c.ui = uiKey(u);
     }
   };
+  // Writing in the box means a Raise (12-22 user: "빈 칸을 쓴다는건 raise를 하겠다는거니까"):
+  // Enter sends the words as a Raise, never as a Call. In the empty box (no
+  // words, no picture) 2 · 3 · 4 press Raise · Check · Fold as anywhere on the
+  // card, and 1 goes in as a digit: a Call starts work that is hard to take back.
   free.onkeydown = (e) => {
-    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+    if (e.isComposing || e.metaKey || e.ctrlKey || e.altKey) return;
+    if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
       void raise(b);
+      return;
+    }
+    const act = EMPTY_BOX_ACT[e.key];
+    if (act && !free.value.trim() && !u.pics.length) {
+      e.preventDefault();
+      pressOn(b.id, act);
     }
   };
   s.append(own);
@@ -692,11 +781,15 @@ async function copyText(text: string): Promise<boolean> {
   }
 }
 
+// Where a Call on the chosen option takes the board: the next stage, or the
+// earlier one an option goes back to (J-82; the card names it).
+const callTo = (b: Board, u: CardUi): string | null => (u.pick === 'own' ? null : (b.card?.back?.[Number(u.pick) - 1] ?? null)) ?? nextStage(b);
+
 // Call's small words: where the chosen option takes the board ('1번으로 Flop').
 function callText(b: Board, u: CardUi, going: boolean): string {
   const opts = b.card?.options ?? [];
   const how = u.pick === 'own' ? '입력한 안으로 ' : opts.length ? `${u.pick}번으로 ` : '';
-  return going ? '진행 중' : b.stage === 'Showdown' ? '끝내기' : `${how}${nextStage(b) ?? '이어 가기'}`;
+  return going ? '진행 중' : b.stage === 'Showdown' ? '끝내기' : `${how}${callTo(b, u) ?? '이어 가기'}`;
 }
 
 function footEl(b: Board, u: CardUi, going: boolean): HTMLElement {
@@ -712,6 +805,12 @@ function footEl(b: Board, u: CardUi, going: boolean): HTMLElement {
     const key = Object.keys(KEY_ACT).find((k) => KEY_ACT[k] === act);
     if (key) x.title = `${name}: 키 ${key}(고른 판에서)`;
     x.append(el('b', undefined, name), el('span', undefined, small), ...(key ? [el('i', 'kn', key)] : []));
+    // A button pressed with the mouse does not keep the keys (12-22 user: Enter
+    // went in as a Call), and Enter or Space never press one: the number keys do.
+    x.onmousedown = (e) => e.preventDefault();
+    x.onkeydown = (e) => {
+      if (e.key === 'Enter' || e.key === ' ') e.preventDefault();
+    };
     x.onclick = run;
     btns.append(x);
   };
@@ -730,14 +829,14 @@ function footEl(b: Board, u: CardUi, going: boolean): HTMLElement {
       u.note = inp.value;
     };
     const which = u.ask;
-    const go = el('button', 'sb pri', which === 'check' ? '보류' : '접기');
+    const go = el('button', 'sb pri', which === 'check' ? '보류' : u.archive ? '접고 보관' : '접기');
     go.dataset.act = which === 'check' ? 'checkOk' : 'foldOk';
     go.onclick = () => void putAside(b, which === 'check' ? 'check' : 'fold');
     inp.onkeydown = (e) => {
       if (e.key === 'Enter' && !e.isComposing) go.click();
       if (e.key === 'Escape') askFor(b.id, '');
     };
-    a.append(which === 'check' ? '다시 볼 날짜 · 조건 ' : '접는 이유 ', inp, go);
+    a.append(which === 'check' ? '다시 볼 날짜 · 조건 ' : u.archive ? '아직 안 끝난 판입니다. 접고 보관할까요? 접는 이유 ' : '접는 이유 ', inp, go);
     foot.append(a);
   }
   if (u.result) foot.append(el('div', 'result', u.result));
@@ -752,7 +851,7 @@ function baseKey(id: number, o: { view: BoardView; items: Item[] }): string {
   const last = o.items[o.items.length - 1];
   return JSON.stringify([o.view, pickLabel(o.view.pick), o.items.length, last && last.kind === 'text' ? last.text.length : 0, termId === id]);
 }
-const uiKey = (u: CardUi): string => JSON.stringify([u.pick, u.ask, u.more, u.prompt, u.result, u.pics.length]);
+const uiKey = (u: CardUi): string => JSON.stringify([u.pick, u.ask, u.archive, u.more, u.prompt, u.result, u.pics.length]);
 
 // A card is drawn again only when what it shows changed. While a Korean
 // syllable is being put together in it, it waits for the syllable: a new box
@@ -860,6 +959,16 @@ function renderPanes(): void {
 // the number keys do not pick them). Only the chosen card when several are
 // open; app.ts leaves out typing, the terminal, menus and the greeting.
 const KEY_ACT: Record<string, string> = { '1': 'call', '2': 'raise', '3': 'check', '4': 'fold' };
+// In the empty own-words box: all but 1, which goes in as a digit.
+const EMPTY_BOX_ACT: Record<string, string> = { '2': 'raise', '3': 'check', '4': 'fold' };
+
+// Presses a button on a board's card, as its key would.
+function pressOn(id: number, act: string): boolean {
+  const btn = document.querySelector<HTMLButtonElement>(`#board-main .pane[data-id="${id}"] .foot [data-act="${act}"]`);
+  if (!btn || btn.disabled) return false;
+  btn.click();
+  return true;
+}
 
 export function cardKey(key: string): boolean {
   const ids = openIds();
@@ -868,12 +977,7 @@ export function cardKey(key: string): boolean {
   const pane = id === null ? null : document.querySelector<HTMLElement>(`#board-main .pane[data-id="${id}"]`);
   if (id === null || !o || !pane) return false;
   const act = KEY_ACT[key];
-  if (act) {
-    const btn = pane.querySelector<HTMLButtonElement>(`.foot [data-act="${act}"]`);
-    if (!btn || btn.disabled) return false;
-    btn.click();
-    return true;
-  }
+  if (act) return pressOn(id, act);
   if (key !== 'ArrowDown' && key !== 'ArrowUp') return false;
   const b = o.view;
   const opts = b.card?.options ?? [];
@@ -953,8 +1057,8 @@ async function callBoard(b: Board): Promise<void> {
   const pick: number | 'own' | undefined = own ? (u.own.trim() ? 'own' : undefined) : Number(u.pick);
   try {
     const images = pick === 'own' ? u.pics.map(({ mediaType, data }) => ({ mediaType, data })) : undefined;
+    const next = callTo(b, u);
     await call('boards.press', { id: b.id, button: 'call', pick, text: pick === 'own' ? u.own : undefined, images });
-    const next = nextStage(b);
     u.result = b.stage === 'Showdown' ? '' : `${pick === 'own' ? '입력한 안' : pick ? `${pick}번` : '추천'}으로 ${next ?? '다음'}에 갔습니다. 맡은 세션이 일하는 중이고, 결정이 필요하면 다시 내 차례에 올라옵니다.`;
     if (pick === 'own') {
       u.own = '';
@@ -995,6 +1099,7 @@ async function raise(b: Board): Promise<void> {
 function askFor(id: number, what: CardUi['ask']): void {
   const u = uiOf(id);
   u.ask = u.ask === what ? '' : what;
+  u.archive = false;
   drawn = '';
   changed();
   if (u.ask) document.getElementById(`ask-${id}`)?.focus();
@@ -1003,8 +1108,11 @@ function askFor(id: number, what: CardUi['ask']): void {
 async function putAside(b: Board, button: 'check' | 'fold'): Promise<void> {
   const u = uiOf(b.id);
   try {
-    await call('boards.press', { id: b.id, button, note: u.note.trim() || undefined });
+    // A fold from a drop on the archive folds and puts away in one go.
+    if (button === 'fold' && u.archive) await call('boards.archive', { id: b.id, fold: true, note: u.note.trim() || undefined });
+    else await call('boards.press', { id: b.id, button, note: u.note.trim() || undefined });
     u.ask = '';
+    u.archive = false;
     u.note = '';
     u.result = '';
     cardNodes.delete(b.id);
@@ -1069,6 +1177,13 @@ function showZone(pane: HTMLElement, z: Zone): void {
   pane.append(o);
 }
 
+// The archive's line in the list on the left (보관함), and its rows: a board dropped there is put away.
+function archiveZone(t: EventTarget | null): HTMLElement | null {
+  const e = t as HTMLElement | null;
+  const row = e?.closest?.('#boards-side .gl[data-key="archive"], #boards-side .li.arc') as HTMLElement | null;
+  return row ? (document.querySelector<HTMLElement>('#boards-side .gl[data-key="archive"]') ?? null) : null;
+}
+
 // Where a board can be dropped: on a card, or on the cards' free space (or
 // on Iris's screen when no card is open), which opens it at the end.
 function dropArea(t: EventTarget | null): HTMLElement | null {
@@ -1091,6 +1206,13 @@ function initDrag(): void {
     clearZones();
   });
   document.addEventListener('dragover', (e) => {
+    const shelf = archiveZone(e.target);
+    if (shelf && dragId !== null) {
+      e.preventDefault();
+      clearZones();
+      shelf.classList.add('dropover');
+      return;
+    }
     const area = dropArea(e.target);
     if (!area || dragId === null) return;
     e.preventDefault();
@@ -1107,6 +1229,15 @@ function initDrag(): void {
     }
   });
   document.addEventListener('drop', (e) => {
+    const shelf = archiveZone(e.target);
+    if (shelf && dragId !== null) {
+      e.preventDefault();
+      const id = dragId;
+      clearZones();
+      dragId = null;
+      void dropOnArchive(id);
+      return;
+    }
     const area = dropArea(e.target);
     if (!area) return;
     e.preventDefault();
@@ -1198,6 +1329,13 @@ export function initBoards(hold = false): void {
         applyEvent(o.items, p.ev);
         changed();
       }
+    } else if (name === 'board.removed') {
+      const id = (params as { id: number }).id;
+      if (isOpen(id)) closeCard(id);
+      void loadList().then(() => {
+        drawn = '';
+        changed();
+      });
     } else if (name === 'board.changed' || name === 'board.ask') {
       const p = params as { id: number };
       void (async () => {

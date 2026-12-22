@@ -130,7 +130,12 @@ export class WorkModels {
 
   // What a conversation runs with: its pick, else the first-run '중요한 일' pick.
   async chatLaunch(key: string): Promise<{ agent: string; args: string[] }> {
-    return this.argsOf(this.chatPick(key) ?? (await this.pickOf('important')));
+    return this.argsOf(await this.chatPickNow(key));
+  }
+
+  // The pick a conversation runs with now (its own, Iris's, or the first-run one).
+  async chatPickNow(key: string): Promise<ChatPick> {
+    return this.chatPick(key) ?? (await this.pickOf('important'));
   }
 
   // Keeps a conversation's pick (its agent stays; the menu is the agent's own).

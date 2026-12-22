@@ -137,7 +137,15 @@ export interface AgentPlugin {
   // The line that asks a running conversation which MCP servers it has. The
   // answer comes back through readChat as a 'tools' event (names and state only).
   chatToolsRequest?(): string;
+  // A line that changes a running conversation without starting it again
+  // (12-22 user: "그 판이 완전히 종료되기전까진 그냥 계속 유지"): stop the reply
+  // under way, or change the model or the effort level. The answer comes back
+  // through readChat as a 'control' event with the same id. No such line for
+  // a change the agent cannot make while it runs (null).
+  chatControl?(change: ChatControl, id: string): string | null;
 }
+
+export type ChatControl = { kind: 'stop' } | { kind: 'model'; model: string | null } | { kind: 'effort'; effort: string | null };
 
 // What a conversation loads. Everything the person chose on the first-run
 // screen is used; the agent's tools that were not chosen are left out. The
@@ -196,6 +204,8 @@ export type ChatEvent =
   | { type: 'usage'; rows: UsageRow[]; text: string }
   // The answer to chatToolsRequest. For the core only; the window never gets it.
   | { type: 'tools'; tools: FoundTool[] }
+  // The answer to a chatControl line. For the core only; the window never gets it.
+  | { type: 'control'; id: string; ok: boolean; error?: string }
   // News of a board on Iris's screen (the live board). Royal writes it; the agent never sees it.
   | { type: 'board'; id: number; title: string; text: string };
 

@@ -28,6 +28,7 @@ import { Scanner, type ScanPlan, type ScanProgress, type ScanTarget } from './ss
 import { Store } from './store';
 import { Terminals } from './terminals';
 import type { AgentPlugin, Command, PluginInfo, TerminalOpenParams, WorkKind } from './types';
+import { Usage } from './usage';
 
 const send = (msg: unknown): void => {
   process.stdout.write(JSON.stringify(msg) + '\n');
@@ -149,6 +150,13 @@ const models = new WorkModels(db, () => [...plugins.values()].filter((a) => stor
 // settings, hooks or instructions apply, and no session board sees it.
 const workDir = dataDir ? path.join(dataDir, 'work') : path.join(os.tmpdir(), `royal-work-${process.pid}`);
 fs.mkdirSync(workDir, { recursive: true });
+// The week's usage for the battery by the refresh button (12-22 user).
+const usage = new Usage(
+  () => [...plugins.values()].filter((a) => store.isAttached(a.id)),
+  workDir,
+  (s) => send({ event: 'usage.state', params: s }),
+  process.env.ROYAL_AI_WORK === 'off',
+);
 const describer = new Describer(
   db,
   catalog,
@@ -158,6 +166,7 @@ const describer = new Describer(
   (s) => {
     send({ event: 'describe.progress', params: s });
     watchDescribe?.(s);
+    usage.fromRun(s.week);
   },
   // A check of the window (ROYAL_AI_WORK=off from the shell) never runs AI work.
   process.env.ROYAL_AI_WORK === 'off',
@@ -177,10 +186,12 @@ const mapWork = new MapWork(
   (s) => {
     send({ event: 'map.progress', params: s });
     watchMap?.(s);
+    usage.fromRun(s.week);
   },
   (process.env.ROYAL_AI_WORK === 'off' && process.env.ROYAL_MAP_WORK !== 'on') || process.env.ROYAL_MAP_WORK === 'off',
 );
 mapWork.unfinished();
+usage.start();
 
 // The refresh button (J-75 ①): each step over a part Royal has, its progress
 // from that part's own events. A describing step counts what this step
@@ -468,6 +479,7 @@ const handlers: Record<string, (p: Params) => unknown> = {
   // Describing in the background (an AI writes; the program reads and masks).
   // The refresh button (J-75 ①): how it stands, a press, 이어 하기 and 멈춤.
   'refresh.state': () => refresh.state(),
+  'usage.state': () => usage.state(),
   'refresh.start': () => refresh.start(),
   'refresh.resume': () => refresh.resume(),
   'refresh.pause': () => refresh.pause(),
@@ -511,6 +523,14 @@ const handlers: Record<string, (p: Params) => unknown> = {
     }),
   'boards.answer': (p) => boards.answer(rowId(p.id), Number(p.ask), p.allow === true, answers(p.answers), optional(p.message)),
   'boards.stop': (p) => boards.stop(rowId(p.id)),
+  // The archive (보관함): put away (a board not ended is folded first when the
+  // person said so), taken out, or deleted for good from there.
+  'boards.archive': (p) => boards.archive(rowId(p.id), p.fold === true, optional(p.note)),
+  'boards.unarchive': (p) => boards.unarchive(rowId(p.id)),
+  'boards.remove': (p) => {
+    boards.remove(rowId(p.id));
+    return { removed: rowId(p.id) };
+  },
   // Today's briefing: what the boards reported since a time (the last day when none is given).
   'boards.news': (p) => boards.reported(since(p.since)),
   // The model chip on a card: that board's own model and effort level.
