@@ -806,13 +806,10 @@ function optionsEl(b: Board, u: CardUi): HTMLElement {
     );
   fw.append(line);
   const own = pickRow('own', u.pick === 'own' || !opts.length, fw);
-  // One line until the words need more, up to about ten; the bar shows only past that.
-  const grow = (): void => {
-    free.style.height = 'auto';
-    free.style.height = `${Math.min(free.scrollHeight, 220)}px`;
-    free.style.overflowY = free.scrollHeight > 220 ? 'auto' : 'hidden';
-  };
-  requestAnimationFrame(grow);
+  // One line until the words need more, up to about ten, then a bar: the page sizes
+  // the box to its words whenever it lays it out (style.css field-sizing). Measured
+  // once here instead, a box drawn out of sight (a card made small) kept a height of
+  // nothing and showed half a line when the card opened (12-22 user's picture).
   free.onpaste = (e) => {
     const files = [...(e.clipboardData?.files ?? [])];
     if (!files.length) return;
@@ -831,7 +828,6 @@ function optionsEl(b: Board, u: CardUi): HTMLElement {
   };
   free.oninput = () => {
     u.own = free.value;
-    grow();
     if (u.pick !== 'own' && free.value.trim() && opts.length) {
       u.pick = 'own';
       s.querySelectorAll('.opt').forEach((x) => x.classList.toggle('sel', x === own));

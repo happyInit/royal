@@ -365,7 +365,7 @@ button.ssot-total:hover { border-color: var(--muted); }
 .imopt.on { border-color: var(--accent); background: var(--sel); }
 .imbox { position: relative; margin: 10px 4px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); padding: 8px 10px 6px; }
 .imbox:focus-within { border-color: var(--accent); }
-.imbox textarea { width: 100%; resize: none; border: 0; outline: 0; background: transparent; color: var(--fg); font: inherit; line-height: 1.5; max-height: 220px; }
+.imbox textarea { width: 100%; resize: none; border: 0; outline: 0; background: transparent; color: var(--fg); font: inherit; line-height: 1.5; max-height: 220px; field-sizing: content; }
 .imbar { display: flex; align-items: center; gap: 6px; }
 .imb { min-width: 26px; height: 26px; border: 1px solid var(--line); border-radius: 6px; background: transparent; color: var(--muted); cursor: pointer; font-size: 13px; padding: 0 6px; }
 .imb.imm { font-size: 12px; }
@@ -553,7 +553,9 @@ button.ssot-total:hover { border-color: var(--muted); }
 .bpanes .btn.call:not(:disabled) .kn { color: currentColor; opacity: .75; }
 /* The own words: a box of several lines with + for pictures, like the Iris window's. */
 .bpanes .freeline { display: flex; align-items: flex-end; gap: 6px; }
-.bpanes textarea.free { flex: 1; min-width: 0; resize: none; overflow-y: hidden; font: inherit; line-height: 1.45; }
+/* The page sizes the box to its words (field-sizing, Chromium 123 and later), one line
+   up to about ten, then a bar; never a height worked out while it was out of sight. */
+.bpanes textarea.free { flex: 1; min-width: 0; resize: none; overflow-y: auto; font: inherit; line-height: 1.45; field-sizing: content; max-height: 220px; }
 .bpanes .pplus { flex: 0 0 auto; font-size: 15px; line-height: 1; padding: 4px 8px; border: 1px solid var(--line); }
 .bpanes .opt .imatt { margin: 0 0 6px; }
 /* The commands the person runs: whole, wrapped, never folded; a copy button each. */

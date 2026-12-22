@@ -76,7 +76,6 @@ export function openIrisWindow(text = ''): void {
   setTimeout(() => {
     input.focus();
     input.setSelectionRange(input.value.length, input.value.length);
-    grow(input);
   }, 0);
 }
 
@@ -323,16 +322,10 @@ function pickModel(): Promise<void> {
   }, { who: 'Iris', busy: () => !!st?.busy });
 }
 
-function grow(input: HTMLTextAreaElement): void {
-  input.style.height = 'auto';
-  input.style.height = `${Math.min(input.scrollHeight, 220)}px`;
-}
-
 export function initIrisMain(): void {
   const input = $<HTMLTextAreaElement>('im-in');
   initFloat();
   input.addEventListener('input', () => {
-    grow(input);
     renderMenu(input);
   });
   input.addEventListener('keydown', (e) => {
@@ -364,7 +357,6 @@ export function initIrisMain(): void {
       if (st?.busy) return;
       const t = input.value;
       input.value = '';
-      grow(input);
       void irisMainSend(t);
     }
   });
@@ -423,7 +415,6 @@ export function initIrisMain(): void {
     }
     const t = input.value;
     input.value = '';
-    grow(input);
     void irisMainSend(t);
   };
   onEvent((name, params) => {

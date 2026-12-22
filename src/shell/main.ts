@@ -214,6 +214,15 @@ function createWindow(): void {
           const say = async (text: string): Promise<void> => {
             await run(`(() => { const i = document.getElementById('im-in'); i.value = ${JSON.stringify(text)}; document.getElementById('im-send').click(); })()`);
           };
+          // The box takes the height of its words (12-22: sized by the page, not measured once).
+          const imH = `document.getElementById('im-in').getBoundingClientRect().height`;
+          await run(`(() => { const i = document.getElementById('im-in'); i.value = ''; i.dispatchEvent(new Event('input')); return true; })()`);
+          const im1 = Number(await run(imH));
+          await run(`(() => { const i = document.getElementById('im-in'); i.value = 'a\\nb\\nc'; i.dispatchEvent(new Event('input')); return true; })()`);
+          const im3 = Number(await run(imH));
+          await run(`(() => { const i = document.getElementById('im-in'); i.value = ''; i.dispatchEvent(new Event('input')); return true; })()`);
+          const imBack = Number(await run(imH));
+          console.log(`smoke: Iris's box grows with three lines and comes back to one=${im3 > im1 * 2 && Math.abs(imBack - im1) < 1} (${Math.round(im1)} → ${Math.round(im3)} → ${Math.round(imBack)}px)`);
           await say('MD 보여 줘');
           const replied = await until(`!!document.querySelector('#im-msgs .imai pre')`, 15_000);
           console.log(`smoke: a reply drawn from Markdown=${replied}`);
@@ -474,6 +483,10 @@ function createWindow(): void {
           const stacked = await until(`${order} === '2+1'`, 5_000);
           console.log(`smoke: dragged under another card, stacked there=${stacked}`);
           await shot('board-8-stacked');
+          // The own-words boxes' height while the cards are open, to compare after they were
+          // drawn small (12-22 user's picture: the box cut to half a line after a card opened).
+          const freeHs = `[1, 2].map((id) => Math.round(document.querySelector('#board-main .pane[data-id="' + id + '"] .free')?.getBoundingClientRect().height ?? -1)).join(',')`;
+          const freeOpen = String(await run(freeHs));
           // Stacked in a column (줄이기): the top card made small, the card under it comes up;
           // both small, they are two bars one above the other, as wide as the column.
           const top1 = `Math.round(document.querySelector('${P(1)}').getBoundingClientRect().top)`;
@@ -494,6 +507,9 @@ function createWindow(): void {
           await click(`${P(1)} .mstrip`);
           await click(`${P(2)} .mstrip`);
           await until(`!document.querySelector('${P(1)}').classList.contains('mini') && !document.querySelector('${P(2)}').classList.contains('mini')`, 3_000);
+          // Drawn small after the reload and opened now: the own-words boxes are as high as before.
+          const freeBack = String(await run(freeHs));
+          console.log(`smoke: own-words boxes drawn while their cards were small have their whole height when opened=${freeBack === freeOpen && !freeOpen.includes('-1')} (${freeOpen} → ${freeBack}px)`);
           // Closing every card goes back to Iris; the circle stays; Iris's screen has one line per board.
           await click(`${P(1)} [data-act="close"]`);
           await click(`${P(2)} [data-act="close"]`);
