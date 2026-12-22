@@ -743,6 +743,65 @@ function createWindow(): void {
           await run('delete document.hasFocus; true');
           console.log(`smoke: a board's turn makes one short sound=${soundOne}, turns close together one=${soundTogether}, 소리 끔 none=${soundOff} and is kept=${offKept}, turned on again one to hear=${soundSample}, the card being looked at none=${soundLooked} (notes ${await notes()})`);
           await shot('board-sound');
+          // The heads in an agent's words (12-22 user: "분석에서 요약으로 되는 글자는 좀 색이
+          // 다르면 좋겠어 … 추천도 좀 눈에 띄게", "약간 붉은계열"): bold words that start a line
+          // and end in a colon take the head colour, bold words inside a line do not, the 추천
+          // line stands out, and the summary rows' names take it too. Dark screen and light.
+          const ld = ((await core.call('boards.open', { task: 'BOARD LEADS 머리말' })) as { id: number }).id;
+          await until(`/결정 기다림/.test(document.querySelector('${P(ld)} .lbl')?.textContent ?? '')`, 15_000);
+          await run(`document.querySelector('${P(ld)}').scrollIntoView({ inline: 'nearest', block: 'nearest' }); true`);
+          await wait(300);
+          const dtLead = String(await run(`getComputedStyle(document.querySelector('${P(ld)} .cs.ana dt')).color`));
+          await shot('board-heads-summary');
+          await click(`${P(ld)} [data-act="more"]`);
+          await until(`!!document.querySelector('${P(ld)} .immd.orig')`, 3_000);
+          type Heads = { lead: string[]; plain: string[]; rec: string | null; leadC: string | null; plainC: string | null };
+          const heads = JSON.parse(String(await run(`JSON.stringify((() => { const md = document.querySelector('${P(ld)} .immd.orig'); const c = (e) => (e ? getComputedStyle(e).color : null); return { lead: [...md.querySelectorAll('b.lead')].map((b) => b.textContent), plain: [...md.querySelectorAll('b:not(.lead)')].map((b) => b.textContent), rec: md.querySelector('.recline')?.textContent ?? null, leadC: c(md.querySelector('b.lead')), plainC: c(md.querySelector('b:not(.lead)')) }; })())`))) as Heads;
+          const headsOk = heads.lead.join('|') === '이해한 일:|중요도:|이전 기록:|추천:' && heads.plain.join('|') === '가운데 굵은 말' && /^추천:/.test(heads.rec ?? '') && heads.leadC !== heads.plainC && dtLead === heads.leadC;
+          await shot('board-heads-dark');
+          nativeTheme.themeSource = 'light';
+          await until(`!matchMedia('(prefers-color-scheme: dark)').matches`, 3_000);
+          await wait(300);
+          const lightLead = String(await run(`getComputedStyle(document.querySelector('${P(ld)} .immd.orig b.lead')).color`));
+          await shot('board-heads-light');
+          nativeTheme.themeSource = 'system';
+          console.log(`smoke: a line's bold head ending in a colon takes the head colour, bold inside a line does not, the 추천 line stands out, the summary names too=${headsOk}: ${JSON.stringify({ ...heads, dtLead, lightLead })}`);
+          // A line all in bold is a title over the lines under it (12-22 user: "1번 첫줄은
+          // 좀 강조되면 좋겠어 그럼 눈에 잘띌듯"): numbered or not, a numbered item all in
+          // bold and a Markdown heading too; one ending in a colon stays a head and a bold
+          // sentence stays bold. Bigger than the text and heavier, in the brightest text
+          // colour over a coral rule (12-22 user: "나로 해보자"). Dark screen and light.
+          const tl = ((await core.call('boards.open', { task: 'BOARD TITLES 제목' })) as { id: number }).id;
+          await until(`/결정 기다림/.test(document.querySelector('${P(tl)} .lbl')?.textContent ?? '')`, 15_000);
+          await run(`document.querySelector('${P(tl)}').scrollIntoView({ inline: 'nearest', block: 'nearest' }); true`);
+          await click(`${P(tl)} [data-act="more"]`);
+          await until(`!!document.querySelector('${P(tl)} .immd.orig')`, 3_000);
+          await run(`document.querySelector('${P(tl)} .cs.ana').scrollIntoView({ inline: 'nearest', block: 'start' }); true`);
+          await wait(400);
+          type Titles = { titles: string[]; lead: string[]; plain: string[]; size: number; body: number; weight: string; rule: string; colour: string; ruleColour: string; text: string; head: string };
+          const readTitles = async (): Promise<Titles> => JSON.parse(String(await run(`JSON.stringify((() => { const md = document.querySelector('${P(tl)} .immd.orig'); const s = getComputedStyle(md.querySelector('.title')); return { titles: [...md.querySelectorAll(':scope > .title')].map((d) => d.textContent), lead: [...md.querySelectorAll('b.lead')].map((b) => b.textContent), plain: [...md.querySelectorAll('b:not(.lead)')].filter((b) => !b.closest('.title')).map((b) => b.textContent), size: parseFloat(s.fontSize), body: parseFloat(getComputedStyle(md).fontSize), weight: s.fontWeight, rule: s.borderBottomStyle + ' ' + s.borderBottomWidth, colour: s.color, ruleColour: s.borderBottomColor, text: getComputedStyle(md).color, head: getComputedStyle(md.querySelector('b.lead')).color }; })())`))) as Titles;
+          const looksRight = (t: Titles, white: string): boolean =>
+            t.titles.join('|') === '1. 저장 공간: 먼저 재 보고, 위험이 조금이라도 보이면 그대로 둡니다|2. 계정 나누기: 저는 나누지 않는 쪽을 추천합니다|지금 아는 것|마크다운 제목|1.번호 목록의 굵은 줄' &&
+            t.lead.join('|') === '이해한 일:|잴 것(읽기만):|그대로 둘 기준(제안):|찾은 것:|추천:' &&
+            t.plain.join('|') === '큰 공사는 지금 하지 않습니다.|이 줄은 굵게 쓴 문장입니다.' &&
+            t.size > t.body &&
+            t.weight === '800' &&
+            t.rule === 'solid 2px' &&
+            t.colour === white &&
+            t.ruleColour === t.head;
+          nativeTheme.themeSource = 'dark';
+          await until(`matchMedia('(prefers-color-scheme: dark)').matches`, 3_000);
+          await wait(300);
+          const titlesDark = await readTitles();
+          await shot('board-titles-dark');
+          nativeTheme.themeSource = 'light';
+          await until(`!matchMedia('(prefers-color-scheme: dark)').matches`, 3_000);
+          await wait(300);
+          const titlesLight = await readTitles();
+          await shot('board-titles-light');
+          nativeTheme.themeSource = 'system';
+          const titlesOk = looksRight(titlesDark, 'rgb(255, 255, 255)') && looksRight(titlesLight, 'rgb(0, 0, 0)');
+          console.log(`smoke: a line all in bold is a title (numbered or not, a numbered item all in bold, a Markdown heading), one ending in a colon stays a head, a bold sentence stays bold, bigger, heavier, brightest, over a coral rule=${titlesOk}: ${JSON.stringify({ ...titlesDark, light: { colour: titlesLight.colour, ruleColour: titlesLight.ruleColour, head: titlesLight.head } })}`);
           app.quit();
           return;
         }

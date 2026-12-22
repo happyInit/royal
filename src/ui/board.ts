@@ -538,6 +538,54 @@ function stageWord(b: Board): HTMLElement {
   return el('span', `stw s${at}`, STAGES[at]!);
 }
 
+// The heads in an agent's words on a card (12-22 user: "분석에서 요약으로 되는
+// 글자는 좀 색이 다르면 좋겠어 튀는 색으로 너무 다 흰색이라 구분이 잘안가 추천도
+// 좀 눈에 띄게"): bold words that start a line and end in a colon ('**이해한
+// 일:** …', a list item's too) take the head colour (style.css --lead), and the
+// line of 추천 stands out whole. Bold words inside a line stay as they are.
+//
+// A line all in bold with nothing else on it is a title over the lines under
+// it, a step above those heads (12-22 user: "1번 첫줄은 좀 강조되면 좋겠어 그럼
+// 눈에 잘띌듯"): '**1. 디스크: …**', '**① …**', '**지금 아는 것**', a numbered
+// item all in bold, and a Markdown heading. One that ends in a colon ('**찾은
+// 것:**') stays a head like the lines beside it, unless it is numbered; one that
+// ends a sentence ('**되돌릴 수 없습니다.**') is a bold sentence, not a title.
+const NUMBERED = /^\s*(\d+[.)]|[①-⑳])/;
+function onlyBold(host: Element | null): HTMLElement | null {
+  let b: HTMLElement | null = null;
+  for (const n of host?.childNodes ?? []) {
+    if (n.nodeType === Node.TEXT_NODE && !n.textContent?.trim()) continue;
+    if (b || !(n instanceof HTMLElement) || n.tagName !== 'B') return null;
+    b = n;
+  }
+  return b;
+}
+function isTitle(line: HTMLElement, item: boolean, all: HTMLElement | null): boolean {
+  if (line.classList.contains('imh')) return true;
+  if (!all) return false;
+  const t = all.textContent ?? '';
+  if (item) return /\d/.test(line.firstElementChild?.textContent ?? '');
+  return NUMBERED.test(t) || (!/[:：]\s*$/.test(t) && !/[.!?。]\s*$/.test(t));
+}
+function leads(md: HTMLElement): HTMLElement {
+  for (const line of md.querySelectorAll<HTMLElement>(':scope > div')) {
+    const item = line.classList.contains('imli');
+    const host = item ? line.lastElementChild : line;
+    if (isTitle(line, item, onlyBold(host))) {
+      line.classList.add('title');
+      continue;
+    }
+    let b = host?.firstChild ?? null;
+    while (b && b.nodeType === Node.TEXT_NODE && !b.textContent?.trim()) b = b.nextSibling;
+    if (!(b instanceof HTMLElement) || b.tagName !== 'B') continue;
+    const head = b.textContent ?? '';
+    if (!/[:：]\s*$/.test(head) && !/^\s*[:：]/.test(b.nextSibling?.textContent ?? '')) continue;
+    b.classList.add('lead');
+    if (/^\s*추천/.test(head)) line.classList.add('recline');
+  }
+  return md;
+}
+
 function section(cls: string, title: string, ...body: (HTMLElement | string)[]): HTMLElement {
   const s = el('div', `cs ${cls}`.trim());
   const sl = el('div', 'sl');
@@ -708,18 +756,22 @@ function cardEl(b: Board, items: Item[]): HTMLElement {
     const s = section('ana', `분석 · ${who(b)}`);
     if (whole || b.card.analysis.length > 3) s.querySelector('.sl')!.append(moreLink());
     if (u.more && whole) {
-      const md = markdown(whole);
+      const md = leads(markdown(whole));
       md.classList.add('orig');
       s.append(md);
     } else {
       const dl = el('dl');
-      for (const [k, v] of u.more ? b.card.analysis : b.card.analysis.slice(0, 3)) dl.append(el('dt', undefined, k), el('dd', undefined, v));
+      for (const [k, v] of u.more ? b.card.analysis : b.card.analysis.slice(0, 3)) {
+        // The rows' names take the head colour (style.css --lead); 추천 stands out.
+        const rec = /^\s*추천/.test(k) ? 'rec' : undefined;
+        dl.append(el('dt', rec, k), el('dd', rec, v));
+      }
       s.append(dl);
     }
     pane.append(s);
   } else if (whole && !going) {
     const s = section('ana', `보고 · ${who(b)}`);
-    const md = markdown(whole);
+    const md = leads(markdown(whole));
     // A long report shows its start until it is opened.
     if (whole.length > 360 || whole.split('\n').length > 6) {
       s.querySelector('.sl')!.append(moreLink());

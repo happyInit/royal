@@ -537,6 +537,28 @@ button.ssot-total:hover { border-color: var(--muted); }
 .bpanes dl { margin: 0; display: grid; grid-template-columns: 64px 1fr; row-gap: 5px; column-gap: 10px; font-size: 12.5px; }
 .bpanes dt { color: var(--muted); font-weight: 600; }
 .bpanes dd { margin: 0; }
+/* The heads in an agent's words on a card (board.ts leads, 12-22 user: "튀는 색으로",
+   "파랑 말고 약간 붉은계열이 나을거같은데? 좀 더 잘보이게"): a coral apart from the
+   red of Fold and errors (--red) and the amber of 결정 기다림; as text 5.2:1 on the
+   light card and 8.3:1 on the dark one. The 추천 line stands out whole. */
+:root { --lead: #c2410c; }
+@media (prefers-color-scheme: dark) { :root { --lead: #ff9b7a; } }
+.bpanes .immd b.lead { color: var(--lead); }
+.bpanes .immd .recline { background: color-mix(in srgb, var(--lead) 12%, transparent); box-shadow: inset 3px 0 0 var(--lead); padding: 4px 8px; margin: 2px 0; border-radius: 2px; }
+/* A title over the lines under it (board.ts leads, 12-22 user: "1번 첫줄은 좀
+   강조되면 좋겠어 그럼 눈에 잘띌듯", "글 색을 좀 더 강조할 수 있으면 좋겠네"): a step
+   above the heads by its size, the room above it and a rule under it. Of three
+   looks the person chose the brightest text, heavier, over a coral rule ("나로
+   해보자", over the stages' purple and the accent blue). Its colour and its
+   rule's are one place each, to change after use (the purple was #b9a7ff on the
+   dark card and #5b3fc4 on the light one). */
+:root { --title: #000000; --title-rule: var(--lead); }
+@media (prefers-color-scheme: dark) { :root { --title: #ffffff; } }
+.bpanes .immd .title { color: var(--title); font-weight: 800; font-size: 15px; line-height: 1.45; margin: 10px 0 6px; padding-bottom: 4px; border-bottom: 2px solid var(--title-rule); }
+.bpanes .immd .title:first-child { margin-top: 0; }
+.bpanes .immd .imli.title > span:first-child { font-weight: 700; }
+.bpanes .cs.ana dt { color: var(--lead); }
+.bpanes .cs.ana dd.rec { font-weight: 600; }
 .bpanes .opt { display: flex; gap: 8px; align-items: flex-start; padding: 6px 8px; border-radius: 2px; margin-top: 2px; cursor: pointer; }
 .bpanes .opt:hover { background: var(--panel2); }
 .bpanes .opt.sel { background: var(--sel); box-shadow: inset 3px 0 0 var(--accent); }
