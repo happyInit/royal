@@ -590,4 +590,6 @@ button.mapend { background: none; border: 0; padding: 0; color: var(--fg); font:
 .mapmeta { color: var(--muted); font-size: 11px; white-space: nowrap; }
 .mapev { grid-column: 1 / -1; color: var(--muted); font-size: 11px; font-family: ui-monospace, monospace; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mapl.shape .mapend, .mapl.ai .mapend { color: var(--fg); }
+/* 'May call' through shared packages: drawn by the program, kept apart and dimmer than the map's lines. */
+.mapl.via { border-bottom-style: dashed; opacity: 0.8; }
 

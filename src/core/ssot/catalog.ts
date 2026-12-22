@@ -589,7 +589,8 @@ export class Catalog {
   // the version last read. Never one left unread on purpose (it holds
   // values), a link or a submodule; a file that failed only because its
   // format did not read (a template, a syntax error) is still text and is given.
-  async mapFiles(source: number): Promise<Map<string, Buffer>> {
+  // only: just the parts it keeps (the program reads some files only).
+  async mapFiles(source: number, only?: (part: string) => boolean): Promise<Map<string, Buffer>> {
     const src = this.row(source);
     const plugin = this.plugin(src.kind);
     if (!plugin.readFiles || !src.version) return new Map();
@@ -601,7 +602,9 @@ export class Catalog {
              OR (state = 'failed' AND reason IN ('template', 'YAML error', 'JSON error', 'HCL error')))`,
         )
         .all(source) as unknown as { part: string }[]
-    ).map((p) => p.part);
+    )
+      .map((p) => p.part)
+      .filter((p) => !only || only(p));
     const out = new Map<string, Buffer>();
     for (let k = 0; k < ok.length; k += 400) for (const [f, b] of await plugin.readFiles(src.location, ok.slice(k, k + 400), src.version)) out.set(f, b);
     return out;

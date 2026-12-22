@@ -24,6 +24,7 @@ import { inTx } from '../db';
 import type { WorkModels } from '../models';
 import type { Catalog } from '../ssot/catalog';
 import type { AgentPlugin, Command, WorkResult } from '../types';
+import { Follow } from './follow';
 import * as P from './prep';
 
 export type MapStep = 'browse' | 'sort';
@@ -59,7 +60,7 @@ export interface MapState {
   run: { done: number; total: number };
   // The lines drawn, by where they came from; those whose other end is a
   // name in several places, none nearer (unresolved), or outside the SSOT.
-  lines: { total: number; doc: number; file: number; ai: number; shape: number; several: number; outside: number };
+  lines: { total: number; doc: number; file: number; ai: number; shape: number; several: number; outside: number; via: number };
   parts: number;
   failed: number;
   // This start by the agent's own count. ms is the runs' own time added up
@@ -110,6 +111,24 @@ export interface MapItem {
   in: MapLine[];
   outTotal: number;
   inTotal: number;
+  // What a place may call through the shared packages it imports, and who
+  // may call this item that way (follow.ts): never among the lines above.
+  via: { out: MapVia[]; in: MapVia[]; outTotal: number; inTotal: number };
+}
+
+// One 'may call' through shared code: the other end (out: what the package's
+// line names; in: the place that imports the package), the line the map drew
+// in the package's file (its evidence, where it came from, when checked),
+// the importing line, and how many packages were crossed after the first.
+// ways: how many such package lines reach the same other end (one is shown).
+export interface MapVia {
+  other: MapEnd | null;
+  name: string;
+  count: number;
+  ways: number;
+  line: { where: string; part: string; line: number; quote: string; rel: string; origin: MapOrigin; checkedAt: string | null };
+  use: { where: string; part: string; line: number; quote: string };
+  hops: number;
 }
 
 // Runs at once: 10 (12-21 사용자). As many places go side by side, each read
@@ -134,6 +153,17 @@ const HELD = 'map.held';
 const FIRST_FAILS = 3;
 const USAGE_EVERY = 10;
 const LIST_MAX = 200;
+// 'May call' through shared packages (follow.ts): the lines the map drew in
+// the package files a place reaches. Not those of a file that makes its
+// address from what it is given (a line there whose other end is written at
+// run time, like svc-${name}): it calls whatever its caller names, so its lines say
+// nothing of the caller. Nor the place itself: its own items, the deploy
+// items it runs as.
+const VIA_FROM = `map_reach r JOIN map_lines l ON l.source_id = r.pkg_source AND l.part = r.part
+  JOIN items xi ON xi.source_id = r.source_id AND xi.part = ''
+  LEFT JOIN items o ON o.id = l.to_item`;
+const VIA_KEEP = `NOT EXISTS (SELECT 1 FROM map_lines d WHERE d.source_id = l.source_id AND d.part = l.part AND d.to_name LIKE '%\${%')
+  AND (o.id IS NULL OR (o.source_id <> r.source_id AND o.id NOT IN (SELECT k.to_item FROM links k WHERE k.from_item = xi.id AND k.kind = 'deployed-as' AND k.evidence IN ('repo', 'image'))))`;
 
 // Runs a command with text on stdin. Neither the text nor the answer is ever logged.
 function runCmd(cmd: Command, input: string, ms: number): Promise<{ code: number | null; stdout: string }> {
@@ -318,6 +348,9 @@ export class MapWork {
   private readonly running = new Map<string, { source: number; name: string; step: MapStep }>();
   // The work going now, to wait for (the refresh button's flow, J-75).
   private working: Promise<void> | null = null;
+  // Following shared packages (program only), and how many 'may call' pairs it gave (null: count again).
+  private readonly follower: Follow;
+  private viaPairs: number | null = null;
 
   constructor(
     private readonly db: DatabaseSync,
@@ -333,10 +366,11 @@ export class MapWork {
     private readonly emit: (s: MapState) => void,
     private readonly off = false,
   ) {
+    this.follower = new Follow(db, catalog);
     this.st = {
       running: false, held: false, blocked: null,
       places: { total: 0, config: 0, browsed: 0, sorted: 0, configBrowsed: 0, configSorted: 0 },
-      now: [], run: { done: 0, total: 0 }, lines: { total: 0, doc: 0, file: 0, ai: 0, shape: 0, several: 0, outside: 0 }, parts: 0, failed: 0,
+      now: [], run: { done: 0, total: 0 }, lines: { total: 0, doc: 0, file: 0, ai: 0, shape: 0, several: 0, outside: 0, via: 0 }, parts: 0, failed: 0,
       spent: { calls: 0, turns: 0, costUsd: 0, masked: 0, ms: 0, apiMs: 0, outTokens: 0, limited: 0 }, week: { start: null, now: null, resetsAt: null }, weekStop: WEEK_STOP, agent: null, model: null, atOnce: AT_ONCE,
     };
   }
@@ -372,7 +406,8 @@ export class MapWork {
     const by = this.db.prepare('SELECT origin, count(*) AS n FROM map_lines GROUP BY origin').all() as unknown as { origin: string; n: number }[];
     const n = (o: string): number => by.find((x) => x.origin === o)?.n ?? 0;
     const open = this.db.prepare('SELECT sum(CASE WHEN to_count > 1 THEN 1 ELSE 0 END) AS several, sum(CASE WHEN to_count <= 1 THEN 1 ELSE 0 END) AS outside FROM map_lines WHERE to_item IS NULL').get() as unknown as { several: number | null; outside: number | null };
-    this.st.lines = { total: by.reduce((a, x) => a + x.n, 0), doc: n('doc'), file: n('file'), ai: n('ai'), shape: n('shape'), several: open.several ?? 0, outside: open.outside ?? 0 };
+    this.viaPairs ??= (this.db.prepare(`SELECT count(*) AS n FROM (SELECT DISTINCT r.source_id, coalesce(l.to_item, lower(l.to_name)) FROM ${VIA_FROM} WHERE ${VIA_KEEP})`).get() as unknown as { n: number }).n;
+    this.st.lines = { total: by.reduce((a, x) => a + x.n, 0), doc: n('doc'), file: n('file'), ai: n('ai'), shape: n('shape'), several: open.several ?? 0, outside: open.outside ?? 0, via: this.viaPairs };
     this.st.parts = (this.db.prepare('SELECT count(*) AS n FROM map_parts').get() as unknown as { n: number }).n;
     this.st.now = [...this.running.values()];
     return this.st;
@@ -445,29 +480,31 @@ export class MapWork {
 
   private async begin(opts: { sources?: number[] }): Promise<MapState> {
     this.st.blocked = null;
-    if (this.off) {
-      this.st.blocked = '점검 중이라 AI로 지도를 만들지 않습니다.';
+    // Following shared packages needs no AI: it goes on when the AI work cannot.
+    const blocked = async (why: string): Promise<MapState> => {
+      await this.followPackages();
+      this.st.blocked = why;
       return this.state();
-    }
+    };
+    if (this.off) return blocked('점검 중이라 AI로 지도를 만들지 않습니다.');
     let launch: { agent: string; args: string[] };
     try {
       launch = await this.models.launch('simple');
     } catch {
-      this.st.blocked = '모델을 고를 수 있는 에이전트가 없습니다.';
-      return this.state();
+      return blocked('모델을 고를 수 있는 에이전트가 없습니다.');
     }
     const agent = this.agents().find((a) => a.id === launch.agent);
-    if (!agent?.workCommand || !agent.readCommand || !agent.readWork) {
-      this.st.blocked = '이 에이전트는 화면 없이 일을 돌리지 못합니다.';
-      return this.state();
-    }
+    if (!agent?.workCommand || !agent.readCommand || !agent.readWork) return blocked('이 에이전트는 화면 없이 일을 돌리지 못합니다.');
     // A place's own deploy items (the program's links) are self, not pointers: made first.
     await this.catalog.linkDeploys();
     this.relink();
     const only = opts.sources ? new Set(opts.sources) : null;
     const jobs = this.jobs().filter((j) => !only || only.has(j.source));
     this.st.run = { done: 0, total: jobs.length };
-    if (!jobs.length) return this.state();
+    if (!jobs.length) {
+      await this.followPackages();
+      return this.state();
+    }
     Object.assign(this.st, {
       running: true, failed: 0, agent: agent.id, run: { done: 0, total: jobs.length },
       model: launch.args.includes('--model') ? (launch.args[launch.args.indexOf('--model') + 1] ?? null) : null,
@@ -483,6 +520,7 @@ export class MapWork {
     await this.readWeek(agent, true);
     if (this.weekFull()) {
       this.st.running = false;
+      await this.followPackages();
       return this.state();
     }
     this.working = this.work(agent, launch.args, jobs).finally(() => {
@@ -531,12 +569,27 @@ export class MapWork {
       await Promise.all(Array.from({ length: Math.min(AT_ONCE, queue.length) }, worker));
     } finally {
       await this.readWeek(agent, false);
+      // The packages' lines may have changed: what places may call through them goes after.
+      await this.followPackages();
       this.st.running = false;
       this.paused = false;
       this.st.endedAt = new Date().toISOString();
       // The map is made once every place had both steps: the items inside are described then (J-64).
       if (!this.jobs().length) this.db.prepare("INSERT INTO settings (key, value) VALUES (?, '1') ON CONFLICT (key) DO NOTHING").run(MAP_READY);
       this.emit(this.state());
+    }
+  }
+
+  // Following shared packages (follow.ts), program only: after the map's
+  // steps, and when none run. A failure leaves what was there; only counts are logged.
+  private async followPackages(): Promise<void> {
+    try {
+      const r = await this.follower.run(this.catalog.mapPlaces());
+      console.error(`[map] packages followed: ${r.scanned} places scanned, ${r.uses} import lines, ${r.reach} files reached, ${r.ms} ms`);
+    } catch (e) {
+      console.error(`[map] following packages failed: ${(e as Error).message.slice(0, 80)}`);
+    } finally {
+      this.viaPairs = null;
     }
   }
 
@@ -943,6 +996,45 @@ export class MapWork {
       const parts = this.db.prepare('SELECT path, what, place, part, line, quote, origin FROM map_parts WHERE source_id = ? ORDER BY path').all(it.source) as unknown as NonNullable<MapItem['place']>['parts'];
       place = { summary: r?.summary ?? null, checkedAt: r?.ended_at ?? null, version: r?.version ?? null, parts };
     }
+    // What this place may call through shared packages (one row per other
+    // end), and who may call this item that way (one row per place).
+    type ViaRow = {
+      x: number; xid: number; xkind: string; xname: string; xwhere: string;
+      oid: number | null; name: string; count: number; rel: string; origin: MapOrigin; part: string; line: number; quote: string; checkedAt: string | null; pwhere: string;
+      hops: number; upart: string; uline: number; uquote: string; okind: string | null; oname: string | null; owhere: string | null; opart: string | null;
+    };
+    const viaRows = (cond: string, arg: number): ViaRow[] =>
+      this.db
+        .prepare(
+          `SELECT r.source_id AS x, xi.id AS xid, xi.kind AS xkind, xi.name AS xname, xs.name AS xwhere,
+             l.to_item AS oid, l.to_name AS name, l.to_count AS count, l.rel, l.origin, l.part, l.line, l.quote, l.checked_at AS checkedAt, ps.name AS pwhere,
+             r.hops, u.part AS upart, u.line AS uline, u.quote AS uquote, o.kind AS okind, o.name AS oname, os.name AS owhere, o.part AS opart
+           FROM ${VIA_FROM} JOIN map_uses u ON u.id = r.use_id JOIN sources ps ON ps.id = r.pkg_source JOIN sources xs ON xs.id = r.source_id
+             LEFT JOIN sources os ON os.id = o.source_id
+           WHERE ${VIA_KEEP} AND ${cond} ORDER BY r.hops, l.id`,
+        )
+        .all(arg) as unknown as ViaRow[];
+    const grouped = (rows: ViaRow[], dir: 'out' | 'in'): MapVia[] => {
+      const by = new Map<string, ViaRow[]>();
+      for (const r of rows) {
+        const k = dir === 'in' ? `x${r.x}` : r.oid !== null ? `i${r.oid}` : `n${r.name.toLowerCase()}`;
+        by.set(k, [...(by.get(k) ?? []), r]);
+      }
+      return [...by.values()].map((rs) => {
+        const r = rs[0]!;
+        return {
+          other: dir === 'in' ? { id: r.xid, kind: r.xkind, name: r.xname, where: r.xwhere, part: '' } : r.oid === null ? null : { id: r.oid, kind: r.okind ?? '', name: r.oname ?? '', where: r.owhere ?? '', part: r.opart ?? '' },
+          name: dir === 'in' ? r.xname : r.name,
+          count: dir === 'in' ? 0 : r.count,
+          ways: rs.length,
+          line: { where: r.pwhere, part: r.part, line: r.line, quote: r.quote, rel: r.rel, origin: r.origin, checkedAt: r.checkedAt },
+          use: { where: r.xwhere, part: r.upart, line: r.uline, quote: r.uquote },
+          hops: r.hops,
+        };
+      });
+    };
+    const viaOut = it.part === '' ? grouped(viaRows('r.source_id = ?', it.source), 'out') : [];
+    const viaIn = grouped(viaRows('l.to_item = ?', id), 'in');
     return {
       item: { ...it, generated: it.generated === 1 },
       place,
@@ -950,6 +1042,7 @@ export class MapWork {
       in: [...prog('in'), ...inn],
       outTotal: total('from_item'),
       inTotal: total('to_item'),
+      via: { out: viaOut.slice(0, LIST_MAX), in: viaIn.slice(0, LIST_MAX), outTotal: viaOut.length, inTotal: viaIn.length },
     };
   }
 }

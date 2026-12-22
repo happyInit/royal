@@ -30,5 +30,9 @@ export const W = {
   mapFind: `${MAP}에서 항목 이름으로 찾기`,
   leansOn: '기대는 것',
   leanedOn: '기대어 오는 것',
+  // What a place may call through the shared packages it imports (the program follows the code; no AI).
+  via: '꾸러미를 거쳐 부를 수 있음',
+  viaIn: '꾸러미를 거쳐 이것을 부를 수 있는 곳',
+  viaNote: '프로그램이 이음 · AI가 보지 않음',
   origin: { doc: '문서가 말함', file: '파일에서 확인', ai: 'AI가 읽고 정함', shape: '같은 모양으로 정함', program: '배포 문서로 확인' },
 } as const;

@@ -6,7 +6,9 @@
 // reading agent from the folder it was started in (citing real lines, plus one
 // line that is not there) and says '가리킨다' to every sorting entry. It writes
 // down each run's arguments, folder, what the folder held and what it was
-// handed. Nothing goes over the network.
+// handed. Then two package repos, one importing the other, and the code repo
+// importing them: what it may call through them (지도 ㉠). Nothing goes over
+// the network.
 import { spawn, execFileSync } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { createRequire } from 'node:module';
@@ -65,6 +67,8 @@ process.stdin.on('end', () => {
     const links = [];
     for (const f of files) fs.readFileSync(f, 'utf8').split('\\n').forEach((l, i) => {
       if (links.length < 3 && ((f.endsWith('.md') && l.includes('payments-api')) || l.includes('image:'))) links.push({ from: f, to: '상대', name: l.includes('payments-api') ? 'payments-api' : '', rel: '부름', file: './' + f, line: i + 1, quote: l.trim(), origin: f.endsWith('.md') ? '문서가 말함' : '파일에서 확인' });
+      // An address made at run time from what a function is given, as a reading agent writes it down.
+      if (l.includes('svc-\${')) links.push({ from: f, to: 'svc-\${ms}', name: 'svc-\${ms}', rel: '부름', file: './' + f, line: i + 1, quote: l.trim(), origin: '파일에서 확인' });
     });
     links.push({ from: 'x', to: 'y', name: '', rel: '부름', file: files[0], line: 1, quote: 'no such line anywhere', origin: '파일에서 확인' });
     const first = files[0];
@@ -240,6 +244,53 @@ try {
   expect('a cited line that is not there is dropped', opsRuns.lines.total > 0 && !JSON.stringify(card).includes('no such line'), true);
   expect('no text handed over reached the core log', [SECRETMARK, 'payments-api:8080'].some((s) => log.includes(s)), false);
   expect('an answer keyed past its units is not kept, and the card is asked again', log.includes('keyed past the units'), true);
+
+  // Shared packages (지도 ㉠): lib-pay imports lib-core; svc-a imports lib-pay.
+  writeFileSync(join(ops, 'apps/more.yaml'), ['ledger-api', 'audit-api', 'fx-api', 'notice-api'].map((x) => `apiVersion: v1\nkind: Service\nmetadata:\n  name: ${x}\nspec:\n  ports:\n    - port: 80\n`).join('---\n'));
+  git(ops, 'add', '-A');
+  git(ops, 'commit', '-q', '-m', 'more services');
+  const core = repo('lib-core', {
+    'package.json': JSON.stringify({ name: '@demo/lib-core', main: 'dist/index.js' }),
+    'tsconfig.json': '{\n  // built into dist\n  "compilerOptions": { "outDir": "dist", "rootDir": "src", "baseUrl": "src", },\n}\n',
+    'src/index.ts': "export * from './notify';\n",
+    'src/notify.ts': "import { NOTICE } from 'util/hosts';\nexport const notify = () => NOTICE;\n",
+    'src/util/hosts.ts': "export const NOTICE = 'http://notice-api:80/send';\n",
+  });
+  const pay = repo('lib-pay', {
+    'package.json': JSON.stringify({ name: '@demo/lib-pay', main: 'index.js' }),
+    'index.js': "module.exports = require('./lib/charge');\n",
+    'lib/charge.js': "const fx = require('./fmt');\nconst core = require('@demo/lib-core/dist/notify');\nconst url = 'http://payments-api:8080/charge';\nmodule.exports = { url, fx, core };\n",
+    'lib/fmt.js': "module.exports = 'http://fx-api:80/rate';\n",
+    'lib/request.js': "function call(ms) {\n  if (ms === 'ledger') ms = 'ledger-api';\n  let host = `http://svc-${ms}:7001`;\n  return host;\n}\nmodule.exports = call;\n",
+    'lib/old.js': "module.exports = 'http://audit-api:80/log';\n",
+  });
+  writeFileSync(join(svc, 'package.json'), JSON.stringify({ name: 'svc-a', private: true, dependencies: { '@demo/lib-pay': '1.0.0' } }));
+  writeFileSync(join(svc, 'src/pay.ts'), "import { url } from '@demo/lib-pay/lib/charge';\nimport call from '@demo/lib-pay/lib/request';\n// import old from '@demo/lib-pay/lib/old';\nexport { url, call };\n");
+  writeFileSync(join(svc, 'src/pay.test.ts'), "import old from '@demo/lib-pay/lib/old';\n");
+  git(svc, 'add', '-A');
+  git(svc, 'commit', '-q', '-m', 'pays through the package');
+  await call('ssot.add', { kind: 'repo', location: pay });
+  await call('ssot.add', { kind: 'repo', location: core });
+  await call('ssot.readAll');
+  const withPkgs = await call('map.run', { press: true });
+  expect('the run with the packages ends done', withPkgs.ended, 'done');
+  const svcCard = await call('map.item', { id: place.id });
+  const via = svcCard.via.out.map((v) => `${v.other?.kind} ${v.other?.name} ${v.line.where}:${v.line.part}:${v.line.line} hops ${v.hops}`).sort();
+  expect('what the code repo may call through the packages: the file it imports, what that imports, the other package (through its build path and alias)', via, [
+    'Repository lib-core lib-pay:lib/charge.js:2 hops 0',
+    'Service fx-api lib-pay:lib/fmt.js:1 hops 0',
+    'Service notice-api lib-core:src/util/hosts.ts:1 hops 1',
+    'Service payments-api lib-pay:lib/charge.js:3 hops 0',
+  ]);
+  expect('not what a file that makes its address from what it is given names, nor a file nothing imports, nor what a test or a comment imports', ['ledger-api', 'audit-api'].map((x) => svcCard.via.out.some((v) => v.other?.name === x)), [false, false]);
+  const notice = await call('map.item', { id: (await call('map.find', { q: 'notice-api' })).find((f) => f.kind === 'Service').id });
+  expect('who may call the service through packages: the package that imports the other, then the code repo', notice.via.in.map((v) => `${v.other?.name} ${v.use.where}:${v.use.part}:${v.use.line} hops ${v.hops}`), ['lib-pay lib-pay:lib/charge.js:2 hops 0', 'svc-a svc-a:src/pay.ts:1 hops 1']);
+  const nv = notice.via.in.find((v) => v.other?.name === 'svc-a');
+  expect('each keeps the import line and the package line as they were', `${nv.use.quote.includes("'@demo/lib-pay/lib/charge'")} ${nv.line.quote.includes('notice-api')} ${nv.line.origin} ${typeof nv.line.checkedAt}`, 'true true ai string');
+  expect('they are not lines of the map: the code repo\'s own lines never name them; the service\'s lines come only from the package that names it', `${svcCard.out.some((l) => ['fx-api', 'notice-api'].includes(l.other?.name))} ${notice.in.map((l) => l.other?.name).join(',')}`, 'false lib-core');
+  const ps = await call('map.state');
+  expect('counted apart from the lines (pairs of a place and what it may call)', ps.lines.via, 5);
+  expect('following needs no AI: the core says only counts', /\[map\] packages followed: \d+ places scanned, \d+ import lines, \d+ files reached/.test(log), true);
   void opsId;
   void svcId;
 } catch (e) {

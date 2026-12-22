@@ -351,7 +351,7 @@ export function lookup(index: NameIndex, name: string): Target[] {
 // what runs. General file conventions, not one team's layout.
 const DOC_FILE = /\.(md|mdx|rst|txt|adoc)$/i;
 const LOCK_FILE = /(^|\/)(package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|go\.sum|Cargo\.lock|poetry\.lock|Pipfile\.lock|Gemfile\.lock|composer\.lock|[^/]+\.lock)$/i;
-const TEST_FILE = /(^|\/)(tests?|__tests__|__mocks__|spec|e2e|testdata|fixtures?)\/|\.(test|spec)\.[a-z]+$|_test\.go$|(^|\/)test_[^/]+\.py$/i;
+export const TEST_FILE = /(^|\/)(tests?|__tests__|__mocks__|spec|e2e|testdata|fixtures?)\/|\.(test|spec)\.[a-z]+$|_test\.go$|(^|\/)test_[^/]+\.py$/i;
 // Program code, asked once per name (the rest is asked once per shape).
 export const CODE_FILE = /\.(ts|tsx|js|jsx|mjs|cjs|go|py|java|kt|kts|scala|rb|rs|cs|php|swift|m|mm|c|cc|cpp|h|hpp|dart|ex|exs|erl|clj|lua|pl|sh|bash|zsh|ps1|groovy|vue|svelte)$/i;
 
@@ -374,7 +374,7 @@ export interface ScanStats {
 // A line that is a comment: prose in a file, not a field or a statement.
 // Where a name is only mentioned in words it is no pointer (the sorting's
 // own rule); what a file says in words is the reading agent's to cite.
-const COMMENT_LINE = /^\s*(#|\/\/|\/\*|\*(\s|\/|$)|<!--)/;
+export const COMMENT_LINE = /^\s*(#|\/\/|\/\*|\*(\s|\/|$)|<!--)/;
 const SQL_COMMENT = /^\s*--/;
 
 const esc = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');

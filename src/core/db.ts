@@ -198,6 +198,51 @@ const MIGRATIONS: string[] = [
   // 13. The archive (보관함, 12-22 user): an ended board put away from the lists,
   //     its record kept, until it is taken out or deleted.
   `ALTER TABLE boards ADD COLUMN archived_at TEXT;`,
+  // 14. Following shared packages (지도 ㉠, 12-22 user): what a place
+  //     publishes (a scoped package.json name), its lines that import a
+  //     package (the evidence), what each file of a package imports (kept per
+  //     version), the package files each place reaches, and the version each
+  //     place was last scanned at. The program only; the map's lines are
+  //     never written from these (map.ts item() makes 'may call' when asked).
+  `CREATE TABLE map_pkgs (
+     source_id INTEGER NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
+     name TEXT NOT NULL,
+     root TEXT NOT NULL,
+     info TEXT NOT NULL
+   );
+   CREATE INDEX map_pkgs_source ON map_pkgs (source_id);
+   CREATE TABLE map_uses (
+     id INTEGER PRIMARY KEY,
+     source_id INTEGER NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
+     part TEXT NOT NULL,
+     line INTEGER NOT NULL,
+     quote TEXT NOT NULL,
+     spec TEXT NOT NULL,
+     checked_at TEXT NOT NULL,
+     version TEXT
+   );
+   CREATE INDEX map_uses_source ON map_uses (source_id);
+   CREATE TABLE map_imports (
+     source_id INTEGER NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
+     version TEXT,
+     part TEXT NOT NULL,
+     specs TEXT NOT NULL
+   );
+   CREATE INDEX map_imports_source ON map_imports (source_id, version);
+   CREATE TABLE map_reach (
+     source_id INTEGER NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
+     use_id INTEGER NOT NULL REFERENCES map_uses(id) ON DELETE CASCADE,
+     pkg_source INTEGER NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
+     part TEXT NOT NULL,
+     hops INTEGER NOT NULL,
+     PRIMARY KEY (source_id, pkg_source, part)
+   );
+   CREATE INDEX map_reach_file ON map_reach (pkg_source, part);
+   CREATE TABLE map_follow (
+     source_id INTEGER PRIMARY KEY REFERENCES sources(id) ON DELETE CASCADE,
+     version TEXT,
+     checked_at TEXT NOT NULL
+   );`,
 ];
 
 export function openDb(file: string | null): DatabaseSync {

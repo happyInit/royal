@@ -3,7 +3,7 @@
 // item's card: what it leans on and what leans on it, each line with its
 // evidence (file, line, the line as it was), where it came from and when it
 // was checked. Pressing the other end of a line opens its card.
-import type { MapItem, MapLine, MapState } from '../core/map/map';
+import type { MapItem, MapLine, MapState, MapVia } from '../core/map/map';
 import { call, onEvent } from './bridge';
 import { $, el, errText } from './dom';
 import { changed } from './state';
@@ -57,6 +57,7 @@ function progress(s: MapState): HTMLDivElement {
     `선 ${n(l.total)}(${W.origin.doc} ${n(l.doc)} · ${W.origin.file} ${n(l.file)} · ${W.origin.ai} ${n(l.ai)} · ${W.origin.shape} ${n(l.shape)})`,
     `짜임 ${n(s.parts)}`,
   ];
+  if (l.via) parts.splice(2, 0, `${W.via} ${n(l.via)}`);
   if (s.running) parts.push(`도는 중 ${n(s.run.done)}/${n(s.run.total)}: ${s.now.map((x) => `${x.name}(${x.step === 'browse' ? '훑기' : '가려내기'})`).join(', ') || '준비'}`);
   line.append(el('span', 'mapnum', parts.join(' · ')));
   if (s.blocked) line.append(el('div', 'mapwarn', s.blocked));
@@ -82,6 +83,25 @@ function lineRow(l: MapLine, dir: 'out' | 'in'): HTMLDivElement {
   row.append(...(dir === 'out' ? [rel, end] : [end, rel]), el('span', 'mapmeta', meta));
   if (l.evidence) row.append(el('div', 'mapev', `${at(l.evidence.where, l.evidence.part)}:${l.evidence.line}  ${l.evidence.quote}`));
   else if (l.why) row.append(el('div', 'mapev', l.why));
+  return row;
+}
+
+// One 'may call' row: the other end, how many package lines reach it, and
+// the chain as evidence: where this place imports the package, then the
+// package's line that names the other end.
+function viaRow(v: MapVia, dir: 'out' | 'in'): HTMLDivElement {
+  const row = el('div', `mapl via ${dir}`);
+  const label = v.other ? `${v.other.kind} ${v.other.name} [${at(v.other.where, v.other.part)}]` : v.count > 1 ? `${v.name} (같은 이름 ${n(v.count)}곳, 하나로 못 정함)` : `${v.name} (SSOT 밖)`;
+  const end = el(v.other?.id ? 'button' : 'span', 'mapend', label);
+  if (v.other?.id) {
+    const id = v.other.id;
+    (end as HTMLButtonElement).onclick = () => void openItem(id);
+  }
+  const rel = el('span', 'maprel', dir === 'out' ? '부를 수 있음 →' : '→ 부를 수 있음');
+  const meta = [v.ways > 1 ? `길 ${n(v.ways)}` : '', v.hops ? `꾸러미 ${n(v.hops + 1)}개 건넘` : '', W.viaNote].filter(Boolean).join(' · ');
+  row.append(...(dir === 'out' ? [rel, end] : [end, rel]), el('span', 'mapmeta', meta));
+  row.append(el('div', 'mapev', `가져다 씀 ${at(v.use.where, v.use.part)}:${v.use.line}  ${v.use.quote}`));
+  row.append(el('div', 'mapev', `→ ${at(v.line.where, v.line.part)}:${v.line.line} [${v.line.rel}]  ${v.line.quote}`));
   return row;
 }
 
@@ -117,6 +137,14 @@ function cardBox(c: MapItem): HTMLDivElement {
   };
   section(W.leansOn, c.out, c.outTotal, 'out');
   section(W.leanedOn, c.in, c.inTotal, 'in');
+  // Kept apart from the lines above, and shown only when there is any.
+  const viaSection = (title: string, rows: MapVia[], total: number, dir: 'out' | 'in'): void => {
+    if (!total) return;
+    box.append(el('div', 'mapsec', `${title} ${n(total)}${total > rows.length ? ` (앞의 ${n(rows.length)}개만 보임)` : ''}`));
+    for (const v of rows) box.append(viaRow(v, dir));
+  };
+  viaSection(W.via, c.via.out, c.via.outTotal, 'out');
+  viaSection(W.viaIn, c.via.in, c.via.inTotal, 'in');
   return box;
 }
 
