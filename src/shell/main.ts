@@ -343,8 +343,11 @@ function createWindow(): void {
           const two = await until(`document.querySelectorAll('#board-main > .colx').length === 2 && !!document.querySelector('${P(2)} .imask button[id^="bd2-allow-"]')`, 15_000);
           console.log(`smoke: a second card beside the first, its approval on it=${two}`);
           await shot('board-4-two-cards');
-          // Cards side by side get narrow (12-21 user, three boards: "이렇게 최적화 안되는게
-          // 좀 보기싫긴하네"). In the narrowest window each card is a column's least (300):
+          // Cards side by side in the narrowest window (900) keep a width a card reads well
+          // at (480, its head still wide) and the cards scroll sideways (12-22 user: "옆으로도
+          // 스크롤이 되야할 거 같긴한대"). A card made narrower by hand (a column's least by
+          // its edge, 320) shapes itself (12-21 user, three boards: "이렇게 최적화 안되는게
+          // 좀 보기싫긴하네"):
           // the title keeps the whole line with the importance and the buttons under it,
           // the importance is its name only, the model chip stays one line, and the
           // stages are the one now by name and the others short, none cut (a stage is
@@ -357,13 +360,18 @@ function createWindow(): void {
           const wideHead = JSON.parse(String(await run(`JSON.stringify([1, 2].map(${headOf}))`))) as { chipH: number }[];
           const size = win?.getContentSize() ?? [1280, 820];
           win?.setContentSize(900, size[1]);
-          await until(`document.querySelector('${P(1)}').getBoundingClientRect().width < 340`, 3_000);
+          const keepsRead = await until(`[1, 2].every((id) => document.querySelector('#board-main .pane[data-id="' + id + '"]').getBoundingClientRect().width >= 479) && document.getElementById('board-main').scrollWidth > document.getElementById('board-main').clientWidth + 10`, 3_000);
+          console.log(`smoke: in the narrowest window the cards keep 480 and scroll sideways=${keepsRead}`);
+          await run(`[1, 2].forEach((id) => { document.querySelector('#board-main .pane[data-id="' + id + '"]').style.width = '320px'; }); true`);
+          await run('new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))');
           const narrow = JSON.parse(String(await run(`JSON.stringify([1, 2].map(${headOf}))`))) as { w: number; titleWhole: boolean; under: boolean; chipH: number; rank: string; cut: string[]; stages: boolean }[];
           const shaped = narrow.every((h, i) => h.w < 340 && h.titleWhole && h.under && h.chipH === wideHead[i]!.chipH && !h.rank.includes(' · ') && !h.cut.length && h.stages);
           console.log(`smoke: a narrow card keeps its head in shape (title on its whole line, importance and buttons under it, importance by name, model chip one line, stages by the one now and none cut)=${shaped}: ${JSON.stringify({ wide: wideHead, narrow })}`);
           await shot('board-4b-narrow');
           // A small card follows its column too (줄이기, 12-22 user: "반응형으로 움직여야"):
-          // narrow, its bar stays one line, drops 펼치기 and cuts the title short.
+          // its column of small cards narrows (320), the bar stays one line, drops 펼치기
+          // and cuts the title short.
+          await run(`document.querySelector('${P(2)}').style.width = ''; true`);
           await click(`${P(2)} [data-act="min"]`);
           const minNarrow = await until(`(() => { const p = document.querySelector('${P(2)}'); const r = p.getBoundingClientRect(); return p.classList.contains('mini') && r.width < 340 && r.height < 60 && getComputedStyle(p.querySelector('.mstrip .mgo')).display === 'none'; })()`, 3_000);
           console.log(`smoke: narrow, a small card's bar follows its column, one line, without 펼치기=${minNarrow}`);
@@ -376,7 +384,7 @@ function createWindow(): void {
           const stageNow = String(await run(`document.querySelector('${P(1)} .steps .st.cur')?.title ?? ''`));
           console.log(`smoke: narrower still, the stages go and the stage now stays as a word by the state=${!tiny.stages && !!tiny.word && tiny.word === stageNow}: ${JSON.stringify({ tiny, stageNow })}`);
           await shot('board-4c-tiny');
-          await run(`document.querySelector('${P(1)}').style.width = ''`);
+          await run(`[1, 2].forEach((id) => { document.querySelector('#board-main .pane[data-id="' + id + '"]').style.width = ''; }); true`);
           win?.setContentSize(size[0]!, size[1]!);
           await until(`document.querySelector('${P(1)}').getBoundingClientRect().width > 400`, 3_000);
           await run(`document.querySelector('${P(2)} button[id^="bd2-allow-"]').click()`);
@@ -452,13 +460,14 @@ function createWindow(): void {
           console.log(`smoke: an effort level picked while the board answers closes the menu and says the answer goes on=${busyNote}: ${String(await run(`[...document.querySelectorAll('.toast')].map((t) => t.textContent).join(' | ')`))} / chip ${String(await run(`document.querySelector('${P(2)} .mchip')?.textContent`))}`);
           await run(`document.querySelectorAll('.toast').forEach((t) => t.remove())`);
           // A working card made small (줄이기, 12-22 user, a trial): it keeps its place as a
-          // bar one line high and as wide as the card ("딱 이 가로길이정도로"), that says it
-          // works. When the board waits for the person (here: the answer stopped), the bar
-          // says 내 차례 in amber and stays small until pressed; the layout keeps it small.
+          // bar one line high that says it works; its column, small cards only, narrows to
+          // 320 ("딱 이 가로길이정도로 … 좀 더 줄어도 상관없고"). When the board waits for the
+          // person (here: the answer stopped), the bar says 내 차례 in amber and stays small
+          // until pressed; the layout keeps it small.
           const box2 = `JSON.stringify((() => { const r = document.querySelector('${P(2)}').getBoundingClientRect(); return [Math.round(r.width), Math.round(r.height)]; })())`;
           const [w0, h0] = JSON.parse(String(await run(box2))) as number[];
           await click(`${P(2)} [data-act="min"]`);
-          const minBusy = await until(`(() => { const p = document.querySelector('${P(2)}'); const r = p.getBoundingClientRect(); return p.classList.contains('mini') && p.dataset.min === 'busy' && /처리 중/.test(p.querySelector('.mstrip').textContent) && getComputedStyle(p.querySelector('.cs.head')).display === 'none' && getComputedStyle(p.querySelector('.mstrip')).writingMode === 'horizontal-tb' && r.height < 60 && Math.abs(r.width - ${w0}) <= 1; })()`, 3_000);
+          const minBusy = await until(`(() => { const p = document.querySelector('${P(2)}'); const r = p.getBoundingClientRect(); return p.classList.contains('mini') && p.dataset.min === 'busy' && /처리 중/.test(p.querySelector('.mstrip').textContent) && getComputedStyle(p.querySelector('.cs.head')).display === 'none' && getComputedStyle(p.querySelector('.mstrip')).writingMode === 'horizontal-tb' && r.height < 60 && Math.abs(r.width - Math.min(${w0}, 320)) <= 1; })()`, 3_000);
           const [w1, h1] = JSON.parse(String(await run(box2))) as number[];
           await shot('board-6b-small-busy');
           await core.call('boards.stop', { id: 2 });
@@ -467,7 +476,7 @@ function createWindow(): void {
           await shot('board-6c-small-turn');
           await click(`${P(2)} .mstrip`);
           const minOpen = await until(`(() => { const p = document.querySelector('${P(2)}'); return !p.classList.contains('mini') && getComputedStyle(p.querySelector('.cs.head')).display !== 'none'; })()`, 3_000);
-          console.log(`smoke: 줄이기 makes a working card a bar one line high, as wide as the card, that says it works=${minBusy} (${w0}×${h0} → ${w1}×${h1}px), a question makes the bar 내 차례 in blue=${minAsk}, the end of the work 내 차례 in amber without opening it=${minTurn}, the layout keeps it=${Array.isArray(minSaved.mini) && minSaved.mini.includes(2)}, pressed it opens again=${minOpen}`);
+          console.log(`smoke: 줄이기 makes a working card a bar one line high that says it works, its column of small cards narrowed to 320=${minBusy} (${w0}×${h0} → ${w1}×${h1}px), a question makes the bar 내 차례 in blue=${minAsk}, the end of the work 내 차례 in amber without opening it=${minTurn}, the layout keeps it=${Array.isArray(minSaved.mini) && minSaved.mini.includes(2)}, pressed it opens again=${minOpen}`);
           await click(`${P(2)} [data-act="stop"]`);
           await until(`!document.querySelector('${P(2)} [data-act="stop"]')`, 10_000);
           // 터미널: what the session did, its tools included, under the cards (not on the card).
@@ -620,6 +629,77 @@ function createWindow(): void {
           const pvNew = await until(`!!document.querySelector('${P(pa)}.preview') && !!document.querySelector('${P(pb)}') && !!document.querySelector('${P(2)}')`, 5_000);
           const layout = (JSON.parse(String(await run(`localStorage.getItem('royal.boards.layout') || '{}'`))) ?? {}) as { preview?: unknown };
           console.log(`smoke: an ended board from the list opens as the preview, the chosen card stays=${pvA}, the next one takes the preview's place=${pvB} (tag ${pvTag}), dropped by hand it stays=${pvKept} and the next opens a new preview=${pvNew}, the layout keeps it=${layout.preview === pa}`);
+          // A board not ended, opened from the list or from Iris's line for it, comes at the
+          // end and every card there stays (12-22 user: "기존에 있는게 없어져 누르면 새로
+          // 가서 붙어야하는데"; it took the chosen card's place before).
+          const lc = ((await core.call('boards.open', { task: 'BOARD list c' })) as { id: number }).id;
+          await until(`/결정 기다림/.test(document.querySelector('${P(lc)} .lbl')?.textContent ?? '')`, 15_000);
+          const ids = `[...document.querySelectorAll('#board-main .pane')].map((p) => p.dataset.id).sort().join()`;
+          const opensAtEnd = async (how: string): Promise<boolean> => {
+            await run(`document.querySelector('${P(lc)} [data-act="close"]').click(); true`);
+            await until(`!document.querySelector('${P(lc)}') && !!document.getElementById('board-${lc}')`, 5_000);
+            await run(`document.querySelector('${P(2)}').dispatchEvent(new MouseEvent('mousedown', { bubbles: true })); true`);
+            const want = [...String(await run(ids)).split(',').filter(Boolean), String(lc)].sort().join();
+            await run(how);
+            return until(`${ids} === '${want}' && !document.querySelector('${P(lc)}.preview')`, 5_000);
+          };
+          const fromList = await opensAtEnd(`document.getElementById('board-${lc}').click(); true`);
+          const fromIris = await opensAtEnd(`window.dispatchEvent(new CustomEvent('royal:open-board', { detail: ${lc} })); true`);
+          await shot('board-list-end');
+          console.log(`smoke: a board not ended opens at the end and every card there stays, from the list=${fromList}, from Iris's line=${fromIris}`);
+          // Past the window the columns go on to the right and the cards scroll sideways
+          // (12-22 user: "옆으로도 스크롤이 되야할 거 같긴한대"): each new board in a column
+          // of its own, none put under another, no open card narrower than 480 to fit,
+          // and the cards slide to the new one.
+          const layoutOf = `JSON.stringify((() => { const m = document.getElementById('board-main'); const v = m.getBoundingClientRect(); const cs = [...m.querySelectorAll(':scope > .colx')]; const seen = (p) => { const r = p.getBoundingClientRect(); return Math.min(r.right, v.right) - Math.max(r.left, v.left) > 80; }; return { cols: cs.length, scroll: m.scrollWidth > m.clientWidth + 10, narrowest: Math.round(Math.min(...cs.filter((c) => c.querySelector('.pane:not(.mini)')).map((c) => c.getBoundingClientRect().width))), alone: Object.fromEntries([...m.querySelectorAll('.pane')].map((p) => [p.dataset.id, p.closest('.colx').querySelectorAll('.pane').length === 1])), seen: Object.fromEntries([...m.querySelectorAll('.pane')].map((p) => [p.dataset.id, seen(p)])) }; })())`;
+          type Lay = { cols: number; scroll: boolean; narrowest: number; alone: Record<string, boolean>; seen: Record<string, boolean> };
+          const lay0 = JSON.parse(String(await run(layoutOf))) as Lay;
+          const wide: number[] = [];
+          for (const task of ['BOARD wide d', 'BOARD wide e', 'BOARD wide f']) {
+            const id = ((await core.call('boards.open', { task })) as { id: number }).id;
+            await until(`/결정 기다림/.test(document.querySelector('${P(id)} .lbl')?.textContent ?? '')`, 15_000);
+            wide.push(id);
+          }
+          await wait(800);
+          const lay1 = JSON.parse(String(await run(layoutOf))) as Lay;
+          const ownCols = lay1.cols === lay0.cols + 3 && wide.every((id) => lay1.alone[String(id)]);
+          console.log(`smoke: past the window each new board takes a column of its own on the right=${ownCols}, the cards scroll sideways=${lay1.scroll}, no open card narrower than 480=${lay1.narrowest >= 479} (narrowest ${lay1.narrowest}px), the cards slid to the new one=${lay1.seen[String(wide[2])] === true}, an older one out of sight=${lay1.seen[String(lc)] === false}`);
+          await shot('board-sideways');
+          // The list goes to a card off the screen; a second press on the chosen card's row
+          // closes it, as ✕ does (12-22 user: "한번 더 클릭하면 닫히면 좋겠는데"); a double
+          // click does not, nor words not sent; chosen but off the screen or small, a press
+          // goes to it first.
+          const press = (id: number, detail = 1): Promise<unknown> => run(`document.getElementById('board-${id}').dispatchEvent(new MouseEvent('click', { bubbles: true, detail: ${detail} })); true`);
+          const inSight = (id: number): string => `(() => { const p = document.querySelector('${P(id)}'); if (!p) return false; const r = p.getBoundingClientRect(); const v = document.getElementById('board-main').getBoundingClientRect(); return Math.min(r.right, v.right) - Math.max(r.left, v.left) > 80; })()`;
+          await press(lc);
+          const goTo = await until(`!!document.querySelector('${P(lc)}') && ${inSight(lc)}`, 3_000);
+          await wait(800);
+          await press(lc);
+          const closedByRow = await until(`!document.querySelector('${P(lc)}') && !!document.getElementById('board-${lc}')`, 3_000);
+          await press(lc, 1);
+          await press(lc, 2);
+          await wait(800);
+          const dblOpen = await until(`!!document.querySelector('${P(lc)}') && ${inSight(lc)}`, 3_000);
+          await until(`!!document.querySelector('${P(lc)} .free')`, 5_000);
+          await run(`(() => { const f = document.querySelector('${P(lc)} .free'); f.value = '아직 안 보낸 말'; f.dispatchEvent(new Event('input')); return true; })()`);
+          await press(lc);
+          const keptWords = await until(`!!document.querySelector('${P(lc)}') && [...document.querySelectorAll('.toast')].some((t) => /보내지 않은 글/.test(t.textContent))`, 3_000);
+          await run(`(() => { const f = document.querySelector('${P(lc)} .free'); f.value = ''; f.dispatchEvent(new Event('input')); document.querySelectorAll('.toast').forEach((t) => t.remove()); return true; })()`);
+          // Reopened, it is at the right end: the cards are scrolled to the left end to put it out of sight.
+          await run(`(() => { const m = document.getElementById('board-main'); m.scrollTo({ left: 0, behavior: 'instant' }); return true; })()`);
+          await wait(200);
+          const awayAgain = !(await run(inSight(lc)));
+          await press(lc);
+          await wait(800);
+          const backInSight = await until(`!!document.querySelector('${P(lc)}') && ${inSight(lc)}`, 3_000);
+          await click(`${P(lc)} [data-act="min"]`);
+          await until(`document.querySelector('${P(lc)}').classList.contains('mini')`, 3_000);
+          // board.ts BAR_W: a column of small cards only.
+          const BAR_COL_PX = 320;
+          const barCol = Number(await run(`Math.round(document.querySelector('${P(lc)}').closest('.colx').getBoundingClientRect().width)`));
+          await press(lc);
+          const smallOpens = await until(`!!document.querySelector('${P(lc)}') && !document.querySelector('${P(lc)}').classList.contains('mini')`, 3_000);
+          console.log(`smoke: a press on the row of a card off the screen slides to it=${goTo}, a second press on the chosen card closes it=${closedByRow}, a double click opens it and leaves it open=${dblOpen}, words not sent keep it open with a note=${keptWords}, chosen but off the screen (${awayAgain}) a press slides back=${backInSight}, chosen but small a press opens it=${smallOpens}, a column of small cards only is ${BAR_COL_PX} wide=${barCol === BAR_COL_PX} (${barCol}px)`);
           app.quit();
           return;
         }

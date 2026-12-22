@@ -20,6 +20,13 @@ const LAYOUT = 'royal.boards.layout';
 // A column's width at first, and the narrowest a column gets (the mockup's).
 const COL_W = 560;
 const COL_MIN = 320;
+// Columns that do not fit go on to the right and the cards scroll sideways (12-22
+// user: "옆으로도 스크롤이 되야할 거 같긴한대 그럼 옆으로 넘기면서도 일처리를 할
+// 수 있으니까"): to fit, a column narrows to READ_W at most, where a card keeps its
+// own wide head (J-78), unless the person made it narrower; a column of small
+// cards only (줄이기) takes BAR_W ("좀 더 줄어도 상관없고").
+const READ_W = 480;
+const BAR_W = 320;
 
 type Zone = 'left' | 'right' | 'top' | 'bottom' | 'center' | 'end';
 const ZONE_TEXT: Record<Zone, string> = { left: '왼쪽에 열기', right: '오른쪽에 열기', top: '위에 열기', bottom: '아래에 열기', center: '이 판과 바꾸기', end: '오른쪽 끝에 열기' };
@@ -142,18 +149,6 @@ function maxCols(): number {
   return Math.max(1, Math.floor((w - 32) / 310));
 }
 
-function shortestCol(): number {
-  const hs = [...document.querySelectorAll<HTMLElement>('#board-main > .colx')].map((c) => c.getBoundingClientRect().height);
-  if (hs.length !== cols.length) {
-    let k = 0;
-    cols.forEach((c, i) => {
-      if (c.length < cols[k]!.length) k = i;
-    });
-    return k;
-  }
-  return hs.indexOf(Math.min(...hs));
-}
-
 function removeId(id: number): void {
   cols = cols.map((c) => c.filter((x) => x !== id)).filter((c) => c.length);
   equalize();
@@ -175,9 +170,9 @@ function placeAt(id: number, target: number | null, zone: Zone): void {
       ri = r;
     }
   });
-  const newCol = ci < 0 || zone === 'end' || zone === 'left' || zone === 'right';
-  if (newCol && cols.length >= maxCols()) cols[shortestCol()]!.push(id);
-  else if (ci < 0 || zone === 'end') cols.push([id]);
+  // A new column never goes under another on its own: past the window it scrolls
+  // sideways; a card goes under another only when the person drops it there.
+  if (ci < 0 || zone === 'end') cols.push([id]);
   else if (zone === 'left') cols.splice(ci, 0, [id]);
   else if (zone === 'right') cols.splice(ci + 1, 0, [id]);
   else if (zone === 'top') cols[ci]!.splice(ri, 0, id);
@@ -187,10 +182,13 @@ function placeAt(id: number, target: number | null, zone: Zone): void {
   focusId = id;
 }
 
-// From the list: an open card is chosen; otherwise it opens in place of the
-// chosen card, or as a new column (Shift, or when none is open). A board that
-// has ended (끝남 · 접음 · 보관함) opens as the preview card instead: in place
-// of the preview there is, else at the end, so the cards in use stay.
+// From the list (or Iris's line for it): an open card is chosen; otherwise the
+// board opens in a new column at the right end, and every card in use stays
+// (12-22 user: "기존에 있는게 없어져 누르면 새로 가서 붙어야하는데"; it took the
+// chosen card's place before). Either way the cards slide to show it. A board
+// that has ended (끝남 · 접음 · 보관함) opens as the preview card instead: in
+// place of the preview there is, else at the end; with Shift (add) it opens as
+// a card of its own.
 async function openBoard(id: number, add: boolean): Promise<void> {
   if (isOpen(id)) {
     focusId = id;
@@ -201,16 +199,14 @@ async function openBoard(id: number, add: boolean): Promise<void> {
     placeAt(id, was, was === null ? 'end' : 'center');
     if (was !== null) forget(was);
     previewId = id;
-  } else {
-    const first = add || !openIds().length;
-    placeAt(id, first ? null : (focusId ?? openIds()[0]!), first ? 'end' : 'center');
-  }
+  } else placeAt(id, null, 'end');
   keep();
   await loadView(id);
   await loadList();
   drawn = '';
   changed();
-  document.querySelector(`#board-main .pane[data-id="${id}"]`)?.scrollIntoView({ block: 'nearest' });
+  const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  document.querySelector(`#board-main .pane[data-id="${id}"]`)?.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: still ? 'auto' : 'smooth' });
 }
 
 // A board that has ended: done, folded or put away.
@@ -255,7 +251,7 @@ export async function openNewBoard(task: string): Promise<void> {
   }
 }
 
-// A board's card from elsewhere (Iris's line for it): chosen, or opened in place of the chosen card.
+// A board's card from elsewhere (Iris's line for it): chosen, or opened at the end (openBoard).
 export async function showBoard(id: number): Promise<void> {
   await openBoard(id, false);
 }
@@ -351,9 +347,40 @@ function li(b: Board): HTMLElement {
   m.append(el('span', `dot ${l.dot || 'd-mut'}`), el('span', undefined, l.text));
   if (waits(b)) m.append(el('span', undefined, `· ${ago(b.updatedAt)}`));
   r.append(el('div', 't', b.title), m, el('div', 'm m2', `${b.stage ?? 'Preflop 준비'} · ${rankText(b)}`));
-  r.onclick = (e) => void openBoard(b.id, e.shiftKey);
-  if (b.state === 'done' || b.state === 'folded' || b.archivedAt) r.title = '누르면 미리 보기 카드로 엽니다. 다른 끝난 판을 누르면 그 카드만 바뀝니다. 계속 두려면 끌어서 놓으세요(Shift를 누른 채 누르면 새 칸).';
+  r.onclick = (e) => rowPress(b.id, e);
+  if (sel) r.title = '카드가 보일 때 한 번 더 누르면 카드를 닫습니다. 판은 목록에 남고 하던 일은 그대로 이어 갑니다.';
+  else if (b.state === 'done' || b.state === 'folded' || b.archivedAt) r.title = '누르면 미리 보기 카드로 엽니다. 다른 끝난 판을 누르면 그 카드만 바뀝니다. 계속 두려면 끌어서 놓으세요(Shift를 누른 채 누르면 새 칸).';
   return r;
+}
+
+// A press on a row goes to the board's card: it opens it, slides the cards to it,
+// opens it if small. A press on the row of the card already chosen and on the
+// screen closes the card, as its ✕ does (12-22 user: "왼쪽 보드에서 이슈를 한번 더
+// 클릭하면 닫히면 좋겠는데"); not the second press of a double click (the card
+// would close as it opens), and not while the card holds what was not sent, which
+// closing drops: words, pictures, an open Check or Fold box.
+function rowPress(id: number, e: MouseEvent): void {
+  if (e.detail > 1) return;
+  if (isOpen(id) && focusId === id && !mini.has(id) && onScreen(id)) {
+    const u = uiOf(id);
+    if (u.own.trim() || u.pics.length || u.ask || u.note.trim()) {
+      toast('판', '이 카드에 보내지 않은 글 · 사진이나 열어 둔 Check · Fold 상자가 있어 닫지 않았습니다. 보내거나 지운 뒤 다시 누르세요.', 'amber');
+      return;
+    }
+    closeCard(id);
+    return;
+  }
+  void openBoard(id, e.shiftKey);
+}
+
+// Whether a card shows now: a good part of it inside the cards' area.
+function onScreen(id: number): boolean {
+  const p = document.querySelector<HTMLElement>(`#board-main .pane[data-id="${id}"]`);
+  const m = document.getElementById('board-main');
+  if (!p || !m || m.hidden) return false;
+  const r = p.getBoundingClientRect();
+  const v = m.getBoundingClientRect();
+  return Math.min(r.right, v.right) - Math.max(r.left, v.left) > 80 && Math.min(r.bottom, v.bottom) - Math.max(r.top, v.top) > 30;
 }
 
 function group(box: HTMLElement, key: string, name: string, list: Board[], always: boolean): void {
@@ -1034,8 +1061,13 @@ function renderPanes(): void {
       kids.push(sash);
     }
     const col = olds[ci] ?? el('div', 'colx');
-    const basis = `${colW[ci] ?? COL_W}px`;
+    // Its width, and the narrowest it goes to fit before the cards scroll (READ_W, BAR_W).
+    const w = colW[ci] ?? COL_W;
+    const bars = c.every((id) => mini.has(id));
+    const basis = `${bars ? Math.min(w, BAR_W) : w}px`;
+    const least = `${bars ? Math.min(w, BAR_W) : Math.min(w, READ_W)}px`;
     if (col.style.flexBasis !== basis) col.style.flexBasis = basis;
+    if (col.style.minWidth !== least) col.style.minWidth = least;
     const cards: HTMLElement[] = [];
     for (const id of c) {
       const node = cardFor(id);
