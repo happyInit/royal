@@ -48,6 +48,14 @@ let focusId: number | null = null;
 // ended board opened from the list sits in one card that the next ended board
 // takes over, so no card in use goes away. Dropped somewhere, it stays.
 let previewId: number | null = null;
+// The cards made small (줄이기, 12-22 user, a trial: "접어두고 펼칠 수 있게",
+// "접어뒀을 때 뭐 처리중.. 이렇게 오버레이되서 뜬다든가 하고 다 되면 내 차례라고
+// 떠도 될거같고", "해보고 별로면" it goes): each keeps its place as a bar one
+// line high that says what its board is doing (stripEl). Low, not narrow (12-22
+// user, after a thin strip down the column: "가로로 줄여지는게 아니라 세로로
+// 줄여지는거 ... 그게 더 가시성이 좋지않나?"). Nothing else leans on it.
+const mini = new Set<number>();
+let heldMini: number[] = [];
 // Each open board's record, and what its conversation has drawn in this run of the app.
 const open = new Map<number, { view: BoardView; items: Item[] }>();
 const uis = new Map<number, CardUi>();
@@ -106,6 +114,9 @@ export async function startDay(how: 'start' | 'last', picks: number[]): Promise<
   focusId = how === 'last' && heldFocus !== null && isOpen(heldFocus) ? heldFocus : (openIds()[0] ?? null);
   // One preview card at most: one opened while the greeting was up, else last time's.
   if (previewId === null || !isOpen(previewId)) previewId = how === 'last' && heldPreview !== null && isOpen(heldPreview) ? heldPreview : null;
+  // Last time's cards come back small if they were (줄이기).
+  if (how === 'last') for (const id of heldMini) mini.add(id);
+  heldMini = [];
   held = null;
   keep();
   for (const id of openIds()) await loadView(id);
@@ -118,7 +129,8 @@ export async function startDay(how: 'start' | 'last', picks: number[]): Promise<
 
 function keep(): void {
   if (previewId !== null && !isOpen(previewId)) previewId = null;
-  save(LAYOUT, { cols, colW, focus: focusId, preview: previewId });
+  for (const id of mini) if (!isOpen(id)) mini.delete(id);
+  save(LAYOUT, { cols, colW, focus: focusId, preview: previewId, mini: [...mini] });
 }
 
 function equalize(): void {
@@ -180,8 +192,11 @@ function placeAt(id: number, target: number | null, zone: Zone): void {
 // has ended (끝남 · 접음 · 보관함) opens as the preview card instead: in place
 // of the preview there is, else at the end, so the cards in use stay.
 async function openBoard(id: number, add: boolean): Promise<void> {
-  if (isOpen(id)) focusId = id;
-  else if (!add && hasEnded(id)) {
+  if (isOpen(id)) {
+    focusId = id;
+    // Asked for from the list (or by Iris, or for its Fold box): a small card opens.
+    mini.delete(id);
+  } else if (!add && hasEnded(id)) {
     const was = previewId !== null && isOpen(previewId) ? previewId : null;
     placeAt(id, was, was === null ? 'end' : 'center');
     if (was !== null) forget(was);
@@ -487,6 +502,56 @@ function section(cls: string, title: string, ...body: (HTMLElement | string)[]):
   return s;
 }
 
+// ---- A card made small (줄이기, a trial: see mini)
+
+// Its bar, in the card's place and as wide, one line high; the cards under it
+// in the column come up. It says what the board is doing:
+// 처리 중… while its session works, 내 차례 when the board waits for the
+// person (amber for a decision, blue for an approval or a question, as the
+// lists colour them), else the state's name. It never opens by itself (the
+// person may be busy in another card); pressed, it opens in its place.
+function stripEl(b: Board): HTMLElement {
+  const l = label(b);
+  const turn = waits(b);
+  const now = turn ? '내 차례' : b.state === 'going' ? '처리 중…' : l.text;
+  const s = el('div', 'mstrip');
+  s.dataset.id = String(b.id);
+  s.draggable = true;
+  s.tabIndex = 0;
+  s.setAttribute('role', 'button');
+  s.title = `${turn ? `내 차례(${l.text})` : now} · ${b.title}\n누르면 펼칩니다. 끌어서 다른 자리로 옮길 수 있습니다.`;
+  s.onclick = () => setMini(b.id, false);
+  s.onkeydown = (e) => {
+    if (e.key !== 'Enter' && e.key !== ' ') return;
+    e.preventDefault();
+    setMini(b.id, false);
+  };
+  s.append(el('span', 'mdot'), el('span', 'mst', now), el('span', 'mtt', b.title), stageWord(b), el('span', 'mgo', '펼치기'));
+  return s;
+}
+
+// What the strip shows, for its colours (style.css .pane.mini[data-min]).
+const minKind = (b: Board): string => (waits(b) ? (b.asks.length ? 'ask' : 'turn') : b.state === 'going' ? 'busy' : 'rest');
+
+// The head's 줄이기, on a card whose board has not ended.
+function minBtn(id: number): HTMLElement {
+  const m = el('button', 'x', '줄이기');
+  m.dataset.act = 'min';
+  m.title = '카드를 자리에 둔 채 얇은 띠로 줄입니다. 띠에 처리 중, 끝나면 내 차례가 뜹니다. 띠를 누르면 펼칩니다.';
+  m.onclick = (e) => {
+    e.stopPropagation();
+    setMini(id, true);
+  };
+  return m;
+}
+
+function setMini(id: number, on: boolean): void {
+  if (on) mini.add(id);
+  else mini.delete(id);
+  keep();
+  changed();
+}
+
 function cardEl(b: Board, items: Item[]): HTMLElement {
   const u = uiOf(b.id);
   const ended = b.state === 'done' || b.state === 'folded';
@@ -495,6 +560,9 @@ function cardEl(b: Board, items: Item[]): HTMLElement {
   const pane = el('div', 'pane');
   pane.dataset.id = String(b.id);
   pane.addEventListener('mousedown', () => setFocus(b.id));
+  // Small (줄이기), the card is its strip: the rest stays as it is, out of sight.
+  pane.dataset.min = minKind(b);
+  pane.append(stripEl(b));
 
   // The head: title, state and session; importance, 터미널, ✕; the stages.
   const head = el('div', 'cs head');
@@ -553,7 +621,7 @@ function cardEl(b: Board, items: Item[]): HTMLElement {
     e.stopPropagation();
     closeCard(b.id);
   };
-  hb.append(term, x);
+  hb.append(term, ...(ended ? [] : [minBtn(b.id)]), x);
   dh.append(left, hb);
   head.append(dh, stepsEl(b));
   pane.append(head);
@@ -976,8 +1044,9 @@ function renderPanes(): void {
     for (const id of c) {
       const node = cardFor(id);
       if (!node) continue;
-      node.classList.toggle('focus', many && focusId === id);
+      node.classList.toggle('focus', many && focusId === id && !mini.has(id));
       node.classList.toggle('preview', previewId === id);
+      node.classList.toggle('mini', mini.has(id));
       cards.push(node);
     }
     place(col, cards);
@@ -1010,7 +1079,8 @@ export function cardKey(key: string): boolean {
   const id = focusId !== null && ids.includes(focusId) ? focusId : ids.length === 1 ? ids[0]! : null;
   const o = id === null ? undefined : open.get(id);
   const pane = id === null ? null : document.querySelector<HTMLElement>(`#board-main .pane[data-id="${id}"]`);
-  if (id === null || !o || !pane) return false;
+  // A small card (줄이기) takes no keys: its buttons are out of sight.
+  if (id === null || !o || !pane || mini.has(id)) return false;
   const act = KEY_ACT[key];
   if (act) return pressOn(id, act);
   if (key !== 'ArrowDown' && key !== 'ArrowUp') return false;
@@ -1230,7 +1300,7 @@ function dropArea(t: EventTarget | null): HTMLElement | null {
 
 function initDrag(): void {
   document.addEventListener('dragstart', (e) => {
-    const src = (e.target as HTMLElement).closest?.('#boards-side .li[draggable], #board-main .dh[draggable]') as HTMLElement | null;
+    const src = (e.target as HTMLElement).closest?.('#boards-side .li[draggable], #board-main .dh[draggable], #board-main .mstrip[draggable]') as HTMLElement | null;
     if (!src) return;
     dragId = Number(src.dataset.id);
     e.dataTransfer?.setData('text/plain', String(dragId));
@@ -1338,20 +1408,23 @@ export function initBoards(hold = false): void {
       else changed();
     }, 0);
   }, true);
-  const saved = load<{ cols?: unknown; colW?: unknown; focus?: unknown; preview?: unknown }>(LAYOUT, {});
+  const saved = load<{ cols?: unknown; colW?: unknown; focus?: unknown; preview?: unknown; mini?: unknown }>(LAYOUT, {});
   if (Array.isArray(saved.cols)) cols = saved.cols.map((c) => (Array.isArray(c) ? c.filter((x): x is number => Number.isInteger(x)) : [])).filter((c) => c.length);
   colW = Array.isArray(saved.colW) && saved.colW.length === cols.length ? saved.colW.map((x) => (typeof x === 'number' && x >= COL_MIN ? x : COL_W)) : cols.map(() => COL_W);
   focusId = typeof saved.focus === 'number' ? saved.focus : null;
   previewId = typeof saved.preview === 'number' ? saved.preview : null;
+  if (Array.isArray(saved.mini)) for (const x of saved.mini) if (Number.isInteger(x)) mini.add(x as number);
   if (hold) {
     held = cols;
     heldW = colW;
     heldFocus = focusId;
     heldPreview = previewId;
+    heldMini = [...mini];
     cols = [];
     colW = [];
     focusId = null;
     previewId = null;
+    mini.clear();
   }
   initDrag();
   // A board's news on Iris's screen: 열기 shows that board.

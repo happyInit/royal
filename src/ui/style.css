@@ -426,6 +426,35 @@ button.ssot-total:hover { border-color: var(--muted); }
 .bpanes .pvtag { display: none; }
 .bpanes .pane.preview .pvtag { display: inline-block; margin-bottom: 2px; padding: 0 7px; border: 1px dashed var(--muted); border-radius: 999px; font-size: 11px; color: var(--muted); cursor: help; }
 .bpanes .pane.preview .dh .title { font-style: italic; }
+/* A card made small (줄이기, 12-22 user, a trial; board.ts mini · stripEl):
+   it keeps its place as a bar one line high, as wide as its column ("딱 이
+   가로길이정도로", 12-22 user, after a thin strip down the column read worse),
+   that says what its board is doing; the cards under it come up. It follows
+   its column's width like a card does, and narrow it cuts the title short and
+   drops 펼치기 (the same container as the card, J-78). 내 차례 takes the
+   colour the lists give it: amber for a decision, blue for an approval or a
+   question. The card's own sections stay as they are, out of sight, so the
+   words typed in it are there when it opens. */
+.bpanes .mstrip { display: none; }
+.bpanes .pane.mini > :not(.mstrip, .dzov) { display: none; }
+.bpanes .pane.mini { cursor: pointer; }
+.bpanes .pane.mini:hover { border-color: var(--muted); }
+.bpanes .pane.mini .mstrip { display: flex; align-items: center; gap: 8px; padding: 10px 14px; font-size: 13px; user-select: none; outline-offset: -3px; }
+.bpanes .mstrip .mdot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+.bpanes .mstrip .mst { flex: none; font-weight: 700; white-space: nowrap; color: var(--muted); }
+.bpanes .mstrip .mtt { flex: 0 1 auto; min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.bpanes .mstrip .stw { display: inline-block; flex: none; }
+.bpanes .mstrip .mgo { flex: none; margin-inline-start: auto; color: var(--muted); font-size: 11.5px; white-space: nowrap; }
+.bpanes .pane.mini[data-min="busy"] .mdot { background: var(--accent); animation: imwork 1.6s ease-in-out infinite; }
+.bpanes .pane.mini[data-min="turn"] { border-color: var(--amber); box-shadow: inset 0 0 0 1px var(--amber); background: color-mix(in srgb, var(--amber) 14%, var(--panel)); }
+.bpanes .pane.mini[data-min="ask"] { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); background: color-mix(in srgb, var(--accent) 14%, var(--panel)); }
+.bpanes .pane.mini[data-min="turn"] .mdot { background: var(--amber); }
+.bpanes .pane.mini[data-min="ask"] .mdot { background: var(--accent); }
+.bpanes .pane.mini:is([data-min="turn"], [data-min="ask"]) .mst { color: var(--fg); }
+@container card (max-width: 379px) {
+  .bpanes .mstrip .mgo { display: none; }
+}
+@media (prefers-reduced-motion: reduce) { .bpanes .pane.mini .mdot { animation: none; } }
 .bpanes .cs { padding: 12px 16px; border-top: 1px solid var(--line); }
 .bpanes .cs.head { border-top: 0; padding: 14px 16px 12px; }
 .bpanes .cs.ps { background: var(--panel2); }

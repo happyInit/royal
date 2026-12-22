@@ -353,6 +353,14 @@ function createWindow(): void {
           const shaped = narrow.every((h, i) => h.w < 340 && h.titleWhole && h.under && h.chipH === wideHead[i]!.chipH && !h.rank.includes(' · ') && !h.cut.length && h.stages);
           console.log(`smoke: a narrow card keeps its head in shape (title on its whole line, importance and buttons under it, importance by name, model chip one line, stages by the one now and none cut)=${shaped}: ${JSON.stringify({ wide: wideHead, narrow })}`);
           await shot('board-4b-narrow');
+          // A small card follows its column too (줄이기, 12-22 user: "반응형으로 움직여야"):
+          // narrow, its bar stays one line, drops 펼치기 and cuts the title short.
+          await click(`${P(2)} [data-act="min"]`);
+          const minNarrow = await until(`(() => { const p = document.querySelector('${P(2)}'); const r = p.getBoundingClientRect(); return p.classList.contains('mini') && r.width < 340 && r.height < 60 && getComputedStyle(p.querySelector('.mstrip .mgo')).display === 'none'; })()`, 3_000);
+          console.log(`smoke: narrow, a small card's bar follows its column, one line, without 펼치기=${minNarrow}`);
+          await shot('board-4d-narrow-small');
+          await click(`${P(2)} .mstrip`);
+          await until(`!document.querySelector('${P(2)}').classList.contains('mini')`, 3_000);
           await run(`document.querySelector('${P(1)}').style.width = '230px'`);
           await run('new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))');
           const tiny = JSON.parse(String(await run(`JSON.stringify(${headOf}(1))`))) as { stages: boolean; word: string | null; now: string | null };
@@ -411,6 +419,13 @@ function createWindow(): void {
           const picSaid = await until(`/Raise: ASK · 사진 1장/.test(document.querySelector('${P(2)} .prompt.raised')?.textContent ?? '') && !document.querySelector('${P(2)} .imthumb')`, 5_000);
           console.log(`smoke: the card's box takes a picture (pasted, shown, ✕ takes it off)=${pic1 && pic0}, it goes with the Raise and the record says so=${picSaid}`);
           await shot('board-5-question');
+          // 줄이기 (12-22 user, a trial): a question on a small card makes its strip 내 차례
+          // in the blue of 사람 차례; it opens only when pressed.
+          await click(`${P(2)} [data-act="min"]`);
+          const minAsk = await until(`(() => { const p = document.querySelector('${P(2)}'); return p.classList.contains('mini') && p.dataset.min === 'ask' && /내 차례/.test(p.querySelector('.mstrip').textContent) && getComputedStyle(p.querySelector('.mstrip')).display === 'flex'; })()`, 3_000);
+          await shot('board-5b-small-question');
+          await click(`${P(2)} .mstrip`);
+          await until(`!document.querySelector('${P(2)}').classList.contains('mini')`, 3_000);
           await run(`(() => { [...document.querySelectorAll('${P(2)} .imopt')].find((b) => b.textContent.startsWith('Blue')).click(); [...document.querySelectorAll('${P(2)} button')].find((b) => b.textContent === '답하기').click(); })()`);
           const answered = await until(`/Blue/.test(document.querySelector('${P(2)}')?.textContent ?? '') && !document.querySelector('${P(2)} .imask')`, 15_000);
           console.log(`smoke: the answer came back=${answered}`);
@@ -427,6 +442,23 @@ function createWindow(): void {
           const busyNote = await until(`!document.getElementById('model-pick') && [...document.querySelectorAll('.toast')].some((t) => /다음 답부터 바뀝니다/.test(t.textContent))`, 5_000);
           console.log(`smoke: an effort level picked while the board answers closes the menu and says the answer goes on=${busyNote}: ${String(await run(`[...document.querySelectorAll('.toast')].map((t) => t.textContent).join(' | ')`))} / chip ${String(await run(`document.querySelector('${P(2)} .mchip')?.textContent`))}`);
           await run(`document.querySelectorAll('.toast').forEach((t) => t.remove())`);
+          // A working card made small (줄이기, 12-22 user, a trial): it keeps its place as a
+          // bar one line high and as wide as the card ("딱 이 가로길이정도로"), that says it
+          // works. When the board waits for the person (here: the answer stopped), the bar
+          // says 내 차례 in amber and stays small until pressed; the layout keeps it small.
+          const box2 = `JSON.stringify((() => { const r = document.querySelector('${P(2)}').getBoundingClientRect(); return [Math.round(r.width), Math.round(r.height)]; })())`;
+          const [w0, h0] = JSON.parse(String(await run(box2))) as number[];
+          await click(`${P(2)} [data-act="min"]`);
+          const minBusy = await until(`(() => { const p = document.querySelector('${P(2)}'); const r = p.getBoundingClientRect(); return p.classList.contains('mini') && p.dataset.min === 'busy' && /처리 중/.test(p.querySelector('.mstrip').textContent) && getComputedStyle(p.querySelector('.cs.head')).display === 'none' && getComputedStyle(p.querySelector('.mstrip')).writingMode === 'horizontal-tb' && r.height < 60 && Math.abs(r.width - ${w0}) <= 1; })()`, 3_000);
+          const [w1, h1] = JSON.parse(String(await run(box2))) as number[];
+          await shot('board-6b-small-busy');
+          await core.call('boards.stop', { id: 2 });
+          const minTurn = await until(`(() => { const p = document.querySelector('${P(2)}'); return p.classList.contains('mini') && p.dataset.min === 'turn' && /내 차례/.test(p.querySelector('.mstrip').textContent); })()`, 10_000);
+          const minSaved = (JSON.parse(String(await run(`localStorage.getItem('royal.boards.layout') || '{}'`))) ?? {}) as { mini?: unknown };
+          await shot('board-6c-small-turn');
+          await click(`${P(2)} .mstrip`);
+          const minOpen = await until(`(() => { const p = document.querySelector('${P(2)}'); return !p.classList.contains('mini') && getComputedStyle(p.querySelector('.cs.head')).display !== 'none'; })()`, 3_000);
+          console.log(`smoke: 줄이기 makes a working card a bar one line high, as wide as the card, that says it works=${minBusy} (${w0}×${h0} → ${w1}×${h1}px), a question makes the bar 내 차례 in blue=${minAsk}, the end of the work 내 차례 in amber without opening it=${minTurn}, the layout keeps it=${Array.isArray(minSaved.mini) && minSaved.mini.includes(2)}, pressed it opens again=${minOpen}`);
           await click(`${P(2)} [data-act="stop"]`);
           await until(`!document.querySelector('${P(2)} [data-act="stop"]')`, 10_000);
           // 터미널: what the session did, its tools included, under the cards (not on the card).
@@ -442,11 +474,26 @@ function createWindow(): void {
           const stacked = await until(`${order} === '2+1'`, 5_000);
           console.log(`smoke: dragged under another card, stacked there=${stacked}`);
           await shot('board-8-stacked');
+          // Stacked in a column (줄이기): the top card made small, the card under it comes up;
+          // both small, they are two bars one above the other, as wide as the column.
+          const top1 = `Math.round(document.querySelector('${P(1)}').getBoundingClientRect().top)`;
+          const t0 = Number(await run(top1));
+          await click(`${P(2)} [data-act="min"]`);
+          const minBar = await until(`(() => { const p = document.querySelector('${P(2)}'); const r = p.getBoundingClientRect(); return p.classList.contains('mini') && r.height < 60 && r.width > 300 && ${top1} < ${t0} - 100; })()`, 3_000);
+          await shot('board-8b-small-bar');
+          await click(`${P(1)} [data-act="min"]`);
+          const minBoth = await until(`[...document.querySelector('${P(2)}').closest('.colx').querySelectorAll('.pane')].every((p) => { const r = p.getBoundingClientRect(); return p.classList.contains('mini') && r.height < 60 && r.width > 300; })`, 3_000);
+          await shot('board-8c-small-both');
           // The cards open come back in their places when the window loads again.
           win?.webContents.reload();
           await wait(1500);
           const kept = await until(`!document.getElementById('board-main').hidden && ${order} === '2+1'`, 15_000);
           console.log(`smoke: the cards come back in their places=${kept}`);
+          const minBack = await until(`[1, 2].every((id) => document.querySelector('#board-main .pane[data-id="' + id + '"]')?.classList.contains('mini'))`, 3_000);
+          console.log(`smoke: in a column the card under a small one comes up=${minBar}, both small are two bars as wide as the column=${minBoth}, small again when the window loads again=${minBack}`);
+          await click(`${P(1)} .mstrip`);
+          await click(`${P(2)} .mstrip`);
+          await until(`!document.querySelector('${P(1)}').classList.contains('mini') && !document.querySelector('${P(2)}').classList.contains('mini')`, 3_000);
           // Closing every card goes back to Iris; the circle stays; Iris's screen has one line per board.
           await click(`${P(1)} [data-act="close"]`);
           await click(`${P(2)} [data-act="close"]`);
