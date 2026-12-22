@@ -700,6 +700,49 @@ function createWindow(): void {
           await press(lc);
           const smallOpens = await until(`!!document.querySelector('${P(lc)}') && !document.querySelector('${P(lc)}').classList.contains('mini')`, 3_000);
           console.log(`smoke: a press on the row of a card off the screen slides to it=${goTo}, a second press on the chosen card closes it=${closedByRow}, a double click opens it and leaves it open=${dblOpen}, words not sent keep it open with a note=${keptWords}, chosen but off the screen (${awayAgain}) a press slides back=${backInSight}, chosen but small a press opens it=${smallOpens}, a column of small cards only is ${BAR_COL_PX} wide=${barCol === BAR_COL_PX} (${barCol}px)`);
+          // The 내 차례 sound (12-22 user: "소리만 나게하자"): a board that comes to the
+          // person sounds once, turns close together once, 소리 끔 none and is kept, and
+          // the card being looked at none. Counted by the notes made (Web Audio, two a
+          // sound), the window taken as behind others unless said.
+          await run(`(() => { const make = AudioContext.prototype.createOscillator; AudioContext.prototype.createOscillator = function () { window.__notes = (window.__notes ?? 0) + 1; return make.call(this); }; window.__notes = 0; document.hasFocus = () => false; return true; })()`);
+          const notes = async (): Promise<number> => Number(await run('window.__notes'));
+          const turnOf = async (task: string): Promise<number> => {
+            const id = ((await core.call('boards.open', { task })) as { id: number }).id;
+            await until(`/결정 기다림/.test(document.querySelector('${P(id)} .lbl')?.textContent ?? '')`, 15_000);
+            return id;
+          };
+          await turnOf('BOARD sound a');
+          await wait(500);
+          const soundOne = (await notes()) === 2;
+          await wait(4200);
+          await Promise.all([turnOf('BOARD sound b'), turnOf('BOARD sound c')]);
+          await wait(500);
+          const soundTogether = (await notes()) === 4;
+          await wait(4200);
+          await click('#soundbtn');
+          const offKept = String(await run(`localStorage.getItem('royal.sound')`)) === '"off"' && /끔/.test(String(await run(`document.getElementById('soundbtn').textContent`)));
+          await turnOf('BOARD sound d');
+          await wait(500);
+          const soundOff = (await notes()) === 4;
+          await click('#soundbtn');
+          const soundSample = (await notes()) === 6;
+          await wait(4200);
+          // The card being looked at (the window in front, its card chosen and in sight):
+          // it goes to work and comes back to the person while they watch it.
+          const look = await turnOf('BOARD sound e');
+          await wait(4200);
+          const heard = await notes();
+          await run('document.hasFocus = () => true; true');
+          await until(`!!document.querySelector('${P(look)} .free') && !document.querySelector('${P(look)} [data-act="raise"]')?.disabled`, 10_000);
+          await run(`(() => { const i = document.querySelector('${P(look)} .free'); i.value = 'SLOW'; i.dispatchEvent(new Event('input')); document.querySelector('${P(look)} [data-act="raise"]').click(); return true; })()`);
+          await until(`!!document.querySelector('${P(look)} [data-act="stop"]')`, 10_000);
+          await core.call('boards.stop', { id: look });
+          await until(`/결정 기다림/.test(document.querySelector('${P(look)} .lbl')?.textContent ?? '')`, 10_000);
+          await wait(500);
+          const soundLooked = (await notes()) === heard;
+          await run('delete document.hasFocus; true');
+          console.log(`smoke: a board's turn makes one short sound=${soundOne}, turns close together one=${soundTogether}, 소리 끔 none=${soundOff} and is kept=${offKept}, turned on again one to hear=${soundSample}, the card being looked at none=${soundLooked} (notes ${await notes()})`);
+          await shot('board-sound');
           app.quit();
           return;
         }

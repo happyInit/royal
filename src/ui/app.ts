@@ -13,6 +13,7 @@ import { closePicker, pickerOpen } from './pickmodel';
 import { initBattery, renderBattery } from './battery';
 import { initRefresh, pressRefresh, refreshRunning, renderRefresh } from './refresh';
 import { initScan, renderScan, scanShown } from './scan';
+import { initSound } from './sound';
 import { initSsot, loadSsot, renderSsot, ssotShown } from './ssot';
 import { busy, down, loadPlugins, onChange, plugins, refreshAll, registered, setRegistered, statusOf, usable, type PluginView } from './state';
 import { initTerminals, openTab, setDock, toggleDock } from './terminals';
@@ -332,6 +333,7 @@ async function init(): Promise<void> {
   initDescribe();
   initRefresh();
   initBattery();
+  initSound();
   initIrisMain();
   // Today's greeting still to come: the cards of last time wait behind it.
   initBoards(morningDue());

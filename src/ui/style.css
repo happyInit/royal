@@ -27,6 +27,8 @@ button:disabled { cursor: default; opacity: .55; }
 .tbtn { border: 1px solid var(--line); background: var(--panel); border-radius: 2px; padding: 5px 10px; white-space: nowrap; }
 .tbtn .n { background: var(--red); color: #fff; border-radius: 2px; padding: 0 5px; margin-left: 4px; font-size: 11px; }
 .tbtn.on { border-color: var(--fg); }
+/* 소리 off (sound.ts): the button says so and steps back. */
+#soundbtn.off { color: var(--muted); border-style: dashed; }
 .tbtn.lg-ok { color: var(--ok-fg); border-color: var(--ok-fg); background: var(--ok-bg); font-weight: 700; }
 .tbtn.lg-bad { color: var(--red); border-color: var(--red); background: var(--bad-bg); font-weight: 700; }
 .hnew { flex: 0 1 560px; min-width: 220px; height: 32px; display: flex; align-items: center; gap: 7px; border: 1px solid var(--line); background: var(--panel2);

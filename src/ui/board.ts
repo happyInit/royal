@@ -12,6 +12,7 @@ import { call, onEvent } from './bridge';
 import { applyEvent, askEl, type Item, itemEl, itemsFromLog, markdown, type Picture, readPictures, thumbsEl, workingEl } from './chatview';
 import { $, el, errText, load, patch, save } from './dom';
 import { modelWindow, openPicker, pickLabel } from './pickmodel';
+import { ding } from './sound';
 import { changed } from './state';
 import { toast } from './toasts';
 
@@ -261,9 +262,25 @@ export async function showBoard(id: number): Promise<void> {
 async function loadList(): Promise<void> {
   try {
     boards = await call<Board[]>('boards.list');
+    turns();
   } catch {
     // The core is not up yet; the next event brings the list.
   }
+}
+
+// The boards that waited for the person at the last look; none before the
+// first, so opening the app rings nothing.
+let waitedBefore: Set<number> | null = null;
+
+// A board that came to the person since the last look makes the 내 차례 sound
+// (sound.ts): it finished and waits for a decision, or it asks a question or an
+// approval. Not for the card the person is looking at: the window in front and
+// that card chosen, open and on the screen.
+function turns(): void {
+  const now = new Set(boards.filter(waits).map((b) => b.id));
+  const seen = (id: number): boolean => document.hasFocus() && isOpen(id) && focusId === id && !mini.has(id) && onScreen(id);
+  if (waitedBefore && [...now].some((id) => !waitedBefore!.has(id) && !seen(id))) ding();
+  waitedBefore = now;
 }
 
 async function loadView(id: number): Promise<void> {
