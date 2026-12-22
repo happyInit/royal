@@ -11,6 +11,7 @@ import type { ChatEvent } from '../core/types';
 import { call, onEvent } from './bridge';
 import { applyEvent, askEl, type Item, itemEl, itemsFromLog, markdown, type Picture, readPictures, thumbsEl, workingEl } from './chatview';
 import { $, el, errText, load, patch, save } from './dom';
+import { icon, named } from './icons';
 import { modelWindow, openPicker, pickLabel } from './pickmodel';
 import { ding } from './sound';
 import { changed } from './state';
@@ -618,7 +619,10 @@ function stripEl(b: Board): HTMLElement {
     e.preventDefault();
     setMini(b.id, false);
   };
-  s.append(el('span', 'mdot'), el('span', 'mst', now), el('span', 'mtt', b.title), stageWord(b), el('span', 'mgo', '펼치기'));
+  // 펼치기 as a box, the pair of 줄이기's line (J-94); the strip's title says it.
+  const go = el('span', 'mgo');
+  go.append(icon('expand'));
+  s.append(el('span', 'mdot'), el('span', 'mst', now), el('span', 'mtt', b.title), stageWord(b), go);
   return s;
 }
 
@@ -637,9 +641,10 @@ const minKind = (b: Board): string => (waits(b) ? (b.asks.length ? 'ask' : 'turn
 
 // The head's 줄이기, on a card whose board has not ended.
 function minBtn(id: number): HTMLElement {
-  const m = el('button', 'x', '줄이기');
+  const m = el('button', 'x ic');
+  m.append(icon('min'));
   m.dataset.act = 'min';
-  m.title = '카드를 자리에 둔 채 얇은 띠로 줄입니다. 띠에 처리 중, 끝나면 내 차례가 뜹니다. 띠를 누르면 펼칩니다.';
+  named(m, '줄이기', '카드를 자리에 둔 채 얇은 띠로 줄입니다. 띠에 처리 중, 끝나면 내 차례가 뜹니다. 띠를 누르면 펼칩니다.');
   m.onclick = (e) => {
     e.stopPropagation();
     setMini(id, true);
@@ -702,23 +707,27 @@ function cardEl(b: Board, items: Item[]): HTMLElement {
   if (b.meaning) rank.append(el('span', 'rm', ` · ${short(b.meaning)}`));
   hb.append(rank);
   if (going) {
-    const stop = el('button', 'x', '멈춤');
+    // ■ before the word (J-94): it stops the work behind too, the costliest press here.
+    const stop = el('button', 'x stopb');
+    stop.append(icon('stop'), '멈춤');
     stop.dataset.act = 'stop';
     stop.title = '도는 답과 뒤에서 도는 일을 모두 멈춥니다(판은 그대로, 다음 단추에서 같은 대화를 이어 감)';
     stop.onclick = () => void stopBoard(b.id);
     hb.append(stop);
   }
-  const term = el('button', `x${termId === b.id ? ' on' : ''}`, '터미널');
+  const term = el('button', `x ic${termId === b.id ? ' on' : ''}`);
+  term.append(icon('term'));
   term.dataset.act = 'term';
-  term.title = '이 판 세션이 한 일(도구 줄까지)을 아래에 엽니다';
+  named(term, '터미널', '이 판 세션이 한 일(도구 줄까지)을 아래에 엽니다');
   term.onclick = () => {
     termId = termId === b.id ? null : b.id;
     drawn = '';
     changed();
   };
-  const x = el('button', 'x', '✕');
+  const x = el('button', 'x ic');
+  x.append(icon('close'));
   x.dataset.act = 'close';
-  x.title = '카드 닫기(판은 그대로 남음)';
+  named(x, '카드 닫기', '판은 그대로 남습니다');
   x.onclick = (e) => {
     e.stopPropagation();
     closeCard(b.id);

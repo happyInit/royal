@@ -11,6 +11,7 @@ import { modelsShown, renderModels } from './models';
 import { initMap, renderMap } from './map';
 import { closePicker, pickerOpen } from './pickmodel';
 import { initBattery, renderBattery } from './battery';
+import { icon, named } from './icons';
 import { initRefresh, pressRefresh, refreshRunning, renderRefresh } from './refresh';
 import { initScan, renderScan, scanShown } from './scan';
 import { initSound } from './sound';
@@ -343,6 +344,8 @@ async function init(): Promise<void> {
 
   // 최신화: a press starts it (or goes on where it stopped); while it runs, its steps and 멈춤.
   $('refreshbtn').onclick = () => (refreshRunning() ? setPop(pop === 'refreshlist' ? null : 'refreshlist') : void pressRefresh());
+  $('termbtn').replaceChildren(icon('term'));
+  named($('termbtn'), '터미널', '아래에 세션 창을 열고 닫습니다(닫아도 세션은 그대로 돕니다).');
   $('termbtn').onclick = () => toggleDock();
   $('termhide').onclick = () => setDock(false);
   $('loginbtn').onclick = () => setPop(pop === 'loginlist' ? null : 'loginlist');

@@ -1,4 +1,5 @@
 import { $, avatar, el, hm } from './dom';
+import { icon, named } from './icons';
 
 export type Tone = 'blue' | 'red' | 'amber' | 'green';
 
@@ -18,9 +19,11 @@ const notes: Note[] = [];
 let unseen = 0;
 
 function renderBellButton(): void {
+  // A bell (J-94), the number of new ones on its corner.
   const b = $('bellbtn');
-  b.replaceChildren('알림');
+  b.replaceChildren(icon('bell'));
   if (unseen > 0) b.append(el('span', 'n', String(unseen)));
+  named(b, '알림', unseen > 0 ? `새 알림 ${unseen}개` : undefined);
 }
 
 export function toast(title: string, text: string, tone: Tone = 'blue', action?: ToastAction, ms = 9000): void {

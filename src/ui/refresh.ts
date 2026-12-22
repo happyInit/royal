@@ -1,6 +1,7 @@
 // The refresh button (J-75 ①, 12-21 user: "최신화 버튼을 만들고 그거 한번 누르면
-// 전부 다 진행되면 좋겠는데", "그 위치를 터미널 옆에 버튼으로"). On the top line by
-// 터미널. It says when it last went through, the step going and how far, and
+// 전부 다 진행되면 좋겠는데", "그 위치를 터미널 옆에 버튼으로"). On the top line
+// after the battery, first of the buttons in words (12-22 user: "배터리 최신화 로그인
+// 터미널 소리 알림 뭐 이런식으로?"). It says when it last went through, the step going and how far, and
 // where a stopped run goes on from (refresh.ts in the core does the work). A
 // press starts it, or goes on from where it stopped; while it runs, a press
 // opens its steps with 멈춤.
@@ -8,6 +9,7 @@ import type { RefreshState, StepRow } from '../core/refresh';
 import { call, onEvent } from './bridge';
 import { describeState, estimateText, weekText } from './describe';
 import { $, el, errText, patch } from './dom';
+import { icon } from './icons';
 import { changed } from './state';
 import { toast } from './toasts';
 import { W } from './words';
@@ -97,7 +99,8 @@ export function renderRefresh(): void {
   }
   const foot = el('div', 'rfoot');
   const holding = st.running && st.held;
-  const stop = el('button', 'dbtn', holding ? '멈추는 중' : '멈춤');
+  const stop = el('button', 'dbtn');
+  stop.append(icon('stop'), holding ? '멈추는 중' : '멈춤');
   stop.id = 'refresh-pause';
   stop.disabled = holding || !st.running;
   stop.title = '도는 걸음을 마치는 대로 멈춥니다. 다시 누르면 멈춘 곳부터 이어 합니다.';

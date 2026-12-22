@@ -5,6 +5,7 @@
 // second. Turns that come close together ring once. The top line's 소리 button
 // turns it off and on, kept across restarts (a meeting: off at once).
 import { $, load, save } from './dom';
+import { icon, named } from './icons';
 
 const KEY = 'royal.sound';
 // Turns within this long of a sound ring no more.
@@ -44,9 +45,12 @@ export function ding(): void {
 export function initSound(): void {
   const b = $('soundbtn');
   const draw = (): void => {
+    // A picture (J-94): the speaker with waves, or with a slash when off. Its
+    // name stays 소리; whether it is on is aria-pressed and the title's first line.
     b.classList.toggle('off', !on);
-    b.textContent = on ? '소리' : '소리 끔';
-    b.title = on ? '판이 내 차례가 되면(결정 기다림 · 질문이나 승인) 짧은 소리를 냅니다. 누르면 끕니다.' : '내 차례 소리가 꺼져 있습니다. 누르면 켭니다.';
+    b.replaceChildren(icon(on ? 'sound' : 'soundOff'));
+    named(b, '소리', on ? '켜짐: 판이 내 차례가 되면(결정 기다림 · 질문이나 승인) 짧은 소리를 냅니다. 누르면 끕니다.' : '꺼짐: 내 차례 소리가 꺼져 있습니다. 누르면 켭니다.');
+    b.setAttribute('aria-pressed', String(on));
   };
   b.onclick = () => {
     on = !on;

@@ -14,6 +14,7 @@ import type { ChatEvent } from '../core/types';
 import { call, onEvent } from './bridge';
 import { applyEvent, askEl, type Item, itemEl, itemsFromLog, quietWork, readPictures, workingEl } from './chatview';
 import { $, el, errText, load, onDrag, save } from './dom';
+import { icon } from './icons';
 import { modelWindow, openPicker, pickLabel } from './pickmodel';
 import { changed } from './state';
 import { openTab } from './terminals';
@@ -187,7 +188,7 @@ export function renderIrisMain(): void {
   if (stick) box.scrollTop = box.scrollHeight;
   $('im-asks').replaceChildren(...st.asks.map((a) => askEl(a, (id, allow, ans) => void irisAnswer(id, allow, ans))));
   const send = $<HTMLButtonElement>('im-send');
-  send.textContent = st.busy ? '멈춤' : '보내기';
+  send.replaceChildren(...(st.busy ? [icon('stop'), '멈춤'] : ['보내기']));
   send.classList.toggle('stop', st.busy);
   const att = $('im-att');
   att.replaceChildren(

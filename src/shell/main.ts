@@ -451,6 +451,54 @@ function createWindow(): void {
           const thinking = await until(`/생각 중 · \\d+초/.test(document.querySelector('${P(2)} .imwork')?.textContent ?? '')`, 10_000);
           console.log(`smoke: a quiet think shows its seconds=${thinking}: ${String(await run(`document.querySelector('${P(2)} .imwork')?.textContent ?? ''`))}`);
           await shot('board-6-thinking');
+          // Pictures on the buttons (J-94, 12-22 user: "터미널 로그인 소리 이런거 전부 아이콘으로
+          // 바꿀까? 멈춤 이런것도 어때?"): 터미널 · 소리 · 알림 on the top line and 터미널 ·
+          // 줄이기 · ✕ on the card are pictures without words, named in aria-label and the
+          // title's first line. A top one is as high as 로그인 beside it; a card's is at
+          // least 24 by 24 and as high as 멈춤, which keeps its word after a ■; ✕ stands
+          // apart from 줄이기. Dark screen and light.
+          type Pics = { top: boolean; topSize: boolean; topNums: string; card: boolean; cardSize: boolean; cardBoxed: boolean; cardNums: string; stop: boolean; apart: number; strip: boolean };
+          const readPics = async (): Promise<Pics> =>
+            JSON.parse(
+              String(
+                await run(`JSON.stringify((() => {
+                  const q = (s) => document.querySelector(s);
+                  const r = (e) => e.getBoundingClientRect();
+                  const pic = (e, name) => !!e && !!e.querySelector('svg.ico') && e.getAttribute('aria-label') === name && e.title.split('\\n')[0] === name && e.textContent.replace(/[0-9]/g, '').trim() === '';
+                  const head = (a) => q('${P(2)} [data-act="' + a + '"]');
+                  const login = r(q('#loginbtn'));
+                  const tops = ['termbtn', 'soundbtn', 'bellbtn'].map((id) => r(q('#' + id)));
+                  const cards = ['term', 'min', 'close'].map((a) => r(head(a)));
+                  const stop = head('stop');
+                  const sh = stop ? r(stop).height : -1;
+                  const n = (v) => Math.round(v * 10) / 10;
+                  return {
+                    top: pic(q('#termbtn'), '터미널') && pic(q('#soundbtn'), '소리') && pic(q('#bellbtn'), '알림'),
+                    topSize: tops.every((b) => Math.abs(b.height - login.height) <= 0.5 && b.width >= 30),
+                    topNums: '로그인 ' + n(login.height) + ', ' + tops.map((b) => n(b.width) + '×' + n(b.height)).join(' '),
+                    card: pic(head('term'), '터미널') && pic(head('min'), '줄이기') && pic(head('close'), '카드 닫기'),
+                    cardSize: cards.every((b) => b.width >= 28 && b.height >= 26 && Math.abs(b.height - sh) <= 0.5),
+                    cardBoxed: ['term', 'min', 'close', 'stop'].every((a) => { const c = getComputedStyle(head(a)); return c.borderTopStyle === 'solid' && c.borderTopColor !== 'rgba(0, 0, 0, 0)' && c.borderTopColor !== c.backgroundColor; }),
+                    cardNums: cards.map((b) => n(b.width) + '×' + n(b.height)).join(' ') + ', 멈춤 ' + n(sh),
+                    stop: !!stop && !!stop.querySelector('svg.ico-stop') && stop.textContent.trim() === '멈춤',
+                    apart: Math.round(r(head('close')).left - r(head('min')).right),
+                    strip: !!q('${P(2)} .mstrip .mgo svg.ico-expand'),
+                  };
+                })())`),
+              ),
+            ) as Pics;
+          nativeTheme.themeSource = 'dark';
+          await until(`matchMedia('(prefers-color-scheme: dark)').matches`, 3_000);
+          await wait(300);
+          const pics = await readPics();
+          await shot('board-icons-dark');
+          nativeTheme.themeSource = 'light';
+          await until(`!matchMedia('(prefers-color-scheme: dark)').matches`, 3_000);
+          await wait(300);
+          const picsLight = await readPics();
+          await shot('board-icons-light');
+          nativeTheme.themeSource = 'system';
+          console.log(`smoke: the top line's 터미널 · 소리 · 알림 are pictures named in title and aria-label, without words=${pics.top && picsLight.top}, as high as 로그인 beside them=${pics.topSize} (${pics.topNums}), the card's 터미널 · 줄이기 · ✕ too=${pics.card}, at least 28 by 26 and as high as 멈춤=${pics.cardSize} (${pics.cardNums}), each in a box of its own=${pics.cardBoxed && picsLight.cardBoxed}, 멈춤 keeps its word after a ■=${pics.stop}, ✕ apart from 줄이기=${pics.apart >= 8} (${pics.apart}px), the small card's 펼치기 a box=${pics.strip}`);
           // The card's model menu while its session answers: the level is kept at the
           // press, the menu closes, and a note says the answer under way goes on as it is.
           await click(`${P(2)} .mchip`);
@@ -530,14 +578,15 @@ function createWindow(): void {
           // that need it say why) and the button says when it went through.
           const buildNotes = `[...document.querySelectorAll('.toast')].filter((t) => /구성을 마쳤습니다/.test(t.textContent)).length`;
           const notesBefore = Number(await run(buildNotes));
-          // The battery leads the buttons on the right, not between them (12-22 user: "제일좌측에 있으면 좋겠어").
-          const byTerm = await until(`!document.getElementById('refreshbtn').hidden && !document.getElementById('weekbat').previousElementSibling && document.getElementById('weekbat').nextElementSibling?.id === 'refreshbtn' && document.getElementById('refreshbtn').nextElementSibling?.id === 'termbtn' && !document.getElementById('describe-side')`, 5_000);
+          // The battery leads the buttons on the right, not between them (12-22 user: "제일좌측에 있으면 좋겠어"),
+          // then the buttons in words, then the pictures (12-22 user: "배터리 최신화 로그인 터미널 소리 알림 뭐 이런식으로?").
+          const byTerm = await until(`!document.getElementById('refreshbtn').hidden && [...document.querySelector('.tright').children].map((e) => e.id).join() === 'weekbat,refreshbtn,loginbtn,termbtn,soundbtn,bellbtn' && !document.getElementById('describe-side')`, 5_000);
           await click('#refreshbtn');
           // When it went through, the date first (12-22 user): '최신화' then '12-22 09:04'.
           const went = await until(`/^최신화\\d{1,2}-\\d{1,2} \\d\\d:\\d\\d$/.test(document.getElementById('refreshbtn').textContent) && document.getElementById('refreshbtn').classList.contains('warn')`, 20_000);
           const rs = (await core.call('refresh.state', {})) as { lastAt: string | null; steps: { step: string; state: string }[] };
           const noBuildNote = Number(await run(buildNotes)) <= notesBefore;
-          console.log(`smoke: the battery first, then 최신화 by 터미널, and no 설명 line=${byTerm}, a press goes through and says when, the AI steps why not=${went && !!rs.lastAt}, its own reading tells no 'SSOT 구성' notice=${noBuildNote}: ${String(await run(`document.getElementById('refreshbtn').textContent`))} · ${rs.steps.map((x) => `${x.step}:${x.state}`).join(' ')}`);
+          console.log(`smoke: the battery first, then 최신화 · 로그인 · 터미널 · 소리 · 알림, and no 설명 line=${byTerm}, a press goes through and says when, the AI steps why not=${went && !!rs.lastAt}, its own reading tells no 'SSOT 구성' notice=${noBuildNote}: ${String(await run(`document.getElementById('refreshbtn').textContent`))} · ${rs.steps.map((x) => `${x.step}:${x.state}`).join(' ')}`);
           // The week's usage as a battery by 최신화 (12-22 user): what is left, from the
           // core's own news (a check reads no plan, so the news is made here).
           const weekNews = (percent: number): void => void win?.webContents.send('royal:event', 'usage.state', { percent, resetsAt: '2026-12-26T00:00:00.000Z', at: new Date().toISOString() });
@@ -720,7 +769,9 @@ function createWindow(): void {
           const soundTogether = (await notes()) === 4;
           await wait(4200);
           await click('#soundbtn');
-          const offKept = String(await run(`localStorage.getItem('royal.sound')`)) === '"off"' && /끔/.test(String(await run(`document.getElementById('soundbtn').textContent`)));
+          // Off, its picture has a slash; its name stays 소리 and says 꺼짐 under it (J-94).
+          const offKept = String(await run(`localStorage.getItem('royal.sound')`)) === '"off"' && String(await run(`(() => { const b = document.getElementById('soundbtn'); return [b.getAttribute('aria-label'), b.getAttribute('aria-pressed'), b.classList.contains('off'), !!b.querySelector('svg.ico-soundOff'), /^꺼짐/.test(b.title.split('\\n')[1] ?? '')].join(' '); })()`)) === '소리 false true true true';
+          await shot('board-sound-off');
           await turnOf('BOARD sound d');
           await wait(500);
           const soundOff = (await notes()) === 4;

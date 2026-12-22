@@ -31,6 +31,14 @@ button:disabled { cursor: default; opacity: .55; }
 #soundbtn.off { color: var(--muted); border-style: dashed; }
 .tbtn.lg-ok { color: var(--ok-fg); border-color: var(--ok-fg); background: var(--ok-bg); font-weight: 700; }
 .tbtn.lg-bad { color: var(--red); border-color: var(--red); background: var(--bad-bg); font-weight: 700; }
+/* Buttons with a picture (icons.ts, J-94): the picture takes the button's
+   colour. A top one is square and as high as the buttons in words beside it
+   (1lh + padding + border); the bell's number sits on its corner. */
+.ico { display: block; flex: none; width: 16px; height: 16px; }
+.tbtn.ic { position: relative; display: inline-grid; place-items: center; width: 34px; height: calc(1lh + 12px); padding: 0; }
+.tbtn.ic .n { position: absolute; top: -6px; right: -7px; margin: 0; min-width: 17px; height: 17px; padding: 0 4px; border-radius: 9px; font-size: 10.5px; line-height: 17px; text-align: center; font-weight: 700; }
+/* ■ before 멈춤, as big as the word's letters. */
+.ico-stop { display: inline-block; width: .8em; height: .8em; margin-right: .4em; vertical-align: -.06em; }
 .hnew { flex: 0 1 560px; min-width: 220px; height: 32px; display: flex; align-items: center; gap: 7px; border: 1px solid var(--line); background: var(--panel2);
         border-radius: 16px; padding: 0 8px 0 12px; }
 .hnew:focus-within { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(91,151,255,.25); background: var(--panel); }
@@ -447,6 +455,7 @@ button.ssot-total:hover { border-color: var(--muted); }
 .bpanes .mstrip .mtt { flex: 0 1 auto; min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
 .bpanes .mstrip .stw { display: inline-block; flex: none; }
 .bpanes .mstrip .mgo { flex: none; margin-inline-start: auto; color: var(--muted); font-size: 11.5px; white-space: nowrap; }
+.bpanes .mstrip .mgo .ico { width: 13px; height: 13px; }
 .bpanes .pane.mini[data-min="busy"] .mdot { background: var(--accent); animation: imwork 1.6s ease-in-out infinite; }
 .bpanes .pane.mini[data-min="turn"] { border-color: var(--amber); box-shadow: inset 0 0 0 1px var(--amber); background: color-mix(in srgb, var(--amber) 14%, var(--panel)); }
 .bpanes .pane.mini[data-min="ask"] { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); background: color-mix(in srgb, var(--accent) 14%, var(--panel)); }
@@ -479,6 +488,16 @@ button.ssot-total:hover { border-color: var(--muted); }
 .bpanes .rank { font-size: 12px; font-weight: 700; border: 1px solid var(--fg); padding: 0 6px; border-radius: 2px; white-space: nowrap; }
 .bpanes .rank .rm { font-weight: 400; }
 .bpanes .x.on { border-color: var(--fg); color: var(--fg); }
+/* The card's buttons (J-94): each in its own box, as on the top line, so they
+   read as buttons and apart from each other (12-22 user: "각 판에서 아이콘이 좀
+   구분이 안되보여서 … 조금 구분이 가도록"); pictures 28 by 26, more than the
+   24 by 24 of WCAG 2.5.8, 멈춤 in words as high; ✕ a little apart from
+   줄이기's line, so one is not pressed for the other. */
+.bpanes .hbtn .x { display: inline-flex; align-items: center; justify-content: center; height: 26px; border-color: var(--line); background: var(--panel2); color: var(--fg); }
+.bpanes .hbtn .x:hover { border-color: var(--muted); }
+.bpanes .hbtn .x.ic { width: 28px; padding: 0; }
+.bpanes .hbtn .x.ic .ico { width: 15px; height: 15px; }
+.bpanes .hbtn [data-act="close"] { margin-left: 6px; }
 /* A card's model chip, and the menu it opens (pickmodel.ts, also the Iris window's chip). */
 .bpanes .mchip { font: inherit; font-size: 11.5px; color: var(--muted); background: var(--panel2); border: 1px solid var(--line); border-radius: 999px; padding: 0 8px; cursor: pointer; white-space: nowrap; }
 .bpanes .mchip:hover:not(:disabled) { color: var(--fg); border-color: var(--muted); }
