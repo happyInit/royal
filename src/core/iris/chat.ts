@@ -21,7 +21,7 @@ import * as path from 'node:path';
 import * as readline from 'node:readline';
 import type { DatabaseSync } from 'node:sqlite';
 import type { ChatPick, WorkModels } from '../models';
-import type { AgentPlugin, ChatControl, ChatEvent, ChatMessage, FoundTool, ModelPick } from '../types';
+import type { AgentPlugin, BgTask, ChatControl, ChatEvent, ChatMessage, FoundTool, ModelPick } from '../types';
 
 // The name Royal's approval tool runs under in the conversation's MCP config.
 const OWN_SERVER = 'royal';
@@ -100,6 +100,19 @@ export class AgentChat {
   private nextChange = 1;
   // What the last conversation reported about its MCP servers (names and states).
   private seen: FoundTool[] | null = null;
+  // The work the session has running in the background (its last whole list,
+  // J-93). A reply can end with work still there; when that work ends, the
+  // session starts a turn of its own (checked on 2.1.353, 12-22).
+  private tasks: BgTask[] = [];
+  // A reply has ended on this process: a turn that starts after that with no
+  // message sent is one the session started itself.
+  private turned = false;
+  // A stop ended the background work too (12-22 user: 멈춤 stops all of it):
+  // the turns the session then starts itself (on the notice that its work
+  // ended) are stopped as they start, until the person sends again.
+  private hushed = false;
+  // The stop under way is of such a turn (no second note when it ends).
+  private hushing = false;
   private readonly server: net.Server;
 
   constructor(
@@ -191,6 +204,7 @@ export class AgentChat {
     if (!this.proc) await this.startProcess(folder);
     const agent = this.agent!;
     this.busy = true;
+    this.hushed = false;
     this.log.push({ at: new Date().toISOString(), me: true, text: msg.text, images: msg.images.length });
     this.proc!.stdin!.write(agent.chatInput!(msg));
     this.changed();
@@ -244,16 +258,34 @@ export class AgentChat {
           clearTimeout(this.stopping);
           this.stopping = null;
           this.busy = false;
-          this.stopped(ev.costUsd);
+          this.turned = true;
+          this.stopped(ev.costUsd, this.hushing);
+          this.hushing = false;
           this.afterTurn();
+          continue;
+        }
+        if (ev.type === 'tasks') {
+          if (this.proc !== p) continue;
+          this.tasks = ev.tasks;
+          this.emit(`${this.who.events}.event`, ev);
+          this.changed();
           continue;
         }
         if (ev.type === 'started') {
           if (ev.session) this.set(`${this.who.key}.session`, ev.session);
           if (ev.commands.length) this.set(`${this.who.key}.commands`, JSON.stringify(ev.commands));
           this.model = ev.model;
+          // A turn the session started itself (its background work ended): it
+          // is replying. After a stop, it is stopped as it starts.
+          if (!this.busy && this.turned && this.proc === p) {
+            this.busy = true;
+            if (this.hushed) this.stopOwnTurn(p);
+          }
         }
-        if (ev.type === 'done') this.busy = false;
+        if (ev.type === 'done') {
+          this.busy = false;
+          this.turned = true;
+        }
         this.record(ev);
         this.emit(`${this.who.events}.event`, ev);
         if (ev.type === 'started' || ev.type === 'done') this.changed();
@@ -289,13 +321,33 @@ export class AgentChat {
     return this.state();
   }
 
-  // Stops the reply under way. The agent ends the reply and its process waits
-  // for the next message, which goes on with the same conversation. An agent
-  // that cannot, or a reply that has not ended in STOP_WAIT, ends the process
-  // as before. Questions waiting for the person are declined.
+  // Stops the reply under way and the work the session left running in the
+  // background (12-22 user: 멈춤 stops all of it, J-93). The agent ends the
+  // reply and its process waits for the next message, which goes on with the
+  // same conversation; the turn the session then starts itself (the notice
+  // that its work ended) is stopped as it starts. An agent that cannot, or a
+  // reply that has not ended in STOP_WAIT, ends the process as before (and the
+  // work with it). Questions waiting for the person are declined.
   stop(): IrisState {
     const p = this.proc;
-    if (!p || !this.busy || this.stopping) return this.state();
+    if (!p || this.stopping || (!this.busy && !this.tasks.length)) return this.state();
+    if (this.tasks.length) {
+      const agent = this.agent;
+      const lines = this.tasks.map((t) => (agent ? this.control(agent, { kind: 'stopTask', task: t.id }) : null));
+      if (lines.some((l) => !l)) {
+        this.dropAsks('the reply was stopped');
+        this.end();
+        this.stopped();
+        return this.state();
+      }
+      this.hushed = true;
+      for (const l of lines) p.stdin!.write(l!);
+    }
+    if (!this.busy) {
+      this.notice({ type: 'notice', text: '뒤에서 하던 일을 멈췄습니다. 다음 메시지에서 같은 대화로 이어 갑니다.' });
+      this.changed();
+      return this.state();
+    }
     this.dropAsks('the reply was stopped');
     const line = this.agent ? this.control(this.agent, { kind: 'stop' }) : null;
     if (!line) {
@@ -319,12 +371,37 @@ export class AgentChat {
     return !!this.stopping;
   }
 
-  // A reply ended by a stop: a 'done' the screens and boards know, and a note.
-  private stopped(costUsd: number | null = null): void {
+  // The work the session has running in the background now.
+  liveTasks(): BgTask[] {
+    return this.tasks;
+  }
+
+  // A turn the session started itself after a stop: ended at once, without a
+  // second note (the stop has said so).
+  private stopOwnTurn(p: ChildProcess): void {
+    const line = this.agent ? this.control(this.agent, { kind: 'stop' }) : null;
+    if (!line) {
+      this.end();
+      this.stopped(null, true);
+      return;
+    }
+    p.stdin!.write(line);
+    this.hushing = true;
+    this.stopping = setTimeout(() => {
+      if (this.proc !== p || !this.stopping) return;
+      this.end();
+      this.stopped(null, true);
+    }, STOP_WAIT);
+    this.stopping.unref();
+  }
+
+  // A reply ended by a stop: a 'done' the screens and boards know, and a note
+  // (none for a turn of the session's own stopped after a stop, quiet).
+  private stopped(costUsd: number | null = null, quiet = false): void {
     const done: ChatEvent = { type: 'done', ok: false, costUsd, error: 'stopped' };
     this.record(done);
     this.emit(`${this.who.events}.event`, done);
-    this.notice({ type: 'notice', text: '멈췄습니다. 다음 메시지에서 같은 대화로 이어 갑니다.' });
+    if (!quiet) this.notice({ type: 'notice', text: '멈췄습니다. 다음 메시지에서 같은 대화로 이어 갑니다.' });
     this.changed();
   }
 
@@ -377,6 +454,16 @@ export class AgentChat {
     this.changes.delete(ev.id);
     if (ev.ok) return;
     console.error(`[${this.who.tag}] change not taken (${change.kind}): ${(ev.error ?? '').slice(0, 120)}`);
+    // Background work that did not stop (it may have just ended by itself):
+    // if it is still listed, the process ends, and the work with it.
+    if (change.kind === 'stopTask') {
+      if (!this.tasks.some((t) => t.id === change.task)) return;
+      const replying = this.busy || !!this.stopping;
+      this.end();
+      if (replying) this.stopped();
+      else this.changed();
+      return;
+    }
     if (change.kind === 'stop') {
       if (!this.stopping) return;
       this.end();
@@ -480,6 +567,14 @@ export class AgentChat {
     this.stopping = null;
     this.changes.clear();
     this.busy = false;
+    this.turned = false;
+    this.hushed = false;
+    this.hushing = false;
+    // The background work ends with the process: the boards are told.
+    if (this.tasks.length) {
+      this.tasks = [];
+      this.emit(`${this.who.events}.event`, { type: 'tasks', tasks: [] } satisfies ChatEvent);
+    }
     this.dropAsks('the conversation was stopped');
     p.stdin?.end();
     p.kill('SIGINT');

@@ -622,6 +622,16 @@ function stripEl(b: Board): HTMLElement {
   return s;
 }
 
+// The work a board's session has running in the background, and since when
+// (J-93, 12-22 user: "독립 뭐 검사? 그거 하는동안 기다려야하는데 … 이건 사실 아직
+// 나한테 턴이 안온거잖아?"): when it ends, the board goes on by itself.
+function bgEl(b: Board): HTMLElement[] {
+  if (!b.bg.length) return [];
+  const line = el('div', 'bgwork', `뒤에서 일하는 중: ${b.bg.map((t) => `${t.what || '이름 없는 일'}${t.since ? `(${clock(t.since)}부터)` : ''}`).join(' · ')}`);
+  line.title = '이 일이 끝나면 판이 스스로 이어서 일합니다. 그때까지는 내 차례가 아닙니다. 멈춤을 누르면 이 일까지 모두 멈춥니다.';
+  return [line];
+}
+
 // What the strip shows, for its colours (style.css .pane.mini[data-min]).
 const minKind = (b: Board): string => (waits(b) ? (b.asks.length ? 'ask' : 'turn') : b.state === 'going' ? 'busy' : 'rest');
 
@@ -694,7 +704,7 @@ function cardEl(b: Board, items: Item[]): HTMLElement {
   if (going) {
     const stop = el('button', 'x', '멈춤');
     stop.dataset.act = 'stop';
-    stop.title = '도는 답을 멈춥니다(판은 그대로, 다음 단추에서 같은 대화를 이어 감)';
+    stop.title = '도는 답과 뒤에서 도는 일을 모두 멈춥니다(판은 그대로, 다음 단추에서 같은 대화를 이어 감)';
     stop.onclick = () => void stopBoard(b.id);
     hb.append(stop);
   }
@@ -730,11 +740,17 @@ function cardEl(b: Board, items: Item[]): HTMLElement {
   if (b.raised) ps.append(el('div', 'prompt raised', `${clock(b.raised.at)} · Raise: ${b.raised.text}`));
   pane.append(ps);
 
-  // While the session works: what it says it is doing now, and how long it has been quiet.
+  // While the session works: what it says it is doing now, and how long it has
+  // been quiet; the work it has running in the background, and since when
+  // (J-93). Waiting on that work only, it is not thinking: no clock for that.
   if (going) {
     const lastMe = items.map((i) => i.kind).lastIndexOf('me');
     const now = items.slice(lastMe + 1).filter((i): i is Extract<Item, { kind: 'text' }> => i.kind === 'text').at(-1);
-    pane.append(section('ana', `지금 · ${who(b)}`, ...(now ? [markdown(now.text)] : [el('div', 'muted', '맡은 세션이 일하는 중입니다.')]), workingEl()));
+    const waitingOnly = b.bg.length > 0 && !b.replying;
+    // Its card block is for Royal (the analysis below shows it), not words to read here.
+    const said = now ? now.text.replace(/```royal[\s\S]*?(?:```|$)/g, '').trim() : '';
+    const body = said ? [markdown(said)] : [el('div', 'muted', waitingOnly ? '맡은 세션이 뒤에서 하는 일이 끝나기를 기다립니다.' : '맡은 세션이 일하는 중입니다.')];
+    pane.append(section('ana', `지금 · ${who(b)}`, ...body, ...bgEl(b), ...(waitingOnly ? [] : [workingEl()])));
   }
 
   // The analysis from the last report's card (its first rows), or the

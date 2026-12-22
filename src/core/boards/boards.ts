@@ -9,7 +9,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { ChatPick, WorkModels } from '../models';
 import { AgentChat, type Ask, type IrisState } from '../iris/chat';
-import type { AgentPlugin, ChatEvent, FoundTool, ModelPick } from '../types';
+import type { AgentPlugin, BgTask, ChatEvent, FoundTool, ModelPick } from '../types';
 import { boardInstructions, type Card, type Flow, readCard, readHeader, type Stage, STAGES } from './flow';
 
 // going: the session is working · mine: a report waits for the person ·
@@ -42,7 +42,17 @@ export interface Board {
   pick: ChatPick | null;
   // When it was put in the archive (보관함); null while it is on the lists.
   archivedAt: string | null;
+  // The work its session has running in the background, and since when (J-93):
+  // while there is any, a reply that ends leaves the board working, not the
+  // person's turn.
+  bg: { what: string; since: string | null }[];
+  // Whether its session is replying now (a turn under way, the person's or its own).
+  replying: boolean;
 }
+
+// Background work that ended with no turn after it (the session starts one at
+// once as a rule, J-93): after this long the board is the person's.
+const QUIET_AFTER_TASKS = 15_000;
 
 // A line of the briefing's 받은 보고: a board's report or its end.
 export interface BoardNews {
@@ -88,6 +98,8 @@ export class Boards {
   private said = new Map<number, Said>();
   // Boards told once in this reply that a header did not move them.
   private kept = new Set<number>();
+  // A board's background work ended with no turn after it yet (QUIET_AFTER_TASKS).
+  private quiet = new Map<number, NodeJS.Timeout>();
 
   constructor(
     private readonly db: DatabaseSync,
@@ -371,6 +383,8 @@ export class Boards {
       session: session ? session.value.slice(0, 8) : null,
       createdAt: r.created_at, updatedAt: r.updated_at, endedAt: r.ended_at, asks: this.chats.get(r.id)?.state().asks ?? [],
       card, words, raised: raised ?? null, note, pick: this.models.chatPick(`board.${r.id}`), archivedAt: r.archived_at,
+      bg: (this.chats.get(r.id)?.liveTasks() ?? []).map((t) => ({ what: t.what, since: t.since === null ? null : new Date(t.since).toISOString() })),
+      replying: this.chats.get(r.id)?.isBusy() ?? false,
     };
   }
 
@@ -454,6 +468,32 @@ export class Boards {
     this.db.prepare('UPDATE boards SET stage = coalesce(?, stage), importance = coalesce(?, importance), updated_at = ? WHERE id = ?').run(stage, h.importance, new Date().toISOString(), id);
   }
 
+  // The board's background work changed (J-93). When it has all ended and no
+  // turn has started (the session starts one at once as a rule), the board is
+  // the person's after QUIET_AFTER_TASKS.
+  private onTasks(id: number, tasks: BgTask[]): void {
+    this.calm(id);
+    if (!tasks.length && this.row(id).state === 'going' && !this.chats.get(id)?.isBusy()) {
+      const t = setTimeout(() => {
+        this.quiet.delete(id);
+        const r = this.db.prepare('SELECT state FROM boards WHERE id = ?').get(id) as unknown as { state: BoardState } | undefined;
+        const c = this.chats.get(id);
+        if (r?.state !== 'going' || c?.isBusy() || c?.liveTasks().length) return;
+        this.setState(id, 'mine');
+        this.say(id, '뒤에서 하던 일이 끝났습니다 · 답을 기다립니다');
+      }, QUIET_AFTER_TASKS);
+      t.unref();
+      this.quiet.set(id, t);
+    }
+    this.changed(id);
+  }
+
+  private calm(id: number): void {
+    const t = this.quiet.get(id);
+    if (t) clearTimeout(t);
+    this.quiet.delete(id);
+  }
+
   // What the person last sent the board: kept in this run of the app, else
   // read from its record (after a restart, a Call's way back is not known).
   private lastSaid(id: number): Said {
@@ -468,6 +508,22 @@ export class Boards {
   private onChat(id: number, event: string, params: unknown): void {
     if (event === 'board.event') {
       const ev = params as ChatEvent;
+      // The work the session has running in the background (J-93): the card shows it.
+      if (ev.type === 'tasks') {
+        this.onTasks(id, ev.tasks);
+        return;
+      }
+      // A turn the session started itself, its background work having ended
+      // (J-93): the board is working again. One stopped as it starts (after
+      // 멈춤) leaves the board as it is.
+      if (ev.type === 'started') {
+        this.calm(id);
+        const c = this.chats.get(id);
+        if (c?.isBusy() && !c.isStopping() && this.row(id).state === 'mine') {
+          this.setState(id, 'going');
+          this.say(id, '뒤에서 하던 일이 끝나 이어서 일하는 중');
+        }
+      }
       // What a stopped reply still says is no report and moves nothing.
       if (ev.type === 'text' && !this.chats.get(id)?.isStopping()) {
         this.lastText.set(id, ev.text);
@@ -486,8 +542,13 @@ export class Boards {
           }
         } else {
           if (text) this.record(id, 'report', text);
-          // The reply is over: the board waits for the person's button.
-          if (r.state === 'going') {
+          // The reply is over: the board waits for the person's button, unless
+          // its session has work running in the background (J-93, 12-22 user:
+          // "이건 사실 아직 나한테 턴이 안온거잖아?"): it goes on by itself when
+          // that work ends.
+          const left = this.chats.get(id)?.liveTasks() ?? [];
+          if (r.state === 'going' && left.length) this.say(id, `뒤에서 일하는 중 · ${left.map((t) => t.what || '이름 없는 일').join(' · ')}`);
+          else if (r.state === 'going') {
             this.setState(id, 'mine');
             this.say(id, `${r.stage ? `${r.stage} 보고` : '보고'} · 답을 기다립니다`);
           }

@@ -11,6 +11,11 @@
 // Asked for its models (initialize), it gives a made-up list.
 // It also answers the background work: `/usage` (10% of the week) and a repo
 // card (a made-up description).
+// BGWAIT <seconds> (J-93): a reply that leaves an agent running in the
+// background, listed as Claude Code 2.1.353 lists it; when it ends, a turn of
+// the session's own (OWN-AFTER-WORK). stop_task ends it ('killed') and, as the
+// real one does, starts a turn of the session's own once no work is left
+// (OWN-AFTER-STOP), after the turn under way; a stop ends that turn too.
 // Its MCP servers: `mcp list` gives alpha, beta and one claude.ai connector
 // (each call noted in rec/mcp-lists). A conversation asked for its servers
 // answers alpha and beta, gamma too once rec/gamma exists, and each with
@@ -39,7 +44,14 @@ if (a[0] === 'mcp' && a[1] === 'list') {
   process.exit(0);
 }
 fs.appendFileSync(rec + '/starts', JSON.stringify({ pid: process.pid, cwd: process.cwd(), args: a, connectors: process.env.ENABLE_CLAUDEAI_MCP_SERVERS || null }) + '\\n');
-const out = (o) => process.stdout.write(JSON.stringify(o) + '\\n');
+// Whether a turn is under way (from its init to its result): a turn of the
+// session's own waits for it, as the real one queues its notices.
+let turnRunning = false;
+const out = (o) => {
+  if (o.type === 'system' && o.subtype === 'init') turnRunning = true;
+  if (o.type === 'result') turnRunning = false;
+  process.stdout.write(JSON.stringify(o) + '\\n');
+};
 const flag = (f) => (a.includes(f) ? a[a.indexOf(f) + 1] : undefined);
 const session = flag('--resume') || 'sess-' + process.pid;
 // Royal's MCP server, started from the config as the agent would, and one of
@@ -81,6 +93,42 @@ if (a[0] === '-p' && flag('--output-format') === 'json') {
 }
 // The reply under way, when it can be stopped (SLOW): ends it at once.
 let cancelTurn = null;
+// Work left running in the background (BGWAIT), by task id.
+const bgLive = new Map();
+let bgCount = 0;
+const bgList = () => out({ type: 'system', subtype: 'background_tasks_changed', tasks: [...bgLive.values()].map((t) => t.info) });
+const OWN_REPORT = '[Turn · High Card] 검토가 끝나 이어서 정리했습니다(OWN-AFTER-WORK).\\n\\n\`\`\`royal\\n' + JSON.stringify({ analysis: [['결과', '검토 끝, 고칠 것 없음']], options: [['그대로 간다', '다음 단계로'], ['다시 본다', '직접 입력에 고칠 말을 적고 Raise']] }) + '\\n\`\`\`';
+// A turn of the session's own (its notice that background work ended): after
+// the turn under way; a stop ends it.
+const ownTurn = async (said) => {
+  while (turnRunning) await new Promise((r) => setTimeout(r, 20));
+  const origin = { kind: 'task-notification', producer: 'session-task' };
+  out({ type: 'system', subtype: 'init', session_id: session, model: 'test-model', slash_commands: ['compact', 'usage', 'review'] });
+  const stopped = await new Promise((r) => {
+    const t = setTimeout(() => r(false), 1500);
+    cancelTurn = () => {
+      clearTimeout(t);
+      r(true);
+    };
+  });
+  cancelTurn = null;
+  if (stopped) {
+    out({ type: 'result', subtype: 'error_during_execution', is_error: true, total_cost_usd: 0, origin });
+    return;
+  }
+  out({ type: 'assistant', message: { content: [{ type: 'text', text: said }] } });
+  out({ type: 'result', subtype: 'success', is_error: false, total_cost_usd: 0.01, origin });
+};
+const bgEnd = (id, status) => {
+  const t = bgLive.get(id);
+  if (!t) return false;
+  clearTimeout(t.timer);
+  bgLive.delete(id);
+  out({ type: 'system', subtype: 'task_updated', task_id: id, patch: { status: status === 'stopped' ? 'killed' : 'completed', end_time: Date.now() } });
+  out({ type: 'system', subtype: 'task_notification', task_id: id, tool_use_id: t.toolUse, status, summary: t.info.description });
+  bgList();
+  return true;
+};
 rl.createInterface({ input: process.stdin }).on('line', async (line) => {
   const msg = JSON.parse(line);
   // Changes to the running conversation (a stop, a model, an effort level),
@@ -90,6 +138,14 @@ rl.createInterface({ input: process.stdin }).on('line', async (line) => {
     fs.appendFileSync(rec + '/controls', JSON.stringify({ pid: process.pid, request: msg.request }) + '\\n');
     out({ type: 'control_response', response: { subtype: 'success', request_id: msg.request_id, response: msg.request.subtype === 'interrupt' ? { still_queued: [] } : {} } });
     if (msg.request.subtype === 'interrupt' && cancelTurn) cancelTurn();
+    return;
+  }
+  // One piece of background work stopped (Royal's 멈춤, J-93), noted in rec/controls.
+  if (msg.type === 'control_request' && msg.request.subtype === 'stop_task') {
+    fs.appendFileSync(rec + '/controls', JSON.stringify({ pid: process.pid, request: msg.request }) + '\\n');
+    const ended = bgEnd(msg.request.task_id, 'stopped');
+    out({ type: 'control_response', response: ended ? { subtype: 'success', request_id: msg.request_id, response: {} } : { subtype: 'error', request_id: msg.request_id, error: 'No task found' } });
+    if (ended && !bgLive.size) void ownTurn('[Turn · High Card] 뒤에서 하던 일이 멈췄습니다(OWN-AFTER-STOP).');
     return;
   }
   // The agent's own list of models (what its /model menu offers), without a model run.
@@ -165,6 +221,17 @@ rl.createInterface({ input: process.stdin }).on('line', async (line) => {
     const q = { question: 'Color?', header: 'Color', options: [{ label: 'Red', description: '' }, { label: 'Blue', description: '' }], multiSelect: false };
     const r = await ask('AskUserQuestion', { questions: [q] });
     reply = r.behavior === 'allow' ? r.updatedInput.answers['Color?'] : 'no answer';
+  } else if (text.includes('BGWAIT')) {
+    const secs = Number((/BGWAIT (\\d+)/.exec(text) || [])[1] || 3);
+    const n = ++bgCount;
+    const id = 'bgtask' + n;
+    const info = { task_id: id, run_id: 'run-' + n, task_type: 'local_agent', description: '독립 검토', start_time: Date.now() };
+    out({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'tb' + n, name: 'Agent', input: { description: '독립 검토', prompt: 'review', run_in_background: true } }] } });
+    bgLive.set(id, { info, toolUse: 'tb' + n, timer: setTimeout(() => { if (bgEnd(id, 'completed') && !bgLive.size) void ownTurn(OWN_REPORT); }, secs * 1000) });
+    bgList();
+    out({ type: 'system', subtype: 'task_started', task_id: id, tool_use_id: 'tb' + n, description: '독립 검토', is_backgrounded: true, task_type: 'local_agent' });
+    out({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'tb' + n, content: 'Async agent launched successfully.' }] } });
+    reply = '[Turn · High Card] 독립 검토를 뒤에서 돌리고 있습니다. 끝나면 이어서 드리겠습니다.\\n\\n\`\`\`royal\\n' + JSON.stringify({ analysis: [['지금', '독립 검토를 기다림']], options: [['검토 결과를 기다림', '끝나면 이어서 받기'], ['범위를 줄여 다시 정한다', '직접 입력에 고칠 말을 적고 Raise']] }) + '\\n\`\`\`';
   } else if (text.includes('LEADS')) reply = '[Preflop · High Card]\\n**이해한 일:** 머리말 시험입니다. 이 줄의 **가운데 굵은 말**은 머리말이 아닙니다.\\n**중요도:** High Card · 가벼운 일\\n- **이전 기록:** 찾은 것 없음\\n\\n**추천:** 1번으로 갑니다.\\n\\n\`\`\`royal\\n' + JSON.stringify({ analysis: [['이해한 일', '머리말 시험입니다'], ['중요도', 'High Card · 가벼운 일'], ['추천', '1번으로 갑니다']], options: [['이해한 대로 Flop으로 간다', '지금 상태부터 본다'], ['범위를 줄여 다시 정한다', '직접 입력에 고칠 말을 적고 Raise']] }) + '\\n\`\`\`';
   else if (text.includes('TITLES')) reply = '[Preflop · One Pair]\\n**이해한 일:** 제목 줄 시험입니다.\\n\\n**1. 저장 공간: 먼저 재 보고, 위험이 조금이라도 보이면 그대로 둡니다**\\n- **잴 것(읽기만):** 지금 쓰는 양과 지난 7일의 가장 높은 값\\n- **그대로 둘 기준(제안):** 가장 높은 값이 한도의 절반을 넘으면 그대로 둡니다\\n- **큰 공사는 지금 하지 않습니다.** 연말에는 작은 것만 합니다.\\n\\n**2. 계정 나누기: 저는 나누지 않는 쪽을 추천합니다**\\n나누면 좋아지는 것보다 옮기는 일이 더 큽니다.\\n\\n**지금 아는 것**\\n- 한 줄짜리 사실입니다.\\n\\n**찾은 것:**\\n- 목록 하나\\n\\n**이 줄은 굵게 쓴 문장입니다.**\\n\\n## 마크다운 제목\\n본문 한 줄입니다.\\n\\n1. **번호 목록의 굵은 줄**\\n   - 아래 줄\\n\\n**추천:** 1번부터 합니다.\\n\\n\`\`\`royal\\n' + JSON.stringify({ analysis: [['이해한 일', '제목 줄 시험입니다'], ['중요도', 'One Pair · 보통 일'], ['추천', '1번부터 합니다']], options: [['이해한 대로 Flop으로 간다', '지금 상태부터 본다'], ['범위를 줄여 다시 정한다', '직접 입력에 고칠 말을 적고 Raise']] }) + '\\n\`\`\`';
   else if (text.includes('BOARD')) reply = '[Preflop · High Card] 이해한 일: 시험 요청입니다. 기획: 상태를 보고 답합니다.\\n\\n\`\`\`royal\\n' + JSON.stringify({ analysis: [['이해한 일', '시험 요청입니다'], ['중요도', 'High Card · 가벼운 일'], ['이전 기록', '찾은 것 없음'], ['계획', '상태를 보고 답합니다']], options: [['이해한 대로 Flop으로 간다', '지금 상태부터 본다'], ['범위를 줄여 다시 정한다', '직접 입력에 고칠 말을 적고 Raise']], run: [['노드 상태 보기', FAKE_RUN]] }) + '\\n\`\`\`';

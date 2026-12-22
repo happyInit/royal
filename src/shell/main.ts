@@ -802,6 +802,52 @@ function createWindow(): void {
           nativeTheme.themeSource = 'system';
           const titlesOk = looksRight(titlesDark, 'rgb(255, 255, 255)') && looksRight(titlesLight, 'rgb(0, 0, 0)');
           console.log(`smoke: a line all in bold is a title (numbered or not, a numbered item all in bold, a Markdown heading), one ending in a colon stays a head, a bold sentence stays bold, bigger, heavier, brightest, over a coral rule=${titlesOk}: ${JSON.stringify({ ...titlesDark, light: { colour: titlesLight.colour, ruleColour: titlesLight.ruleColour, head: titlesLight.head } })}`);
+          // J-93 (12-22 user: "독립 뭐 검사? 그거 하는동안 기다려야하는데 이러면 내 차례가
+          // 아닌데 자꾸 내차례라고해"): a reply that ends with work in the background
+          // leaves the card working, the work and its start shown and no thinking
+          // clock, no sound; the session's own turn after that work makes the
+          // report, and only then is it the person's turn, with one sound.
+          await run('(() => { window.__notes = 0; document.hasFocus = () => false; return true; })()');
+          const bw = ((await core.call('boards.open', { task: 'BOARD BGWAIT 4' })) as { id: number }).id;
+          await until(`!!document.querySelector('${P(bw)} .bgwork')`, 15_000);
+          await run(`document.querySelector('${P(bw)}').scrollIntoView({ inline: 'nearest', block: 'nearest' }); true`);
+          await wait(300);
+          type BgCard = { label: string; line: string; clock: boolean; notes: number; block: boolean };
+          const bgCard = async (id: number): Promise<BgCard> => JSON.parse(String(await run(`JSON.stringify({ label: document.querySelector('${P(id)} .lbl')?.textContent ?? '', line: document.querySelector('${P(id)} .bgwork')?.textContent ?? '', clock: !!document.querySelector('${P(id)} .imwork'), notes: window.__notes ?? 0, block: document.querySelector('${P(id)}').textContent.includes('"analysis"') })`))) as BgCard;
+          const bgWaiting = await bgCard(bw);
+          await shot('board-bgwork');
+          await until(`/결정 기다림/.test(document.querySelector('${P(bw)} .lbl')?.textContent ?? '')`, 15_000);
+          await wait(300);
+          const bgAfter = await bgCard(bw);
+          type BgView = { state: string; words: string; bg: unknown[]; records: { kind: string }[] };
+          const bwv = (await core.call('boards.view', { id: bw })) as BgView;
+          const bgOk =
+            /^진행 중/.test(bgWaiting.label) &&
+            /^뒤에서 일하는 중: 독립 검토\(\d\d:\d\d부터\)$/.test(bgWaiting.line) &&
+            !bgWaiting.clock &&
+            !bgWaiting.block &&
+            bgWaiting.notes === 0 &&
+            bgAfter.line === '' &&
+            bgAfter.notes === 2 &&
+            bwv.words.includes('OWN-AFTER-WORK');
+          console.log(`smoke: work left in the background keeps the card working (the work and its start, no thinking clock, no sound), the session's own turn after it reports and then it is the person's turn, one sound=${bgOk}: ${JSON.stringify({ bgWaiting, bgAfter, words: bwv.words.slice(0, 60) })}`);
+          // 멈춤 on such a card ends the background work too (12-22 user: 멈추면 뒤에서
+          // 도는 것도): the person's turn at once, the work gone, and no report from
+          // the turn the session starts itself after it.
+          const bs = ((await core.call('boards.open', { task: 'BOARD BGWAIT 30' })) as { id: number }).id;
+          await until(`!!document.querySelector('${P(bs)} .bgwork')`, 15_000);
+          await run(`document.querySelector('${P(bs)}').scrollIntoView({ inline: 'nearest', block: 'nearest' }); true`);
+          await wait(300);
+          const stopTitle = String(await run(`document.querySelector('${P(bs)} [data-act="stop"]')?.title ?? ''`));
+          await click(`${P(bs)} [data-act="stop"]`);
+          await until(`/결정 기다림/.test(document.querySelector('${P(bs)} .lbl')?.textContent ?? '')`, 5_000);
+          await wait(2500);
+          const bsv = (await core.call('boards.view', { id: bs })) as BgView;
+          const bsLine = String(await run(`!!document.querySelector('${P(bs)} .bgwork')`));
+          await shot('board-bgwork-stopped');
+          const bgStopOk = /뒤에서 도는 일/.test(stopTitle) && bsv.state === 'mine' && bsv.bg.length === 0 && !bsv.words.includes('OWN-AFTER-STOP') && bsv.records.filter((r) => r.kind === 'report').length === 1 && bsLine === 'false';
+          console.log(`smoke: 멈춤 on a card with background work: the person's turn at once, the work gone, no report from the session's own turn after it=${bgStopOk}: ${JSON.stringify({ stopTitle, state: bsv.state, bg: bsv.bg.length, reports: bsv.records.filter((r) => r.kind === 'report').length, line: bsLine })}`);
+          await run('delete document.hasFocus; true');
           app.quit();
           return;
         }

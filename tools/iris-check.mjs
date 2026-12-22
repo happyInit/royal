@@ -416,6 +416,64 @@ try {
   expect('the next Raise goes on in the same process', starts().length - startsAtBoardStop, 0);
   await call('boards.press', { id: s1.id, button: 'fold' });
 
+  // J-93 (12-22 user: "독립 뭐 검사? 그거 하는동안 기다려야하는데 … 이건 사실 아직
+  // 나한테 턴이 안온거잖아?"): a reply that ends with work running in the
+  // background leaves the board working, the work shown; when that work ends,
+  // the session's own turn makes the report, and only then is it the person's.
+  const w1 = await call('boards.open', { task: 'BOARD BGWAIT 2' });
+  await until('the reply that leaves work in the background', () => reports(w1.id) === 1);
+  let wv = await call('boards.view', { id: w1.id });
+  expect('background work: the board keeps working, the work and its start shown', `${wv.state} ${wv.bg.map((x) => x.what).join(',')} ${!!wv.bg[0]?.since} ${wv.replying}`, 'going 독립 검토 true false');
+  await until('the session’s own turn after the work', () => reports(w1.id) === 2);
+  wv = await call('boards.view', { id: w1.id });
+  expect('its own turn makes the report, then it is the person’s turn', `${wv.state} ${wv.bg.length} ${wv.words.includes('OWN-AFTER-WORK')} ${wv.records.filter((r) => r.kind === 'report').length}`, 'mine 0 true 2');
+  await call('boards.press', { id: w1.id, button: 'fold' });
+
+  // 멈춤 ends the background work too (12-22 user: 멈추면 뒤에서 도는 것도), the
+  // session staying: the turn it then starts itself (the notice that its work
+  // ended) is stopped as it starts, no report from it, and the next Raise goes
+  // on in the same process.
+  const w2 = await call('boards.open', { task: 'BOARD BGWAIT 30' });
+  await until('the reply that leaves work in the background', () => reports(w2.id) === 1);
+  const startsAtBgStop = starts().length;
+  const controlsAtBgStop = controls().length;
+  await call('boards.stop', { id: w2.id });
+  let wv2 = await call('boards.view', { id: w2.id });
+  expect('멈춤 with only background work: the person’s turn at once', wv2.state, 'mine');
+  await until('the turn of its own to be stopped as it starts', () => controls().slice(controlsAtBgStop).some((c) => c.request.subtype === 'interrupt'));
+  await new Promise((r) => setTimeout(r, 2500));
+  wv2 = await call('boards.view', { id: w2.id });
+  expect(
+    '멈춤 stopped the work and the turn the session started itself: no report from it, still the person’s turn, nothing listed',
+    `${controls().slice(controlsAtBgStop).map((c) => `${c.request.subtype}${c.request.task_id ? `:${c.request.task_id}` : ''}`).join(' ')} ${wv2.records.filter((r) => r.kind === 'report').length} ${wv2.state} ${wv2.bg.length} ${wv2.words.includes('OWN-AFTER-STOP')}`,
+    'stop_task:bgtask1 interrupt 1 mine 0 false',
+  );
+  expect('said once on the board’s screen', boardEvents.filter((e) => e.id === w2.id && e.ev.type === 'notice' && e.ev.text.startsWith('뒤에서 하던 일을 멈췄습니다')).length, 1);
+  await call('boards.raise', { id: w2.id, text: '이어서' });
+  await until('the reply after stopping the background work', () => reports(w2.id) === 3);
+  wv2 = await call('boards.view', { id: w2.id });
+  expect('the next Raise goes on in the same process, the person’s turn after it', `${starts().length - startsAtBgStop} ${wv2.state}`, '0 mine');
+
+  // 멈춤 while a reply is under way and work runs in the background: both end,
+  // the reply as a stop (said once), the work with stop_task, and the turn of
+  // its own after it is stopped too.
+  await call('boards.raise', { id: w2.id, text: 'BGWAIT 30' });
+  await until('a second piece of background work', () => reports(w2.id) === 4);
+  await call('boards.raise', { id: w2.id, text: 'SLOW' });
+  const controlsAtBoth = controls().length;
+  const notesAtBoth = boardEvents.filter((e) => e.id === w2.id && e.ev.type === 'notice' && e.ev.text.startsWith('멈췄습니다')).length;
+  await call('boards.stop', { id: w2.id });
+  await untilAsync('the stopped board to wait for the person', async () => (await call('boards.view', { id: w2.id })).state === 'mine');
+  await until('the turn of its own to be stopped too', () => controls().slice(controlsAtBoth).filter((c) => c.request.subtype === 'interrupt').length === 2);
+  await new Promise((r) => setTimeout(r, 2500));
+  wv2 = await call('boards.view', { id: w2.id });
+  expect(
+    'a reply and background work stopped together: both asked, said once, still the person’s turn, same process',
+    `${controls().slice(controlsAtBoth).map((c) => c.request.subtype).join(' ')} ${boardEvents.filter((e) => e.id === w2.id && e.ev.type === 'notice' && e.ev.text.startsWith('멈췄습니다')).length - notesAtBoth} ${wv2.state} ${wv2.bg.length} ${starts().length - startsAtBgStop}`,
+    'stop_task interrupt interrupt 1 mine 0 0',
+  );
+  await call('boards.press', { id: w2.id, button: 'fold' });
+
   // J-82 (12-22 user): a Raise never moves a board, River included; a Call
   // moves it forward, and back only when the option Called goes back.
   const j = await call('boards.open', { task: 'BOARD 단계' });

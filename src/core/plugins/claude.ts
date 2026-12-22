@@ -5,7 +5,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import * as readline from 'node:readline';
 import { userEnv } from '../env';
-import type { AgentPlugin, AuthStatus, ChatControl, ChatEvent, ChatMessage, ChatOptions, ChatTools, Command, FoundTool, ModelMenu, ModelOption, ModelPick, PlanUsage, ReadOptions, SessionOptions, UsageRow, WorkOptions, WorkResult } from '../types';
+import type { AgentPlugin, AuthStatus, BgTask, ChatControl, ChatEvent, ChatMessage, ChatOptions, ChatTools, Command, FoundTool, ModelMenu, ModelOption, ModelPick, PlanUsage, ReadOptions, SessionOptions, UsageRow, WorkOptions, WorkResult } from '../types';
 import { CliAgent, compareVersions, installScript, run, usualPlaces, VERSION_RE, type Candidate } from './common';
 
 const BIN = process.platform === 'win32' ? 'claude.exe' : 'claude';
@@ -35,6 +35,16 @@ const READ_TOOLS = ['Read', 'Grep', 'Glob'];
 // The part of an MCP tool's name that names its server: characters other than
 // letters, digits, _ and - become _ (code.claude.com/docs/en/permissions,
 // "MCP tools"), so "claude.ai Example" is claude_ai_Example.
+// The work a session has left running in the background, the whole list (each
+// change gives all of it: system/background_tasks_changed, seen on 2.1.353 for
+// a shell command and an agent, 12-22). Anything unexpected reads as none.
+function bgTasks(list: unknown): BgTask[] {
+  if (!Array.isArray(list)) return [];
+  return (list as Record<string, unknown>[])
+    .filter((t) => t && typeof t.task_id === 'string')
+    .map((t) => ({ id: t.task_id as string, kind: String(t.task_type ?? ''), what: typeof t.description === 'string' ? t.description : '', since: typeof t.start_time === 'number' ? t.start_time : null }));
+}
+
 // The plan's usage rows in a /usage answer (SDKUsageReport, marked experimental:
 // anything unexpected reads as none). Weekly rows by their scope; others by their group.
 function usageRows(report: unknown): UsageRow[] | null {
@@ -420,8 +430,19 @@ export class ClaudePlugin extends CliAgent implements AgentPlugin {
   // call to the model; effortLevel from the next turn, null going back to the
   // model's own default. Checked on 2.1.353 (12-22): each answers success and
   // the process stays; a request it does not know answers an error.
+  // stop_task ends one piece of the work the session left in the background
+  // (a shell command, an agent and the commands that agent runs): it answers
+  // success, the task ends 'killed' and its notice starts a turn of the
+  // session's own at once (checked on 2.1.353, 12-22, scratch folder).
   chatControl(change: ChatControl, id: string): string {
-    const request = change.kind === 'stop' ? { subtype: 'interrupt' } : change.kind === 'model' ? { subtype: 'set_model', model: change.model ?? 'default' } : { subtype: 'apply_flag_settings', settings: { effortLevel: change.effort } };
+    const request =
+      change.kind === 'stop'
+        ? { subtype: 'interrupt' }
+        : change.kind === 'stopTask'
+          ? { subtype: 'stop_task', task_id: change.task }
+          : change.kind === 'model'
+            ? { subtype: 'set_model', model: change.model ?? 'default' }
+            : { subtype: 'apply_flag_settings', settings: { effortLevel: change.effort } };
     return `${JSON.stringify({ type: 'control_request', request_id: `${CONTROL_ID}${id}`, request })}\n`;
   }
 
@@ -449,6 +470,7 @@ export class ClaudePlugin extends CliAgent implements AgentPlugin {
       case 'system':
         if (o.subtype === 'init') return [{ type: 'started', session: String(o.session_id ?? ''), model: typeof o.model === 'string' ? o.model : null, commands: Array.isArray(o.slash_commands) ? (o.slash_commands as unknown[]).filter((x): x is string => typeof x === 'string') : [] }];
         if (o.subtype === 'compact_boundary') return [{ type: 'notice', text: '대화를 줄였습니다.' }];
+        if (o.subtype === 'background_tasks_changed') return [{ type: 'tasks', tasks: bgTasks(o.tasks) }];
         return [];
       case 'stream_event': {
         const e = o.event as { type?: string; delta?: { type?: string; text?: string } } | undefined;

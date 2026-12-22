@@ -545,6 +545,13 @@ button.ssot-total:hover { border-color: var(--muted); }
 @media (prefers-color-scheme: dark) { :root { --lead: #ff9b7a; } }
 .bpanes .immd b.lead { color: var(--lead); }
 .bpanes .immd .recline { background: color-mix(in srgb, var(--lead) 12%, transparent); box-shadow: inset 3px 0 0 var(--lead); padding: 4px 8px; margin: 2px 0; border-radius: 2px; }
+/* The work a board's session has running in the background, and since when
+   (board.ts bgEl, J-93): a quiet line with a slow dot, since nothing is asked
+   of the person. */
+.bpanes .bgwork { display: flex; align-items: center; gap: 7px; margin-top: 8px; font-size: 12.5px; color: var(--muted); }
+.bpanes .bgwork::before { content: ""; flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); animation: bgpulse 1.6s ease-in-out infinite; }
+@keyframes bgpulse { 50% { opacity: .3; } }
+@media (prefers-reduced-motion: reduce) { .bpanes .bgwork::before { animation: none; } }
 /* A title over the lines under it (board.ts leads, 12-22 user: "1번 첫줄은 좀
    강조되면 좋겠어 그럼 눈에 잘띌듯", "글 색을 좀 더 강조할 수 있으면 좋겠네"): a step
    above the heads by its size, the room above it and a rule under it. Of three

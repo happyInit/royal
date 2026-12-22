@@ -145,7 +145,17 @@ export interface AgentPlugin {
   chatControl?(change: ChatControl, id: string): string | null;
 }
 
-export type ChatControl = { kind: 'stop' } | { kind: 'model'; model: string | null } | { kind: 'effort'; effort: string | null };
+export type ChatControl = { kind: 'stop' } | { kind: 'stopTask'; task: string } | { kind: 'model'; model: string | null } | { kind: 'effort'; effort: string | null };
+
+// One piece of work a session left running in the background (a shell
+// command, an agent, a Monitor), as the agent lists it: its id, its kind, what
+// it is in the agent's words, and when it started (ms since 1970).
+export interface BgTask {
+  id: string;
+  kind: string;
+  what: string;
+  since: number | null;
+}
 
 // What a conversation loads. Everything the person chose on the first-run
 // screen is used; the agent's tools that were not chosen are left out. The
@@ -199,6 +209,9 @@ export type ChatEvent =
   | { type: 'tool'; id: string; name: string; summary: string }
   | { type: 'toolResult'; id: string; error: boolean; text: string }
   | { type: 'done'; ok: boolean; costUsd: number | null; error?: string }
+  // The work the session has running in the background now, the whole list
+  // each time. For the core only; the window never gets it.
+  | { type: 'tasks'; tasks: BgTask[] }
   | { type: 'notice'; text: string }
   // The plan's usage (/usage): its limits as numbers, and the agent's own text.
   | { type: 'usage'; rows: UsageRow[]; text: string }
