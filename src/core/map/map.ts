@@ -8,6 +8,9 @@
 //   sort (4): the program finds the lines where another item's name is
 //     written; a worker without tools decides on them, once per name in code
 //     and once per shape elsewhere (J-74 1). Only then is a line drawn.
+//     A path a route sends to a service is such a name too (길 읽기, 12-22
+//     사용자), asked on cards of its own; when the routes change, a place
+//     sorted already is asked about its paths only (paths).
 // Every line keeps its evidence (file, line, the line as it was), where it came
 // from and when it was checked. Places holding items go first, each sorted as
 // soon as it is read, so the basic map shows early (J-74 4). What the agents
@@ -15,6 +18,7 @@
 // finds and checks; an AI decides; nothing is linked because names look alike
 // alone (J-60).
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
@@ -27,11 +31,19 @@ import type { AgentPlugin, Command, WorkResult } from '../types';
 import { Follow } from './follow';
 import * as P from './prep';
 
-export type MapStep = 'browse' | 'sort';
+export type MapStep = 'browse' | 'sort' | 'paths';
 // doc: a document says · file: seen in a file · ai: an AI decided on that
-// line · shape: decided for the lines of the same shape · program: a deploy
+// line · shape: decided for the lines of the same shape · path: an AI decided
+// on a path a route sends to a service (길 읽기) · program: a deploy
 // document names the repo (the program's own links, catalog.linkDeploys).
-export type MapOrigin = 'doc' | 'file' | 'ai' | 'shape' | 'program';
+export type MapOrigin = 'doc' | 'file' | 'ai' | 'shape' | 'path' | 'program';
+
+// The routes' paths, each place's own Services, and one mark of both (routeData).
+interface RouteData {
+  paths: P.PathIndex;
+  selfOf: Map<number, Set<number>>;
+  sig: string;
+}
 
 export interface MapJob {
   source: number;
@@ -60,7 +72,7 @@ export interface MapState {
   run: { done: number; total: number };
   // The lines drawn, by where they came from; those whose other end is a
   // name in several places, none nearer (unresolved), or outside the SSOT.
-  lines: { total: number; doc: number; file: number; ai: number; shape: number; several: number; outside: number; via: number };
+  lines: { total: number; doc: number; file: number; ai: number; shape: number; path: number; several: number; outside: number; via: number };
   parts: number;
   failed: number;
   // This start by the agent's own count. ms is the runs' own time added up
@@ -150,6 +162,8 @@ const CARD_MS = 4 * 60_000;
 const BROWSE_TURNS = 45;
 const PER_CARD = 30;
 const HELD = 'map.held';
+// The mark of the routes the places were last checked against (checkPaths).
+const PATHS = 'map.paths';
 const FIRST_FAILS = 3;
 const USAGE_EVERY = 10;
 const LIST_MAX = 200;
@@ -333,6 +347,22 @@ interface NewLine {
   origin: MapOrigin;
   at: string;
   why: string;
+  // A path line: the route's path it came from (not kept; for telling overlaps).
+  path?: string;
+}
+
+// The lines a code line has already: the names they were drawn for (lower
+// case) and the items they reach, by 'file:line'.
+type Spots = Map<string, { names: Set<string>; items: Set<number> }>;
+
+// A path line says again what a line of the same code line says when that
+// line was drawn for a word of the path ('ledger-internal' of
+// '/ledger-internal/v1/…') or reaches the same item.
+function overlaps(spots: Spots, at: string, path: string, items: (number | null)[]): boolean {
+  const s = spots.get(at);
+  if (!s) return false;
+  const words = [path.toLowerCase(), ...path.toLowerCase().split('/').filter(Boolean)];
+  return words.some((w) => s.names.has(w)) || items.some((id) => id !== null && s.items.has(id));
 }
 
 export class MapWork {
@@ -370,7 +400,7 @@ export class MapWork {
     this.st = {
       running: false, held: false, blocked: null,
       places: { total: 0, config: 0, browsed: 0, sorted: 0, configBrowsed: 0, configSorted: 0 },
-      now: [], run: { done: 0, total: 0 }, lines: { total: 0, doc: 0, file: 0, ai: 0, shape: 0, several: 0, outside: 0, via: 0 }, parts: 0, failed: 0,
+      now: [], run: { done: 0, total: 0 }, lines: { total: 0, doc: 0, file: 0, ai: 0, shape: 0, path: 0, several: 0, outside: 0, via: 0 }, parts: 0, failed: 0,
       spent: { calls: 0, turns: 0, costUsd: 0, masked: 0, ms: 0, apiMs: 0, outTokens: 0, limited: 0 }, week: { start: null, now: null, resetsAt: null }, weekStop: WEEK_STOP, agent: null, model: null, atOnce: AT_ONCE,
     };
   }
@@ -380,13 +410,19 @@ export class MapWork {
   // What the map still has to do, in the order it starts it: places holding
   // items first, then the other places, each read and then sorted. A step is
   // done for a place at the version last read; a new version makes it again.
+  // A place sorted at its version whose paths the routes changed is asked
+  // about its paths (checkPaths left it waiting).
   jobs(): MapJob[] {
     const places = this.catalog.mapPlaces();
     const done = new Set((this.db.prepare("SELECT source_id, step, version FROM map_runs WHERE state = 'done'").all() as unknown as { source_id: number; step: string; version: string }[]).map((r) => `${r.source_id}:${r.step}:${r.version}`));
+    const wanted = new Set((this.db.prepare("SELECT source_id, version FROM map_runs WHERE step = 'paths' AND state = 'wanted'").all() as unknown as { source_id: number; version: string }[]).map((r) => `${r.source_id}:${r.version}`));
     const out: MapJob[] = [];
     for (const config of [true, false])
-      for (const p of places)
-        for (const step of ['browse', 'sort'] as const) if (p.config === config && !done.has(`${p.id}:${step}:${p.version}`)) out.push({ source: p.id, name: p.name, step, config });
+      for (const p of places) {
+        if (p.config !== config) continue;
+        for (const step of ['browse', 'sort'] as const) if (!done.has(`${p.id}:${step}:${p.version}`)) out.push({ source: p.id, name: p.name, step, config });
+        if (done.has(`${p.id}:sort:${p.version}`) && wanted.has(`${p.id}:${p.version}`)) out.push({ source: p.id, name: p.name, step: 'paths', config });
+      }
     return out;
   }
 
@@ -407,7 +443,7 @@ export class MapWork {
     const n = (o: string): number => by.find((x) => x.origin === o)?.n ?? 0;
     const open = this.db.prepare('SELECT sum(CASE WHEN to_count > 1 THEN 1 ELSE 0 END) AS several, sum(CASE WHEN to_count <= 1 THEN 1 ELSE 0 END) AS outside FROM map_lines WHERE to_item IS NULL').get() as unknown as { several: number | null; outside: number | null };
     this.viaPairs ??= (this.db.prepare(`SELECT count(*) AS n FROM (SELECT DISTINCT r.source_id, coalesce(l.to_item, lower(l.to_name)) FROM ${VIA_FROM} WHERE ${VIA_KEEP})`).get() as unknown as { n: number }).n;
-    this.st.lines = { total: by.reduce((a, x) => a + x.n, 0), doc: n('doc'), file: n('file'), ai: n('ai'), shape: n('shape'), several: open.several ?? 0, outside: open.outside ?? 0, via: this.viaPairs };
+    this.st.lines = { total: by.reduce((a, x) => a + x.n, 0), doc: n('doc'), file: n('file'), ai: n('ai'), shape: n('shape'), path: n('path'), several: open.several ?? 0, outside: open.outside ?? 0, via: this.viaPairs };
     this.st.parts = (this.db.prepare('SELECT count(*) AS n FROM map_parts').get() as unknown as { n: number }).n;
     this.st.now = [...this.running.values()];
     return this.st;
@@ -498,6 +534,12 @@ export class MapWork {
     // A place's own deploy items (the program's links) are self, not pointers: made first.
     await this.catalog.linkDeploys();
     this.relink();
+    // What the names may be: the items the catalog holds, which the map does
+    // not change, and the routes' paths (whose change may leave places waiting
+    // to be asked about their paths).
+    const index = P.buildIndex(this.indexRows());
+    const routes = await this.routeData(index);
+    await this.checkPaths(index, routes);
     const only = opts.sources ? new Set(opts.sources) : null;
     const jobs = this.jobs().filter((j) => !only || only.has(j.source));
     this.st.run = { done: 0, total: jobs.length };
@@ -523,7 +565,7 @@ export class MapWork {
       await this.followPackages();
       return this.state();
     }
-    this.working = this.work(agent, launch.args, jobs).finally(() => {
+    this.working = this.work(agent, launch.args, jobs, index, routes).finally(() => {
       this.working = null;
     });
     return this.state();
@@ -533,7 +575,7 @@ export class MapWork {
     return this.paused || this.st.blocked !== null;
   }
 
-  private async work(agent: AgentPlugin, args: string[], jobs: MapJob[]): Promise<void> {
+  private async work(agent: AgentPlugin, args: string[], jobs: MapJob[], index: P.NameIndex, routes: RouteData): Promise<void> {
     // Places in order (those holding items first), AT_ONCE side by side. A
     // place is sorted as soon as it is read, without waiting for the others'
     // reading (12-21 사용자: 훑자마자 선 정하기): no run stands idle between the
@@ -543,8 +585,6 @@ export class MapWork {
     for (const j of jobs) chains.set(j.source, [...(chains.get(j.source) ?? []), j]);
     const queue = [...chains.values()];
     try {
-      // What the names may be: the items the catalog holds, which the map does not change.
-      const index = P.buildIndex(this.indexRows());
       const places = new Map(this.catalog.mapPlaces().map((p) => [p.id, p]));
       let next = 0;
       const worker = async (): Promise<void> => {
@@ -557,7 +597,8 @@ export class MapWork {
             this.emit(this.state());
             try {
               if (job.step === 'browse') await this.browse(agent, args, place, index);
-              else await this.sort(agent, args, place, index);
+              else if (job.step === 'sort') await this.sort(agent, args, place, index, routes);
+              else await this.askPaths(agent, args, place, index, routes);
             } finally {
               this.running.delete(key);
               this.st.run.done++;
@@ -575,7 +616,7 @@ export class MapWork {
       this.paused = false;
       this.st.endedAt = new Date().toISOString();
       // The map is made once every place had both steps: the items inside are described then (J-64).
-      if (!this.jobs().length) this.db.prepare("INSERT INTO settings (key, value) VALUES (?, '1') ON CONFLICT (key) DO NOTHING").run(MAP_READY);
+      if (!this.jobs().some((j) => j.step !== 'paths')) this.db.prepare("INSERT INTO settings (key, value) VALUES (?, '1') ON CONFLICT (key) DO NOTHING").run(MAP_READY);
       this.emit(this.state());
     }
   }
@@ -688,6 +729,137 @@ export class MapWork {
     return this.db.prepare('SELECT i.id, i.source_id, i.part, i.kind, i.name, i.generated, s.kind AS skind, s.name AS sname FROM items i JOIN sources s ON s.id = i.source_id').all() as unknown as P.IndexRow[];
   }
 
+  // The code lines (file:line) of a place that have lines of the given origins, and what those lines are.
+  private lineSpots(source: number, origins: MapOrigin[], more: NewLine[] = []): Spots {
+    const rows = this.db.prepare(`SELECT part, line, to_name AS name, to_item AS item FROM map_lines WHERE source_id = ? AND origin IN (${origins.map(() => '?').join(', ')})`).all(source, ...origins) as unknown as { part: string; line: number; name: string; item: number | null }[];
+    const out: Spots = new Map();
+    for (const r of [...rows, ...more.map((l) => ({ part: l.part, line: l.line, name: l.name, item: l.to }))]) {
+      const k = `${r.part}:${r.line}`;
+      const s = out.get(k) ?? { names: new Set<string>(), items: new Set<number>() };
+      s.names.add(r.name.toLowerCase());
+      if (r.item !== null) s.items.add(r.item);
+      out.set(k, s);
+    }
+    return out;
+  }
+
+  // Files of the catalog's sources by (source, part), read once.
+  private async readParts(want: Map<number, Set<string>>): Promise<Map<string, string>> {
+    const out = new Map<string, string>();
+    for (const [source, parts] of want) {
+      for (const [part, buf] of await this.catalog.mapFiles(source, (p) => parts.has(p))) out.set(`${source}\t${part}`, buf.toString('utf8'));
+    }
+    return out;
+  }
+
+  // The routes' paths as names (prep.ts, 길 읽기), read by the program from the
+  // files that hold the SSOT's route items; each place's own Services (those
+  // whose selector picks the pods of a workload the place is deployed as);
+  // and one mark of all of it, which changes when either does. Only counts are logged.
+  private async routeData(index: P.NameIndex): Promise<RouteData> {
+    const t = Date.now();
+    const kinds = [...P.ROUTE_KINDS];
+    const rows = this.db
+      .prepare(`SELECT DISTINCT i.source_id, i.part, s.name AS sname FROM items i JOIN sources s ON s.id = i.source_id WHERE i.kind IN (${kinds.map(() => '?').join(', ')}) AND i.part <> ''`)
+      .all(...kinds) as unknown as { source_id: number; part: string; sname: string }[];
+    const add = (m: Map<number, Set<string>>, source: number, part: string): void => {
+      const s = m.get(source) ?? new Set<string>();
+      s.add(part);
+      m.set(source, s);
+    };
+    const where = new Map(rows.map((r) => [r.source_id, r.sname]));
+    const routeFiles = new Map<number, Set<string>>();
+    for (const r of rows) add(routeFiles, r.source_id, r.part);
+    const routes: P.RouteAt[] = [];
+    const selfOf = new Map<number, Set<number>>();
+    let paths: P.PathIndex = { prefix: new Map(), exact: new Map(), blocked: new Set() };
+    try {
+      for (const [k, text] of await this.readParts(routeFiles)) {
+        const [source, part] = [Number(k.split('\t')[0]), k.slice(k.indexOf('\t') + 1)];
+        for (const r of P.routesIn(text)) routes.push({ ...r, source, where: where.get(source) ?? '', part });
+      }
+      paths = P.buildPaths(routes, index);
+      // The Services the paths go to, and the workloads the places are deployed as.
+      const targets = new Map<number, P.Target>();
+      for (const r of [...paths.prefix.values(), ...paths.exact.values()]) for (const x of r.targets) targets.set(x.id, x);
+      const placeOf = new Map(this.catalog.mapPlaces().map((p) => [p.item, p.id]));
+      const works = (this.db
+        .prepare("SELECT l.from_item, t.id, t.source_id, t.part, t.kind, t.name FROM links l JOIN items t ON t.id = l.to_item WHERE l.kind = 'deployed-as' AND l.evidence IN ('repo', 'image') AND t.part <> ''")
+        .all() as unknown as { from_item: number; id: number; source_id: number; part: string; kind: string; name: string }[]).filter((w) => placeOf.has(w.from_item));
+      const files = new Map<number, Set<string>>();
+      for (const x of targets.values()) add(files, x.source, x.part);
+      for (const w of works) add(files, w.source_id, w.part);
+      const objects = new Map<string, P.K8sObject[]>();
+      for (const [k, text] of await this.readParts(files)) objects.set(k, P.k8sObjects(text));
+      const objectOf = (source: number, part: string, item: { kind: string; name: string }): P.K8sObject | undefined => objects.get(`${source}\t${part}`)?.find((o) => P.sameObject(item, o));
+      const services = [...targets.values()].map((x) => ({ id: x.id, o: objectOf(x.source, x.part, x) })).filter((s) => s.o?.selector);
+      for (const w of works) {
+        const o = objectOf(w.source_id, w.part, w);
+        if (!o?.labels) continue;
+        const place = placeOf.get(w.from_item)!;
+        for (const s of services) {
+          if (!P.picks(s.o!, o)) continue;
+          const set = selfOf.get(place) ?? new Set<number>();
+          set.add(s.id);
+          selfOf.set(place, set);
+        }
+      }
+    } catch (e) {
+      console.error(`[map] reading routes failed: ${(e as Error).message.slice(0, 80)}`);
+    }
+    const key = (x: P.Target): string => `${x.where}:${x.part}:${x.kind}:${x.name}`;
+    const byId = new Map<number, P.Target>();
+    for (const r of [...paths.prefix.values(), ...paths.exact.values()]) for (const x of r.targets) byId.set(x.id, x);
+    const mark = [
+      ...[...paths.prefix.values()].map((r) => `p ${r.path} ${r.hosts.join(',')} ${r.targets.map(key).sort().join(' ')}`),
+      ...[...paths.exact.values()].map((r) => `e ${r.path} ${r.hosts.join(',')} ${r.targets.map(key).sort().join(' ')}`),
+      ...[...paths.blocked].map((p) => `b ${p}`),
+      ...[...selfOf].map(([place, ids]) => `s ${place} ${[...ids].map((id) => key(byId.get(id)!)).sort().join(' ')}`),
+    ].sort();
+    const sig = createHash('sha1').update(mark.join('\n')).digest('hex').slice(0, 16);
+    console.error(`[map] routes read: ${routes.length} rules in ${rows.length} files, ${paths.prefix.size + paths.exact.size} paths used, ${paths.blocked.size} shared, ${selfOf.size} places with their own services, ${Date.now() - t} ms`);
+    return { paths, selfOf, sig };
+  }
+
+  // When the routes changed since the places were last asked about their
+  // paths (a new route, a service gone, a place's own services), the places
+  // sorted at their version whose path units are not the ones last asked
+  // about wait for a 'paths' step: those units only are asked again, and the
+  // place's other lines stay as they are (12-22 사용자: 새 길 후보만 묻기).
+  private async checkPaths(index: P.NameIndex, routes: RouteData): Promise<void> {
+    const had = (this.db.prepare('SELECT value FROM settings WHERE key = ?').get(PATHS) as { value: string } | undefined)?.value;
+    if (had === routes.sig) return;
+    const t = Date.now();
+    const last = new Map<number, { version: string; sig: string }>();
+    for (const r of this.db.prepare("SELECT source_id, version, notes FROM map_runs WHERE step IN ('sort', 'paths') AND state = 'done' ORDER BY id").all() as unknown as { source_id: number; version: string; notes: string | null }[]) {
+      let sig = '';
+      try {
+        sig = String((JSON.parse(r.notes ?? '{}') as { pathsSig?: unknown }).pathsSig ?? '');
+      } catch {
+        // notes that do not read: no paths asked
+      }
+      last.set(r.source_id, { version: r.version, sig });
+    }
+    let scanned = 0;
+    let wanted = 0;
+    for (const p of this.catalog.mapPlaces()) {
+      const l = last.get(p.id);
+      // Not sorted at its version yet: its sorting asks about its paths.
+      if (!l || l.version !== p.version) continue;
+      const f = P.prepare(null, await this.catalog.mapFiles(p.id), this.parts(p.id), this.items(p.id));
+      const { cands } = P.scan(f.texts, f.ranges, index, this.selfNames(p), routes.paths, routes.selfOf.get(p.id));
+      scanned++;
+      if (P.pathsSig(P.units(cands, f.texts, f.ranges)) === l.sig) continue;
+      inTx(this.db, () => {
+        this.db.prepare("DELETE FROM map_runs WHERE source_id = ? AND step = 'paths' AND state = 'wanted'").run(p.id);
+        this.db.prepare("INSERT INTO map_runs (source_id, step, version, started_at, state) VALUES (?, 'paths', ?, ?, 'wanted')").run(p.id, p.version, new Date().toISOString());
+      });
+      wanted++;
+    }
+    this.db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value').run(PATHS, routes.sig);
+    console.error(`[map] paths checked: ${scanned} places, ${wanted} to ask about their paths, ${Date.now() - t} ms`);
+  }
+
   // A place names itself, and the deploy items a deploy document says run it (self, not a pointer).
   private selfNames(place: Place): Set<string> {
     const rows = this.db
@@ -791,95 +963,151 @@ export class MapWork {
 
   // ---- Step 4: the program's candidates, decided by a worker.
 
-  private async sort(agent: AgentPlugin, args: string[], place: Place, index: P.NameIndex): Promise<void> {
+  private async sort(agent: AgentPlugin, args: string[], place: Place, index: P.NameIndex, routes: RouteData): Promise<void> {
     const run = this.openRun(place, 'sort');
     try {
       const f = P.prepare(null, await this.catalog.mapFiles(place.id), this.parts(place.id), this.items(place.id));
       this.st.spent.masked += f.stats.masked;
-      const { cands, stats } = P.scan(f.texts, f.ranges, index, this.selfNames(place));
+      const { cands, stats } = P.scan(f.texts, f.ranges, index, this.selfNames(place), routes.paths, routes.selfOf.get(place.id));
       const us = P.units(cands, f.texts, f.ranges);
-      const instructions = bundleText(this.texts.sort);
-      if (!instructions) throw new Error('no map instructions in the bundles');
-      const summary = this.summaryOf(place);
-      const decided = new Map<P.Unit, { d: Decision; shown: P.Target[] }>();
-      let failedCards = 0;
-      const cards: P.Unit[][] = [];
-      for (let k = 0; k < us.length; k += PER_CARD) cards.push(us.slice(k, k + PER_CARD));
-      // One card asked once: its decisions kept, or false when the answer could not be read.
-      const decide = async (list: P.Unit[]): Promise<boolean> => {
-        if (this.stopped()) return false;
-        const card = this.card(place, summary, list, f.texts);
-        try {
-          const cmd = await agent.workCommand!({ cwd: this.workDir, modelArgs: args, instructions });
-          const { r } = await this.ask(agent, cmd, card.text, CARD_MS, run);
-          if (!r.ok) throw new Error(failKind(r));
-          if (pastUnits(r.text, list.length)) throw new Error('keyed past the units');
-          const got = parseDecisions(r.text, list.length);
-          if (!got.size) throw new Error('no decisions in the answer');
-          list.forEach((u, k) => {
-            const d = got.get(k + 1);
-            if (d) decided.set(u, { d, shown: card.shown[k]! });
-          });
-          return true;
-        } catch (e) {
-          console.error(`[map] a card failed (${list.length}): ${(e as Error).message.slice(0, 80)}`);
-          return false;
-        }
-      };
-      await Promise.all(
-        cards.map(async (list) => {
-          if (await decide(list)) return;
-          // An answer that could not be read is asked again in two halves (shorter answers).
-          const half = Math.ceil(list.length / 2);
-          const halves = list.length > 1 ? [list.slice(0, half), list.slice(half)] : [list];
-          if ((await Promise.all(halves.map(decide))).some((ok) => !ok)) failedCards++;
-        }),
-      );
+      const { decided, cards, failedCards } = await this.decideUnits(agent, args, place, f, us, run);
       if (this.stopped() && decided.size < us.length) throw new Error('stopped');
-      const now = new Date().toISOString();
-      const lines: NewLine[] = [];
-      const count = { yes: 0, no: 0, unsure: 0 };
-      for (const [u, { d, shown }] of decided) {
-        count[d.v]++;
-        if (d.v !== 'yes') continue;
-        const line = (m: P.Member, t: P.Target | null, n: number, origin: MapOrigin, why = d.why): void => {
-          lines.push({
-            from: P.containing(f.ranges.get(m.file), m.line)?.id ?? place.item,
-            to: t?.id ?? null, name: m.name, count: t ? 0 : n, rel: d.rel || '가리킴', part: m.file, line: m.line,
-            quote: (f.texts.get(m.file)?.split('\n')[m.line - 1] ?? '').trim().slice(0, 300), origin, at: d.at, why,
-          });
-        };
-        const chosen = typeof d.to === 'number' ? shown[d.to - 1] : undefined;
-        if (u.type === 'name') {
-          const ex = u.examples[d.ex - 1] ?? u.examples[0]!;
-          line(ex, chosen ?? null, ex.targets.length, 'ai');
-        } else {
-          // A line decided by its shape reaches no farther than the example's
-          // own pointer did: an example pointing inside this repo does not
-          // carry its members to a same-named item in another source.
-          const ex = u.examples[d.ex - 1] ?? u.examples[0]!;
-          const far = chosen ? P.nearness(place.id, u.examples[0]!.file, chosen)[0] : 2;
-          for (const m of u.members) {
-            const ts = (chosen ? m.targets.filter((t) => t.kind === chosen.kind) : m.targets).filter((t) => far === 2 || P.nearness(place.id, m.file, t)[0] < 2);
-            const t = ts.length ? P.nearest(place.id, m.file, ts) : null;
-            const own = u.examples.includes(m);
-            line(m, t, ts.length, own ? 'ai' : 'shape', own ? d.why : `같은 모양 · 보기 ${ex.file}:${ex.line}`);
-          }
-        }
-      }
+      const { lines, count } = this.linesOf(place, f, decided);
+      // A path line saying again what a line of the same code line says: left out.
+      const spots = this.lineSpots(place.id, ['doc', 'file'], lines.filter((l) => l.origin !== 'path'));
       inTx(this.db, () => {
-        this.db.prepare("DELETE FROM map_lines WHERE source_id = ? AND origin IN ('ai', 'shape')").run(place.id);
-        this.insert(place, lines, now);
+        this.db.prepare("DELETE FROM map_lines WHERE source_id = ? AND origin IN ('ai', 'shape', 'path')").run(place.id);
+        this.insert(place, lines.filter((l) => !l.path || !overlaps(spots, `${l.part}:${l.line}`, l.path, [l.to])), new Date().toISOString());
+        // Its paths were asked about with the rest.
+        this.db.prepare("DELETE FROM map_runs WHERE source_id = ? AND step = 'paths' AND state = 'wanted'").run(place.id);
       });
-      this.closeRun(run, failedCards === cards.length && cards.length > 0 ? 'failed' : 'done', {
+      this.closeRun(run, failedCards === cards && cards > 0 ? 'failed' : 'done', {
         asked: us.length, ...count, masked: f.stats.masked,
-        notes: { candidates: stats, units: { name: us.filter((u) => u.type === 'name').length, shape: us.filter((u) => u.type === 'shape').length }, cards: cards.length, failedCards },
-        error: failedCards ? `${failedCards} of ${cards.length} cards failed` : undefined,
+        notes: {
+          candidates: stats,
+          units: { name: us.filter((u) => u.type === 'name' && !u.path).length, shape: us.filter((u) => u.type === 'shape' && !u.path).length, path: us.filter((u) => u.path).length },
+          cards, failedCards, pathsSig: P.pathsSig(us),
+        },
+        error: failedCards ? `${failedCards} of ${cards} cards failed` : undefined,
       });
     } catch (e) {
       this.closeRun(run, 'failed', { error: (e as Error).message.slice(0, 80) });
       console.error(`[map] sorting a place failed: ${(e as Error).message.slice(0, 80)}`);
     }
+  }
+
+  // A place sorted already, asked about its paths only (the routes changed
+  // since): its path lines are made again, and every other line of it stays
+  // as it was decided (asking again changes answers: 12-22 시험).
+  private async askPaths(agent: AgentPlugin, args: string[], place: Place, index: P.NameIndex, routes: RouteData): Promise<void> {
+    const run = this.openRun(place, 'paths');
+    try {
+      const f = P.prepare(null, await this.catalog.mapFiles(place.id), this.parts(place.id), this.items(place.id));
+      this.st.spent.masked += f.stats.masked;
+      const { cands, stats } = P.scan(f.texts, f.ranges, index, this.selfNames(place), routes.paths, routes.selfOf.get(place.id));
+      // The mark is of every path unit (as checkPaths sees it); a path whose
+      // code line says the same in a line already is not asked about.
+      const sig = P.pathsSig(P.units(cands, f.texts, f.ranges));
+      const spots = this.lineSpots(place.id, ['doc', 'file', 'ai', 'shape']);
+      const open = cands.map((c) => ({ ...c, names: c.names.filter((n) => !n.route || !overlaps(spots, `${c.file}:${c.line}`, n.name, n.targets.map((t) => t.id))) }));
+      const us = P.units(open, f.texts, f.ranges).filter((u) => u.path);
+      const { decided, cards, failedCards } = us.length ? await this.decideUnits(agent, args, place, f, us, run) : { decided: new Map<P.Unit, { d: Decision; shown: P.Target[] }>(), cards: 0, failedCards: 0 };
+      if (this.stopped() && decided.size < us.length) throw new Error('stopped');
+      const { lines, count } = this.linesOf(place, f, decided);
+      inTx(this.db, () => {
+        this.db.prepare("DELETE FROM map_lines WHERE source_id = ? AND origin = 'path'").run(place.id);
+        this.insert(place, lines.filter((l) => !l.path || !overlaps(spots, `${l.part}:${l.line}`, l.path, [l.to])), new Date().toISOString());
+        this.db.prepare("DELETE FROM map_runs WHERE source_id = ? AND step = 'paths' AND state = 'wanted'").run(place.id);
+      });
+      this.closeRun(run, failedCards === cards && cards > 0 ? 'failed' : 'done', {
+        asked: us.length, ...count, masked: f.stats.masked,
+        notes: { candidates: stats, units: { path: us.length }, cards, failedCards, pathsSig: sig },
+        error: failedCards ? `${failedCards} of ${cards} cards failed` : undefined,
+      });
+    } catch (e) {
+      this.closeRun(run, 'failed', { error: (e as Error).message.slice(0, 80) });
+      console.error(`[map] asking a place about its paths failed: ${(e as Error).message.slice(0, 80)}`);
+    }
+  }
+
+  // The units asked PER_CARD at a time, names and paths never on one card
+  // (12-22 사용자: 길 후보는 이름 후보와 섞어 묻지 않는다). An answer that
+  // could not be read is asked again in two halves (shorter answers).
+  private async decideUnits(agent: AgentPlugin, args: string[], place: Place, f: { texts: Map<string, string> }, us: P.Unit[], run: number): Promise<{ decided: Map<P.Unit, { d: Decision; shown: P.Target[] }>; cards: number; failedCards: number }> {
+    const instructions = bundleText(this.texts.sort);
+    if (!instructions) throw new Error('no map instructions in the bundles');
+    const summary = this.summaryOf(place);
+    const decided = new Map<P.Unit, { d: Decision; shown: P.Target[] }>();
+    let failedCards = 0;
+    const cards: P.Unit[][] = [];
+    for (const group of [us.filter((u) => !u.path), us.filter((u) => u.path)]) for (let k = 0; k < group.length; k += PER_CARD) cards.push(group.slice(k, k + PER_CARD));
+    // One card asked once: its decisions kept, or false when the answer could not be read.
+    const decide = async (list: P.Unit[]): Promise<boolean> => {
+      if (this.stopped()) return false;
+      const card = this.card(place, summary, list, f.texts);
+      try {
+        const cmd = await agent.workCommand!({ cwd: this.workDir, modelArgs: args, instructions });
+        const { r } = await this.ask(agent, cmd, card.text, CARD_MS, run);
+        if (!r.ok) throw new Error(failKind(r));
+        if (pastUnits(r.text, list.length)) throw new Error('keyed past the units');
+        const got = parseDecisions(r.text, list.length);
+        if (!got.size) throw new Error('no decisions in the answer');
+        list.forEach((u, k) => {
+          const d = got.get(k + 1);
+          if (d) decided.set(u, { d, shown: card.shown[k]! });
+        });
+        return true;
+      } catch (e) {
+        console.error(`[map] a card failed (${list.length}): ${(e as Error).message.slice(0, 80)}`);
+        return false;
+      }
+    };
+    await Promise.all(
+      cards.map(async (list) => {
+        if (await decide(list)) return;
+        const half = Math.ceil(list.length / 2);
+        const halves = list.length > 1 ? [list.slice(0, half), list.slice(half)] : [list];
+        if ((await Promise.all(halves.map(decide))).some((ok) => !ok)) failedCards++;
+      }),
+    );
+    return { decided, cards: cards.length, failedCards };
+  }
+
+  // The lines the units decided to point make. A path's line names the
+  // service its route sends to (the path stays in the line's quote).
+  private linesOf(place: Place, f: { texts: Map<string, string>; ranges: Map<string, P.Range[]> }, decided: Map<P.Unit, { d: Decision; shown: P.Target[] }>): { lines: NewLine[]; count: { yes: number; no: number; unsure: number } } {
+    const lines: NewLine[] = [];
+    const count = { yes: 0, no: 0, unsure: 0 };
+    for (const [u, { d, shown }] of decided) {
+      count[d.v]++;
+      if (d.v !== 'yes') continue;
+      const line = (m: P.Member, t: P.Target | null, n: number, origin: MapOrigin, why = d.why): void => {
+        lines.push({
+          from: P.containing(f.ranges.get(m.file), m.line)?.id ?? place.item,
+          to: t?.id ?? null, name: m.route ? (m.targets[0]?.name ?? m.name).split('/').pop()! : m.name, count: t ? 0 : n, rel: d.rel || '가리킴', part: m.file, line: m.line,
+          quote: (f.texts.get(m.file)?.split('\n')[m.line - 1] ?? '').trim().slice(0, 300), origin, at: d.at, why,
+          ...(m.route ? { path: m.name } : {}),
+        });
+      };
+      const chosen = typeof d.to === 'number' ? shown[d.to - 1] : undefined;
+      if (u.type === 'name') {
+        const ex = u.examples[d.ex - 1] ?? u.examples[0]!;
+        line(ex, chosen ?? null, ex.targets.length, u.path ? 'path' : 'ai');
+      } else {
+        // A line decided by its shape reaches no farther than the example's
+        // own pointer did: an example pointing inside this repo does not
+        // carry its members to a same-named item in another source.
+        const ex = u.examples[d.ex - 1] ?? u.examples[0]!;
+        const far = chosen ? P.nearness(place.id, u.examples[0]!.file, chosen)[0] : 2;
+        for (const m of u.members) {
+          const ts = (chosen ? m.targets.filter((t) => t.kind === chosen.kind) : m.targets).filter((t) => far === 2 || P.nearness(place.id, m.file, t)[0] < 2);
+          const t = ts.length ? P.nearest(place.id, m.file, ts) : null;
+          const own = u.examples.includes(m);
+          line(m, t, ts.length, u.path ? 'path' : own ? 'ai' : 'shape', own ? d.why : `같은 모양 · 보기 ${ex.file}:${ex.line}`);
+        }
+      }
+    }
+    return { lines, count };
   }
 
   // One card: each unit with its examples (the line and the lines around it)
@@ -895,6 +1123,8 @@ export class MapWork {
       // Units by number, their examples by letter: an answer keyed by example shows as one.
       out.push(u.type === 'name' ? `## 묶음 ${k + 1} · 이름 묶음: '${ex1.name}' (${u.members.length}곳)` : `## 묶음 ${k + 1} · 설정의 모양 묶음 (${u.members.length}곳)`);
       out.push(`상대 후보(보기 가의 이름 '${ex1.name}'): ${ts.slice(0, 6).map((t, j) => `(${j + 1}) ${label(t)}`).join(' · ')}${ts.length > 6 ? ` 외 ${ts.length - 6}곳` : ''}`);
+      const r = ex1.route;
+      if (r) out.push(`길 '${ex1.name}': ${r.kind} ${r.name} [${r.where}: ${r.part}:${r.line}]이 이 길을 '${r.dest}'로 보낸다.`);
       u.examples.forEach((m, j) => {
         out.push(`보기 ${EXAMPLE[j]}: ${m.file}:${m.line}${u.type === 'shape' && j > 0 ? ` (이름 '${m.name}')` : ''}`, ...P.around(texts.get(m.file), m.line, j === 0 ? 2 : 1));
       });

@@ -7,8 +7,10 @@
 // line that is not there) and says '가리킨다' to every sorting entry. It writes
 // down each run's arguments, folder, what the folder held and what it was
 // handed. Then two package repos, one importing the other, and the code repo
-// importing them: what it may call through them (지도 ㉠). Nothing goes over
-// the network.
+// importing them: what it may call through them (지도 ㉠). Then routes that
+// send paths to services, and the code repo writing paths: which are
+// candidates, and a route added later asks the code repo about its paths
+// only (길 읽기). Nothing goes over the network.
 import { spawn, execFileSync } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { createRequire } from 'node:module';
@@ -291,6 +293,65 @@ try {
   const ps = await call('map.state');
   expect('counted apart from the lines (pairs of a place and what it may call)', ps.lines.via, 5);
   expect('following needs no AI: the core says only counts', /\[map\] packages followed: \d+ places scanned, \d+ import lines, \d+ files reached/.test(log), true);
+
+  // Paths (길 읽기): a route sends a path to a service, so a path written in
+  // code is a candidate for that service, asked on cards of its own.
+  const rule = (p, host) => `    - match:\n        - uri:\n            prefix: ${p}\n      route:\n        - destination:\n            host: ${host}\n`;
+  const routes = (more = '') =>
+    'apiVersion: networking.istio.io/v1\nkind: VirtualService\nmetadata:\n  name: api-routes\n  namespace: shop\nspec:\n  hosts:\n    - api.example.invalid\n  http:\n' +
+    rule('/ledger-internal', 'ledger-api') + rule('/shared/v1', 'audit-api') + rule('/shared/v1/', 'notice-api') + rule('/shared', 'fx-api') + rule('/rates', 'fx-api') + rule('/notice-api', 'notice-api') + rule('/me-api', 'svc-a-internal') + more +
+    '---\napiVersion: networking.istio.io/v1\nkind: VirtualService\nmetadata:\n  name: pay-internal\n  namespace: shop\nspec:\n  http:\n' + rule('/pay-internal', 'payments-api');
+  writeFileSync(join(ops, 'apps/routes.yaml'), routes());
+  // svc-a's own Service picks its pods (selector app: svc-a).
+  writeFileSync(join(ops, 'apps/svc-a.yaml'), 'apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: svc-a\nspec:\n  template:\n    metadata:\n      labels:\n        app: svc-a\n    spec:\n      containers:\n        - name: app\n          image: registry.example.invalid/team/svc-a:1.0\n---\napiVersion: v1\nkind: Service\nmetadata:\n  name: svc-a\nspec:\n  ports:\n    - port: 80\n---\napiVersion: v1\nkind: Service\nmetadata:\n  name: svc-a-internal\nspec:\n  selector:\n    app: svc-a\n  ports:\n    - port: 80\n');
+  git(ops, 'add', '-A');
+  git(ops, 'commit', '-q', '-m', 'routes');
+  writeFileSync(join(svc, 'src/paths.ts'), [
+    "export const entries = '/ledger-internal/v1/entries';",
+    "export const full = 'https://api.example.invalid/ledger-internal/v2/sums';",
+    "export const shared = '/shared/v1/items';",
+    'export const tail = (id: string) => `/groups/${id}/rates/today`;',
+    "export const elsewhere = 'https://other.example.invalid/rates/today';",
+    "export const mine = '/me-api/v1/profile';",
+    "export const named = '/notice-api/v1/send';",
+    "export const later = '/audit/v1/log';",
+    "export const both = ['payments-api', '/rates/today'];",
+    "export const pay = '/pay-internal/v1/charge';",
+    '',
+  ].join('\n'));
+  git(svc, 'add', '-A');
+  git(svc, 'commit', '-q', '-m', 'calls by path');
+  await call('ssot.readAll');
+  const runsNow = () => readFileSync(join(rec, 'runs'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  const before = runsNow().length;
+  expect('the run with the routes ends done', (await call('map.run', { press: true })).ended, 'done');
+  const svcCards = runsNow().slice(before).filter((r) => r.input.startsWith('# 가려낼 것: svc-a\n')).map((r) => r.input);
+  const pathUnits = svcCards.flatMap((c) => [...c.matchAll(/이름 묶음: '(\/[^']*)'/g)].map((m) => m[1]));
+  expect('a path the routes send to a service is a candidate; not a path under a shared one (no falling to a shorter one), the tail of a path made around a value, an address of another host, a path to the place\'s own Service, nor a path whose word names the same service', pathUnits.sort(), ['/ledger-internal', '/pay-internal', '/rates']);
+  expect('the card says which route sends the path where', svcCards.some((c) => /길 '\/ledger-internal': VirtualService api-routes \[gitops: apps\/routes\.yaml:\d+\]이 이 길을 'ledger-api'로 보낸다\./.test(c)), true);
+  expect('paths are asked on cards of their own', svcCards.filter((c) => c.includes("이름 묶음: '/")).every((c) => [...c.matchAll(/^## 묶음 \d+ · (.*)$/gm)].every((m) => m[1].startsWith("이름 묶음: '/"))), true);
+  const sa = await call('map.item', { id: place.id });
+  expect('a path line names the service its route sends to and keeps the line as it was; a name of another word on its line does not stop it, a line drawn for a word of the path does', sa.out.filter((l) => l.origin === 'path').map((l) => `${l.other?.kind} ${l.other?.name} ${l.name} ${l.evidence.quote.trim()}`).sort(), [
+    "Service fx-api fx-api export const both = ['payments-api', '/rates/today'];",
+    "Service ledger-api ledger-api export const entries = '/ledger-internal/v1/entries';",
+  ]);
+  expect('the line drawn for the word of the path stays', sa.out.some((l) => l.origin === 'ai' && l.name === 'pay-internal' && l.other?.kind === 'VirtualService'), true);
+  const kept = sa.out.filter((l) => l.origin === 'ai' || l.origin === 'shape').map((l) => l.id).sort();
+  // A new route for a path svc-a's code writes already: only its paths are asked again.
+  writeFileSync(join(ops, 'apps/routes.yaml'), routes(rule('/audit', 'audit-api')));
+  git(ops, 'add', '-A');
+  git(ops, 'commit', '-q', '-m', 'one more route');
+  await call('ssot.readAll');
+  const mark = runsNow().length;
+  expect('the run after the route ends done', (await call('map.run', { press: true })).ended, 'done');
+  expect('the routes changed: the place sorted already waits for its paths, nothing else of it', /\[map\] paths checked: \d+ places, 1 to ask about their paths/.test(log), true);
+  const again = runsNow().slice(mark).filter((r) => r.input.startsWith('# 가려낼 것: svc-a\n')).map((r) => r.input);
+  expect('svc-a is asked about its paths only, not one its line says in a line already', again.flatMap((c) => [...c.matchAll(/^## 묶음 \d+ · (.*)$/gm)].map((m) => m[1])).sort(), ["이름 묶음: '/audit' (1곳)", "이름 묶음: '/ledger-internal' (2곳)", "이름 묶음: '/rates' (1곳)"]);
+  const sb = await call('map.item', { id: place.id });
+  expect('its other lines stay as they were decided (the same lines, not made again)', `${kept.length > 0} ${JSON.stringify(sb.out.filter((l) => l.origin === 'ai' || l.origin === 'shape').map((l) => l.id).sort()) === JSON.stringify(kept)}`, 'true true');
+  expect('its path lines are made again', sb.out.filter((l) => l.origin === 'path').map((l) => `${l.other?.kind} ${l.other?.name}`).sort(), ['Service audit-api', 'Service fx-api', 'Service ledger-api']);
+  expect('path lines are counted apart', (await call('map.state')).lines.path >= 2, true);
+  expect('the routes are read by the program: the core says only counts', /\[map\] routes read: \d+ rules in \d+ files, \d+ paths used, \d+ shared, \d+ places with their own services/.test(log), true);
   void opsId;
   void svcId;
 } catch (e) {

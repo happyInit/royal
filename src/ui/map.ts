@@ -54,11 +54,11 @@ function progress(s: MapState): HTMLDivElement {
   const l = s.lines;
   const parts = [
     `${W.map} · 레포 ${n(p.browsed)}/${n(p.total)} 훑음 · 가려냄 ${n(p.sorted)}/${n(p.total)}`,
-    `선 ${n(l.total)}(${W.origin.doc} ${n(l.doc)} · ${W.origin.file} ${n(l.file)} · ${W.origin.ai} ${n(l.ai)} · ${W.origin.shape} ${n(l.shape)})`,
+    `선 ${n(l.total)}(${W.origin.doc} ${n(l.doc)} · ${W.origin.file} ${n(l.file)} · ${W.origin.ai} ${n(l.ai)} · ${W.origin.shape} ${n(l.shape)}${l.path ? ` · ${W.origin.path} ${n(l.path)}` : ''})`,
     `짜임 ${n(s.parts)}`,
   ];
   if (l.via) parts.splice(2, 0, `${W.via} ${n(l.via)}`);
-  if (s.running) parts.push(`도는 중 ${n(s.run.done)}/${n(s.run.total)}: ${s.now.map((x) => `${x.name}(${x.step === 'browse' ? '훑기' : '가려내기'})`).join(', ') || '준비'}`);
+  if (s.running) parts.push(`도는 중 ${n(s.run.done)}/${n(s.run.total)}: ${s.now.map((x) => `${x.name}(${x.step === 'browse' ? '훑기' : x.step === 'paths' ? W.pathStep : '가려내기'})`).join(', ') || '준비'}`);
   line.append(el('span', 'mapnum', parts.join(' · ')));
   if (s.blocked) line.append(el('div', 'mapwarn', s.blocked));
   return line;
