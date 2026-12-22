@@ -758,6 +758,9 @@ if (smokeShot) {
 }
 // The smoke check runs on a throwaway profile so it never touches real settings.
 if (smokeShot && process.env.ROYAL_SMOKE_DATA) app.setPath('userData', process.env.ROYAL_SMOKE_DATA);
+// Another data folder by hand (ROYAL_USER_DATA, an absolute path): a trial of the
+// packaged app, or a run that must not touch the folder in use. Unset, nothing changes.
+else if (process.env.ROYAL_USER_DATA) app.setPath('userData', process.env.ROYAL_USER_DATA);
 const ICON = path.join(__dirname, '..', 'ui', 'royal-icon.png');
 
 app.whenReady().then(() => {

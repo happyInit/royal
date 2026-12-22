@@ -10,7 +10,21 @@
     "typecheck": "tsc --noEmit -p .",
     "start": "node build.mjs && electron .",
     "smoke": "node build.mjs && electron . --smoke-shot",
+    "package": "node build.mjs && electron-forge package",
     "scan": "node tools/leak-scan.mjs --staged"
+  },
+  "config": {
+    "forge": {
+      "packagerConfig": {
+        "name": "Royal",
+        "executableName": "Royal",
+        "asar": false,
+        "ignore": [
+          "^/(src|tools|assets|bundles|out)(/|$)",
+          "^/(\\.githooks|\\.gitignore|README\\.md|build\\.mjs|tsconfig\\.json|package-lock\\.json)$"
+        ]
+      }
+    }
   },
   "dependencies": {
     "@aws-sdk/client-resource-explorer-2": "3.1194.0",
@@ -23,6 +37,7 @@
     "yaml": "2.9.1"
   },
   "devDependencies": {
+    "@electron-forge/cli": "8.1.2",
     "@electron/rebuild": "4.2.1",
     "@types/node": "26.6.12",
     "electron": "45.8.2",
