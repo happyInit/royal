@@ -7,6 +7,12 @@
 // List format: one entry per line. "# ..." is a comment. "re:<pattern>" is a
 // case-insensitive regular expression; any other line is a case-insensitive
 // literal. A few common secret patterns are always checked.
+// A list made from the Royal map (tools/scan-list.mjs, a few thousand rules) is
+// read the same way. Each rule's text gives a piece every match of it must hold
+// ('internal' for ledger[-_.]?internal); all the pieces are looked for in one
+// pass over a line (Aho-Corasick), and only the rules whose piece is there are
+// tried on it, with the rules that give no piece. The findings are the same as
+// trying every rule on every line (tools/leak-scan-check.mjs compares them).
 //
 // Modes:
 //   --staged          staged files, their paths and the author identity (pre-commit)
@@ -55,30 +61,147 @@ function loadRules() {
   } catch (e) {
     fail(`cannot read the scan list (${e.message})`);
   }
-  const rules = BUILT_IN.map(([name, re]) => ({ name, re }));
-  let count = 0;
+  const list = [];
   text.split(/\r?\n/).forEach((raw, i) => {
     const line = raw.trim();
     if (!line || line.startsWith('#')) return;
-    count++;
     const source = line.startsWith('re:') ? line.slice(3) : escapeRe(line);
     try {
-      rules.push({ name: `list line ${i + 1}`, re: new RegExp(source, 'i') });
+      list.push({ name: `list line ${i + 1}`, re: new RegExp(source, 'i'), source });
     } catch (e) {
       fail(`bad pattern on list line ${i + 1}: ${e.message}`);
     }
   });
-  if (count === 0) fail('the scan list has no entries');
-  return rules;
+  if (list.length === 0) fail('the scan list has no entries');
+  return list;
 }
 
-const rules = loadRules();
+// The piece of plain text every match of a case-insensitive pattern holds,
+// lowercase: the longest run of plain characters, leaving out what is optional
+// (? * {0,}), a class, an escape such as \d and a lookaround at either end.
+// null when there is no run of 3 or more, or the pattern has a group or an
+// alternative this reading does not follow: such a rule is tried on every line.
+function mustHold(source) {
+  const s = source.replace(/^\(\?<[!=](?:\[(?:\\.|[^\]])*\]|\\.|[^()[\]\\])*\)/, '').replace(/\(\?[!=](?:\[(?:\\.|[^\]])*\]|\\.|[^()[\]\\])*\)$/, '');
+  if (/[()|]/.test(s.replace(/\\./g, '').replace(/\[(?:\\.|[^\]])*\]/g, ''))) return null;
+  const runs = [];
+  let run = '';
+  const cut = () => {
+    if (run) runs.push(run);
+    run = '';
+  };
+  for (let i = 0; i < s.length; i++) {
+    let atom = null; // a plain character, or null for anything else
+    let end = i;
+    const c = s[i];
+    if (c === '\\') {
+      const n = s[i + 1];
+      if (n === undefined) return null;
+      end = i + 1;
+      atom = /[A-Za-z0-9]/.test(n) ? null : n;
+    } else if (c === '[') {
+      let j = i + 1;
+      while (j < s.length && s[j] !== ']') j += s[j] === '\\' ? 2 : 1;
+      if (j >= s.length) return null;
+      end = j;
+    } else if ('?*+{'.includes(c)) {
+      return null; // a quantifier this reading did not place
+    } else if (!'.^$'.includes(c)) {
+      atom = c;
+    }
+    const q = s[end + 1];
+    let optional = q === '?' || q === '*';
+    let more = q === '+';
+    let skip = optional || more ? 1 : 0;
+    if (q === '{') {
+      const m = /^\{(\d+)(,\d*)?\}/.exec(s.slice(end + 1));
+      if (!m) return null;
+      optional = Number(m[1]) === 0;
+      more = !optional;
+      skip = m[0].length;
+    }
+    if (skip && s[end + 1 + skip] === '?') skip++; // lazy
+    if (atom === null || optional) cut();
+    else {
+      run += atom;
+      if (more) cut();
+    }
+    i = end + skip;
+  }
+  cut();
+  const best = runs.sort((a, b) => b.length - a.length)[0] ?? '';
+  return best.length >= 3 ? best.toLowerCase() : null;
+}
+
+// Many pieces of text looked for in one pass (Aho-Corasick): the ids of those in a text.
+function automaton(words) {
+  const next = [new Map()];
+  const fail = [0];
+  const out = [[]];
+  words.forEach((w, id) => {
+    let st = 0;
+    for (let k = 0; k < w.length; k++) {
+      const c = w.charCodeAt(k);
+      let t = next[st].get(c);
+      if (t === undefined) {
+        t = next.length;
+        next.push(new Map());
+        fail.push(0);
+        out.push([]);
+        next[st].set(c, t);
+      }
+      st = t;
+    }
+    out[st].push(id);
+  });
+  const queue = [...next[0].values()];
+  for (let h = 0; h < queue.length; h++) {
+    const st = queue[h];
+    for (const [c, t] of next[st]) {
+      let f = fail[st];
+      while (f && !next[f].has(c)) f = fail[f];
+      const g = next[f].get(c);
+      fail[t] = g !== undefined && g !== t ? g : 0;
+      if (out[fail[t]].length) out[t] = out[t].concat(out[fail[t]]);
+      queue.push(t);
+    }
+  }
+  return (text) => {
+    const found = new Set();
+    let st = 0;
+    for (let k = 0; k < text.length; k++) {
+      const c = text.charCodeAt(k);
+      while (st && !next[st].has(c)) st = fail[st];
+      st = next[st].get(c) ?? 0;
+      for (const id of out[st]) found.add(id);
+    }
+    return found;
+  };
+}
+
+const list = loadRules();
+// Every rule, in the order the findings name them: the built-in ones (they are
+// case-sensitive and give no piece), then the list.
+const rules = [...BUILT_IN.map(([name, re]) => ({ name, re, piece: null })), ...list.map((r) => ({ ...r, piece: mustHold(r.source) }))];
+// ROYAL_SCAN_ONE_BY_ONE=1: every rule on every line, the way it was before (tools/leak-scan-check.mjs compares the two).
+const byPiece = process.env.ROYAL_SCAN_ONE_BY_ONE ? [] : rules.filter((r) => r.piece);
+const pieceOf = new Set(byPiece);
+const always = rules.filter((r) => !pieceOf.has(r));
+const look = byPiece.length ? automaton(byPiece.map((r) => r.piece)) : null;
 const findings = [];
 
 function scan(where, text) {
   const lines = text.split(/\r?\n/);
   lines.forEach((line, i) => {
-    for (const rule of rules) {
+    let tried = always;
+    if (look) {
+      const ids = look(line.toLowerCase());
+      if (ids.size) {
+        const more = new Set([...ids].map((id) => byPiece[id]));
+        tried = rules.filter((r) => !pieceOf.has(r) || more.has(r));
+      }
+    }
+    for (const rule of tried) {
       const m = rule.re.exec(line);
       if (m) findings.push(`${where}:${i + 1}  ${rule.name}  "${m[0]}"`);
     }
