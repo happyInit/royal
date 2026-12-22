@@ -1,0 +1,44 @@
+# Public names tools/scan-list.mjs never turns into rules: open-source tools and parts anyone may
+# name in this repository. A name is left out when any run of its parts is a line here
+# (cert-manager leaves out cert-manager-cainjector). Add a line when a public name blocks a commit.
+terraform
+kubernetes
+istio
+istio-system
+istio-ingressgateway
+istio-egressgateway
+argocd
+argo-rollouts
+helm
+karpenter
+keda
+grafana
+loki
+mimir
+tempo
+prometheus
+alertmanager
+opentelemetry
+coredns
+envoy
+nginx
+redis
+mongodb
+postgres
+postgresql
+mysql
+kafka
+rabbitmq
+strimzi
+dragonfly
+cert-manager
+external-dns
+external-secrets
+metrics-server
+cluster-autoscaler
+aws-node
+ebs-csi-controller
+node-exporter
+kube-state-metrics
+aws
+cnpg
