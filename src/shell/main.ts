@@ -530,6 +530,33 @@ function createWindow(): void {
           await until(`!document.getElementById('ask-2')`, 3_000);
           const stays = (await core.call('boards.view', { id: 2 })) as { state: string; archivedAt: string | null };
           console.log(`smoke: a board not ended dropped there asks to fold and put away=${foldAsk}, nothing done without the answer=${stays.state === 'mine' && !stays.archivedAt}`);
+          // The preview card (12-22 user: "기존에 있던게 없어지면서 붙는건 좀 별로"): an ended
+          // board opened from the list leaves the chosen card where it is and opens as the
+          // preview; the next ended board takes the preview's place; dropped by hand, it stays.
+          const ended: number[] = [];
+          for (const task of ['BOARD preview a', 'BOARD preview b']) {
+            const nb = (await core.call('boards.open', { task })) as { id: number };
+            await until(`/결정 기다림/.test(document.querySelector('${P(nb.id)} .lbl')?.textContent ?? '')`, 15_000);
+            await core.call('boards.archive', { id: nb.id, fold: true, note: 'smoke' });
+            await run(`document.querySelector('${P(nb.id)} [data-act="close"]').click(); true`);
+            await until(`!document.querySelector('${P(nb.id)}') && !!document.getElementById('board-${nb.id}')`, 5_000);
+            ended.push(nb.id);
+          }
+          const [pa, pb] = ended as [number, number];
+          await run(`document.querySelector('${P(2)}').dispatchEvent(new MouseEvent('mousedown', { bubbles: true })); true`);
+          const cardsBefore = Number(await run(`document.querySelectorAll('#board-main .pane').length`));
+          await run(`document.getElementById('board-${pa}').click(); true`);
+          const pvA = await until(`!!document.querySelector('${P(pa)}.preview') && !!document.querySelector('${P(2)}') && document.querySelectorAll('#board-main .pane').length === ${cardsBefore + 1}`, 5_000);
+          await run(`document.getElementById('board-${pb}').click(); true`);
+          const pvB = await until(`!!document.querySelector('${P(pb)}.preview') && !document.querySelector('${P(pa)}') && !!document.querySelector('${P(2)}') && document.querySelectorAll('#board-main .pane').length === ${cardsBefore + 1}`, 5_000);
+          const pvTag = String(await run(`getComputedStyle(document.querySelector('${P(pb)} .pvtag')).display`));
+          await shot('board-preview');
+          await dragTo(`${P(pb)} .dh`, '#board-main');
+          const pvKept = await until(`!!document.querySelector('${P(pb)}') && !document.querySelector('${P(pb)}.preview') && getComputedStyle(document.querySelector('${P(pb)} .pvtag')).display === 'none'`, 3_000);
+          await run(`document.getElementById('board-${pa}').click(); true`);
+          const pvNew = await until(`!!document.querySelector('${P(pa)}.preview') && !!document.querySelector('${P(pb)}') && !!document.querySelector('${P(2)}')`, 5_000);
+          const layout = (JSON.parse(String(await run(`localStorage.getItem('royal.boards.layout') || '{}'`))) ?? {}) as { preview?: unknown };
+          console.log(`smoke: an ended board from the list opens as the preview, the chosen card stays=${pvA}, the next one takes the preview's place=${pvB} (tag ${pvTag}), dropped by hand it stays=${pvKept} and the next opens a new preview=${pvNew}, the layout keeps it=${layout.preview === pa}`);
           app.quit();
           return;
         }

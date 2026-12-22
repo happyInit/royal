@@ -44,6 +44,10 @@ let boards: Board[] = [];
 let cols: number[][] = [];
 let colW: number[] = [];
 let focusId: number | null = null;
+// The preview card (12-22 user: "기존에 있던게 없어지면서 붙는건 좀 별로"): an
+// ended board opened from the list sits in one card that the next ended board
+// takes over, so no card in use goes away. Dropped somewhere, it stays.
+let previewId: number | null = null;
 // Each open board's record, and what its conversation has drawn in this run of the app.
 const open = new Map<number, { view: BoardView; items: Item[] }>();
 const uis = new Map<number, CardUi>();
@@ -80,6 +84,7 @@ export const boardList = (): Board[] => boards;
 let held: number[][] | null = null;
 let heldW: number[] = [];
 let heldFocus: number | null = null;
+let heldPreview: number | null = null;
 
 export const heldCount = (): number => (held ? held.flat().length : 0);
 
@@ -99,6 +104,8 @@ export async function startDay(how: 'start' | 'last', picks: number[]): Promise<
   for (const id of extra) if (!isOpen(id)) cols.push([id]);
   if (colW.length !== cols.length) equalize();
   focusId = how === 'last' && heldFocus !== null && isOpen(heldFocus) ? heldFocus : (openIds()[0] ?? null);
+  // One preview card at most: one opened while the greeting was up, else last time's.
+  if (previewId === null || !isOpen(previewId)) previewId = how === 'last' && heldPreview !== null && isOpen(heldPreview) ? heldPreview : null;
   held = null;
   keep();
   for (const id of openIds()) await loadView(id);
@@ -110,7 +117,8 @@ export async function startDay(how: 'start' | 'last', picks: number[]): Promise<
 // ---- Where the cards go (the mockup's rules)
 
 function keep(): void {
-  save(LAYOUT, { cols, colW, focus: focusId });
+  if (previewId !== null && !isOpen(previewId)) previewId = null;
+  save(LAYOUT, { cols, colW, focus: focusId, preview: previewId });
 }
 
 function equalize(): void {
@@ -168,10 +176,17 @@ function placeAt(id: number, target: number | null, zone: Zone): void {
 }
 
 // From the list: an open card is chosen; otherwise it opens in place of the
-// chosen card, or as a new column (Shift, or when none is open).
+// chosen card, or as a new column (Shift, or when none is open). A board that
+// has ended (끝남 · 접음 · 보관함) opens as the preview card instead: in place
+// of the preview there is, else at the end, so the cards in use stay.
 async function openBoard(id: number, add: boolean): Promise<void> {
   if (isOpen(id)) focusId = id;
-  else {
+  else if (!add && hasEnded(id)) {
+    const was = previewId !== null && isOpen(previewId) ? previewId : null;
+    placeAt(id, was, was === null ? 'end' : 'center');
+    if (was !== null) forget(was);
+    previewId = id;
+  } else {
     const first = add || !openIds().length;
     placeAt(id, first ? null : (focusId ?? openIds()[0]!), first ? 'end' : 'center');
   }
@@ -181,6 +196,19 @@ async function openBoard(id: number, add: boolean): Promise<void> {
   drawn = '';
   changed();
   document.querySelector(`#board-main .pane[data-id="${id}"]`)?.scrollIntoView({ block: 'nearest' });
+}
+
+// A board that has ended: done, folded or put away.
+function hasEnded(id: number): boolean {
+  const b = byId(id);
+  return !!b && (b.state === 'done' || b.state === 'folded' || !!b.archivedAt);
+}
+
+// A card taken over in its place (the preview): what was kept for it goes.
+function forget(id: number): void {
+  open.delete(id);
+  cardNodes.delete(id);
+  if (termId === id) termId = null;
 }
 
 function closeCard(id: number): void {
@@ -309,6 +337,7 @@ function li(b: Board): HTMLElement {
   if (waits(b)) m.append(el('span', undefined, `· ${ago(b.updatedAt)}`));
   r.append(el('div', 't', b.title), m, el('div', 'm m2', `${b.stage ?? 'Preflop 준비'} · ${rankText(b)}`));
   r.onclick = (e) => void openBoard(b.id, e.shiftKey);
+  if (b.state === 'done' || b.state === 'folded' || b.archivedAt) r.title = '누르면 미리 보기 카드로 엽니다. 다른 끝난 판을 누르면 그 카드만 바뀝니다. 계속 두려면 끌어서 놓으세요(Shift를 누른 채 누르면 새 칸).';
   return r;
 }
 
@@ -392,12 +421,14 @@ async function shelve(id: number, what: 'in' | 'out' | 'delete'): Promise<void> 
 }
 
 // A board dropped on the archive: an ended one is put away at once; one not
-// ended opens with the Fold box, which says it folds and puts away.
+// ended opens with the Fold box, which says it folds and puts away. Its card
+// opens at the end, not in place of the chosen card (12-22 user: a card in
+// use does not go away for another).
 async function dropOnArchive(id: number): Promise<void> {
   const b = byId(id);
   if (!b || b.archivedAt) return;
   if (b.state === 'done' || b.state === 'folded') return void shelve(id, 'in');
-  await openBoard(id, false);
+  await openBoard(id, true);
   const u = uiOf(id);
   u.archive = true;
   u.ask = 'fold';
@@ -491,7 +522,10 @@ function cardEl(b: Board, items: Item[]): HTMLElement {
     }, { who: `판 ${b.id}`, busy: () => (open.get(b.id)?.view ?? b).state === 'going' });
   };
   w.append(el('span', `lbl ${l.cls}`, `${l.text}${waits(b) ? ` · ${ago(b.updatedAt)}` : ''}`), stageWord(b), el('span', 'mono', who(b)), mc);
-  left.append(el('div', 'title', b.title), w);
+  // Shown on the preview card only (style.css .pane.preview).
+  const pv = el('span', 'pvtag', '미리 보기');
+  pv.title = '끝난 판을 잠깐 보는 카드입니다. 다른 끝난 판을 누르면 이 자리에서 바뀝니다. 계속 두려면 끌어서 놓으세요.';
+  left.append(pv, el('div', 'title', b.title), w);
   const hb = el('div', 'hbtn');
   const rank = el('span', 'rank', b.importance ?? '중요도 정하는 중');
   rank.title = b.meaning ? `중요도: ${b.meaning}` : '중요도';
@@ -943,6 +977,7 @@ function renderPanes(): void {
       const node = cardFor(id);
       if (!node) continue;
       node.classList.toggle('focus', many && focusId === id);
+      node.classList.toggle('preview', previewId === id);
       cards.push(node);
     }
     place(col, cards);
@@ -1247,6 +1282,8 @@ function initDrag(): void {
     clearZones();
     dragId = null;
     if (!Number.isInteger(id) || id < 1 || !byId(id)) return;
+    // A board put somewhere by hand stays there: the preview card dropped is kept.
+    if (id === previewId) previewId = null;
     placeAt(id, pane ? Number(pane.dataset.id) : null, z);
     keep();
     void refresh(id);
@@ -1301,17 +1338,20 @@ export function initBoards(hold = false): void {
       else changed();
     }, 0);
   }, true);
-  const saved = load<{ cols?: unknown; colW?: unknown; focus?: unknown }>(LAYOUT, {});
+  const saved = load<{ cols?: unknown; colW?: unknown; focus?: unknown; preview?: unknown }>(LAYOUT, {});
   if (Array.isArray(saved.cols)) cols = saved.cols.map((c) => (Array.isArray(c) ? c.filter((x): x is number => Number.isInteger(x)) : [])).filter((c) => c.length);
   colW = Array.isArray(saved.colW) && saved.colW.length === cols.length ? saved.colW.map((x) => (typeof x === 'number' && x >= COL_MIN ? x : COL_W)) : cols.map(() => COL_W);
   focusId = typeof saved.focus === 'number' ? saved.focus : null;
+  previewId = typeof saved.preview === 'number' ? saved.preview : null;
   if (hold) {
     held = cols;
     heldW = colW;
     heldFocus = focusId;
+    heldPreview = previewId;
     cols = [];
     colW = [];
     focusId = null;
+    previewId = null;
   }
   initDrag();
   // A board's news on Iris's screen: 열기 shows that board.
@@ -1358,6 +1398,7 @@ export function initBoards(hold = false): void {
     }
     if (colW.length !== cols.length) equalize();
     if (focusId !== null && !isOpen(focusId)) focusId = openIds()[0] ?? null;
+    if (previewId !== null && !isOpen(previewId)) previewId = null;
     for (const id of openIds()) await loadView(id);
     drawn = '';
     changed();
