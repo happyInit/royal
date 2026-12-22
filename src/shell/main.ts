@@ -458,13 +458,14 @@ function createWindow(): void {
           // that need it say why) and the button says when it went through.
           const buildNotes = `[...document.querySelectorAll('.toast')].filter((t) => /구성을 마쳤습니다/.test(t.textContent)).length`;
           const notesBefore = Number(await run(buildNotes));
-          const byTerm = await until(`!document.getElementById('refreshbtn').hidden && document.getElementById('refreshbtn').nextElementSibling?.id === 'weekbat' && document.getElementById('weekbat').nextElementSibling?.id === 'termbtn' && !document.getElementById('describe-side')`, 5_000);
+          // The battery leads the buttons on the right, not between them (12-22 user: "제일좌측에 있으면 좋겠어").
+          const byTerm = await until(`!document.getElementById('refreshbtn').hidden && !document.getElementById('weekbat').previousElementSibling && document.getElementById('weekbat').nextElementSibling?.id === 'refreshbtn' && document.getElementById('refreshbtn').nextElementSibling?.id === 'termbtn' && !document.getElementById('describe-side')`, 5_000);
           await click('#refreshbtn');
           // When it went through, the date first (12-22 user): '최신화' then '12-22 09:04'.
           const went = await until(`/^최신화\\d{1,2}-\\d{1,2} \\d\\d:\\d\\d$/.test(document.getElementById('refreshbtn').textContent) && document.getElementById('refreshbtn').classList.contains('warn')`, 20_000);
           const rs = (await core.call('refresh.state', {})) as { lastAt: string | null; steps: { step: string; state: string }[] };
           const noBuildNote = Number(await run(buildNotes)) <= notesBefore;
-          console.log(`smoke: 최신화 by 터미널 and no 설명 line=${byTerm}, a press goes through and says when, the AI steps why not=${went && !!rs.lastAt}, its own reading tells no 'SSOT 구성' notice=${noBuildNote}: ${String(await run(`document.getElementById('refreshbtn').textContent`))} · ${rs.steps.map((x) => `${x.step}:${x.state}`).join(' ')}`);
+          console.log(`smoke: the battery first, then 최신화 by 터미널, and no 설명 line=${byTerm}, a press goes through and says when, the AI steps why not=${went && !!rs.lastAt}, its own reading tells no 'SSOT 구성' notice=${noBuildNote}: ${String(await run(`document.getElementById('refreshbtn').textContent`))} · ${rs.steps.map((x) => `${x.step}:${x.state}`).join(' ')}`);
           // The week's usage as a battery by 최신화 (12-22 user): what is left, from the
           // core's own news (a check reads no plan, so the news is made here).
           const weekNews = (percent: number): void => void win?.webContents.send('royal:event', 'usage.state', { percent, resetsAt: '2026-12-26T00:00:00.000Z', at: new Date().toISOString() });

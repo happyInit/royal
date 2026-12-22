@@ -2,12 +2,14 @@
 // (12-22 user: "최신화 옆쪽에 주간사용량도 핸드폰 배터리마냥 표시되면 좋겠어.
 // 퍼센트로."). Read with the agent's /usage, which runs no model and starts
 // no MCP server (plugins/claude.ts usageCommand), in Royal's own work folder:
-// when the app starts and every 30 minutes, and taken from the map's and the
+// when the app starts and every 10 minutes, and taken from the map's and the
 // describer's own reads as they come. A check (ROYAL_AI_WORK=off) reads none.
 import { runWith } from './ai/describe';
 import type { AgentPlugin } from './types';
 
-const EVERY = 30 * 60_000;
+// Every 30 minutes left the battery behind /usage (12-22 user: 61% shown while
+// /usage said 40% used, "한 10분정도로 할까?").
+const EVERY = 10 * 60_000;
 
 export interface WeekUsage {
   // How much of the week is used, as the agent says (null: not read yet).
