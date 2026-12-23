@@ -22,6 +22,12 @@ const SHAPES = {
   min: [['path', { d: 'M3.5 8h9' }]],
   expand: [['rect', { x: '3.5', y: '3.5', width: '9', height: '9', rx: '1.5' }]],
   close: [['path', { d: 'M4 4l8 8M12 4l-8 8' }]],
+  // 더 보기: three dots in a row (a narrow card's folded buttons).
+  more: [
+    ['rect', { x: '2.5', y: '7', width: '2', height: '2', rx: '1', fill: 'currentColor', stroke: 'none' }],
+    ['rect', { x: '7', y: '7', width: '2', height: '2', rx: '1', fill: 'currentColor', stroke: 'none' }],
+    ['rect', { x: '11.5', y: '7', width: '2', height: '2', rx: '1', fill: 'currentColor', stroke: 'none' }],
+  ],
   // ■, filled, before the word 멈춤.
   stop: [['rect', { x: '2', y: '2', width: '12', height: '12', rx: '2', fill: 'currentColor', stroke: 'none' }]],
 } satisfies Record<string, Shape[]>;

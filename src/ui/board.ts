@@ -643,6 +643,61 @@ function bgEl(b: Board): HTMLElement[] {
 const minKind = (b: Board): string => (waits(b) ? (b.asks.length ? 'ask' : 'turn') : b.state === 'going' ? 'busy' : 'rest');
 
 // The head's 줄이기, on a card whose board has not ended.
+// The ⋯ menu of a narrow card: its rows press the buttons it folds. Under the
+// ⋯ on the page (a card hides what spills out of it), it goes at a press on a
+// row, a press elsewhere, Escape, or when the page scrolls or resizes.
+let moreBox: HTMLElement | null = null;
+let moreAt: HTMLElement | null = null;
+function closeMore(): void {
+  moreBox?.remove();
+  moreBox = null;
+  moreAt = null;
+  document.removeEventListener('mousedown', awayMore, true);
+  document.removeEventListener('scroll', scrollMore, true);
+  window.removeEventListener('resize', closeMore);
+}
+function awayMore(e: MouseEvent): void {
+  const t = e.target as Node;
+  if (moreBox && !moreBox.contains(t) && !moreAt?.contains(t)) closeMore();
+}
+// Only a scroll that moves the ⋯ (the page, or a place the ⋯ sits in) leaves
+// the menu behind; others, such as the record below scrolling to its end, do not.
+function scrollMore(e: Event): void {
+  const t = e.target;
+  if (moreAt && (t === document || (t instanceof Node && t.contains(moreAt)))) closeMore();
+}
+function openMore(anchor: HTMLElement, rows: [word: string, on: boolean, press: () => void][]): void {
+  const again = moreAt === anchor;
+  closeMore();
+  if (again) return;
+  const m = el('div', 'cmenu');
+  m.setAttribute('role', 'menu');
+  for (const [word, on, press] of rows) {
+    const r = el('button', `mitem${on ? ' on' : ''}`, word);
+    r.setAttribute('role', 'menuitem');
+    r.onclick = () => {
+      closeMore();
+      press();
+    };
+    m.append(r);
+  }
+  m.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape') return;
+    closeMore();
+    anchor.focus();
+  });
+  document.body.append(m);
+  const a = anchor.getBoundingClientRect();
+  m.style.top = `${Math.round(a.bottom + 4)}px`;
+  m.style.right = `${Math.round(window.innerWidth - a.right)}px`;
+  moreBox = m;
+  moreAt = anchor;
+  document.addEventListener('mousedown', awayMore, true);
+  document.addEventListener('scroll', scrollMore, true);
+  window.addEventListener('resize', closeMore);
+  m.querySelector<HTMLButtonElement>('button')?.focus();
+}
+
 function minBtn(id: number): HTMLElement {
   const m = el('button', 'x ic');
   m.append(icon('min'));
@@ -674,13 +729,17 @@ function cardEl(b: Board, items: Item[]): HTMLElement {
   pane.dataset.min = minKind(b);
   pane.append(stripEl(b));
 
-  // The head: title, state and session; importance, 기록, 터미널, ✕; the stages.
+  // The head (12-23 user, of the buttons that went under the title as they
+  // grew: "디자인적으로 별론데 개선할 수 없나?"): as a window's title bar, the
+  // title with 기록, 터미널, 줄이기 and ✕ on its right; under both, what the
+  // board is: its state (멈춤 by it while it works), importance, session and
+  // model; then the stages.
   const head = el('div', 'cs head');
   const dh = el('div', 'dh');
   dh.draggable = true;
   dh.dataset.id = String(b.id);
   dh.title = '끌어서 다른 자리로 옮기기';
-  const left = el('div');
+  const left = el('div', 'dt');
   const l = label(b);
   const w = el('div', 'who');
   // The board's own model and effort level (12-21 user: "모델은 판마다 달라질 수 있으니까"), picked in place.
@@ -699,25 +758,30 @@ function cardEl(b: Board, items: Item[]): HTMLElement {
       return nb.pick;
     }, { who: `판 ${b.id}`, busy: () => (open.get(b.id)?.view ?? b).state === 'going' });
   };
-  w.append(el('span', `lbl ${l.cls}`, `${l.text}${waits(b) ? ` · ${ago(b.updatedAt)}` : ''}`), stageWord(b), el('span', 'mono', who(b)), mc);
-  // Shown on the preview card only (style.css .pane.preview).
-  const pv = el('span', 'pvtag', '미리 보기');
-  pv.title = '끝난 판을 잠깐 보는 카드입니다. 다른 끝난 판을 누르면 이 자리에서 바뀝니다. 계속 두려면 끌어서 놓으세요.';
-  left.append(pv, el('div', 'title', b.title), w);
-  const hb = el('div', 'hbtn');
+  // Importance is what the board is, not a press: on this line, its meaning by
+  // it while the card is wide enough (style.css).
   const rank = el('span', 'rank', b.importance ?? '중요도 정하는 중');
   rank.title = b.meaning ? `중요도: ${b.meaning}` : '중요도';
   if (b.meaning) rank.append(el('span', 'rm', ` · ${short(b.meaning)}`));
-  hb.append(rank);
-  if (going) {
-    // ■ before the word (J-94): it stops the work behind too, the costliest press here.
-    const stop = el('button', 'x stopb');
+  const state = el('span', `lbl ${l.cls}`, `${l.text}${waits(b) ? ` · ${ago(b.updatedAt)}` : ''}`);
+  // ■ before the word (J-94): it stops the work behind too, the costliest press
+  // here. By the state it ends, so the title line keeps its buttons.
+  const stop = going ? el('button', 'x stopb') : null;
+  if (stop) {
     stop.append(icon('stop'), '멈춤');
     stop.dataset.act = 'stop';
     stop.title = '도는 답과 뒤에서 도는 일을 모두 멈춥니다(판은 그대로, 다음 단추에서 같은 대화를 이어 감)';
     stop.onclick = () => void stopBoard(b.id);
-    hb.append(stop);
   }
+  w.append(state, ...(stop ? [stop] : []), stageWord(b), rank, el('span', 'mono', who(b)), mc);
+  // Shown on the preview card only (style.css .pane.preview).
+  const pv = el('span', 'pvtag', '미리 보기');
+  pv.title = '끝난 판을 잠깐 보는 카드입니다. 다른 끝난 판을 누르면 이 자리에서 바뀝니다. 계속 두려면 끌어서 놓으세요.';
+  // Two lines at most (style.css), the whole title on hover.
+  const t = el('div', 'title', b.title);
+  t.title = b.title;
+  left.append(pv, t);
+  const hb = el('div', 'hbtn');
   // 기록 (K-84): what this board's session did, its tools included, under the
   // cards. A word: no picture says it to everyone (J-94).
   const rec = el('button', `x recb${termId === b.id ? ' on' : ''}`, W.record);
@@ -743,8 +807,23 @@ function cardEl(b: Board, items: Item[]): HTMLElement {
     e.stopPropagation();
     closeCard(b.id);
   };
-  hb.append(rec, term, ...(ended ? [] : [minBtn(b.id)]), x);
-  dh.append(left, hb);
+  // ⋯: in a narrow card 기록 and 터미널 fold into one menu, as a panel's 더
+  // 보기 does (VS Code's views), so the title line still holds all its buttons
+  // (style.css, below 400).
+  const more = el('button', 'x ic more');
+  more.append(icon('more'));
+  more.dataset.act = 'menu';
+  more.setAttribute('aria-haspopup', 'menu');
+  named(more, '더 보기', `${W.record} · 터미널`);
+  more.onclick = (e) => {
+    e.stopPropagation();
+    openMore(more, [
+      [W.record, termId === b.id, () => rec.click()],
+      ['터미널', false, () => term.click()],
+    ]);
+  };
+  hb.append(rec, term, more, ...(ended ? [] : [minBtn(b.id)]), x);
+  dh.append(left, hb, w);
   head.append(dh, stepsEl(b));
   pane.append(head);
 

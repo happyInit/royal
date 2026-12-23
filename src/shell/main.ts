@@ -423,7 +423,7 @@ function createWindow(): void {
           // out on both sides). Narrower
           // still (a card forced to 230), the stages go and the stage now stays as a
           // word by the state.
-          const headOf = `((id) => { const p = document.querySelector('#board-main .pane[data-id="' + id + '"]'); const t = p.querySelector('.dh .title'); const dh = p.querySelector('.dh'); const st = [...p.querySelectorAll('.steps .st')]; const word = p.querySelector('.stw'); return { w: Math.round(p.getBoundingClientRect().width), titleWhole: t.parentElement.getBoundingClientRect().width >= dh.getBoundingClientRect().width - 1, titleLines: Math.round(t.getBoundingClientRect().height / parseFloat(getComputedStyle(t).lineHeight)), under: p.querySelector('.hbtn').getBoundingClientRect().top >= t.getBoundingClientRect().bottom - 1, chipH: Math.round(p.querySelector('.mchip').getBoundingClientRect().height), rank: p.querySelector('.rank').innerText, cut: st.filter((s, i) => { const c = s.cloneNode(true); c.style.cssText = 'position:absolute;visibility:hidden;width:auto;flex:none;left:0;top:0'; s.parentElement.append(c); const cs = getComputedStyle(c); const pl = parseFloat(cs.paddingLeft); const pr = parseFloat(cs.paddingRight); const need = c.getBoundingClientRect().width - pl - pr; c.remove(); return need > s.clientWidth - Math.max(pl, i ? 8 : 0) - Math.max(pr, 8) + 0.5; }).map((s) => s.title), now: p.querySelector('.steps .st.cur')?.title ?? null, stages: getComputedStyle(p.querySelector('.steps')).display !== 'none', word: word && getComputedStyle(word).display !== 'none' ? word.innerText : null }; })`;
+          const headOf = `((id) => { const p = document.querySelector('#board-main .pane[data-id="' + id + '"]'); const t = p.querySelector('.dh .title'); const dh = p.querySelector('.dh'); const hb = p.querySelector('.hbtn'); const who = p.querySelector('.dh > .who'); const st = [...p.querySelectorAll('.steps .st')]; const word = p.querySelector('.stw'); const R = (e) => e.getBoundingClientRect(); const tr = R(t); const hr = R(hb); const wr = R(who); const dr = R(dh); return { w: Math.round(R(p).width), titleLines: Math.round(tr.height / parseFloat(getComputedStyle(t).lineHeight)), under: hr.top >= tr.bottom - 1, overlap: tr.right > hr.left + 0.5, whoUnder: wr.top >= Math.max(tr.bottom, hr.bottom) - 1, whoWide: wr.width >= dr.width - 1, shown: [...hb.children].filter((e) => getComputedStyle(e).display !== 'none').map((e) => e.dataset.act).join(','), chipH: Math.round(p.querySelector('.mchip').getBoundingClientRect().height), rank: p.querySelector('.rank').innerText, cut: st.filter((s, i) => { const c = s.cloneNode(true); c.style.cssText = 'position:absolute;visibility:hidden;width:auto;flex:none;left:0;top:0'; s.parentElement.append(c); const cs = getComputedStyle(c); const pl = parseFloat(cs.paddingLeft); const pr = parseFloat(cs.paddingRight); const need = c.getBoundingClientRect().width - pl - pr; c.remove(); return need > s.clientWidth - Math.max(pl, i ? 8 : 0) - Math.max(pr, 8) + 0.5; }).map((s) => s.title), now: p.querySelector('.steps .st.cur')?.title ?? null, stages: getComputedStyle(p.querySelector('.steps')).display !== 'none', word: word && getComputedStyle(word).display !== 'none' ? word.innerText : null }; })`;
           const wideHead = JSON.parse(String(await run(`JSON.stringify([1, 2].map(${headOf}))`))) as { chipH: number }[];
           const size = win?.getContentSize() ?? [1280, 820];
           win?.setContentSize(900, size[1]);
@@ -431,10 +431,40 @@ function createWindow(): void {
           console.log(`smoke: in the narrowest window the cards keep 480 and scroll sideways=${keepsRead}`);
           await run(`[1, 2].forEach((id) => { document.querySelector('#board-main .pane[data-id="' + id + '"]').style.width = '320px'; }); true`);
           await run('new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))');
-          const narrow = JSON.parse(String(await run(`JSON.stringify([1, 2].map(${headOf}))`))) as { w: number; titleWhole: boolean; under: boolean; chipH: number; rank: string; cut: string[]; stages: boolean }[];
-          const shaped = narrow.every((h, i) => h.w < 340 && h.titleWhole && h.under && h.chipH === wideHead[i]!.chipH && !h.rank.includes(' · ') && !h.cut.length && h.stages);
-          console.log(`smoke: a narrow card keeps its head in shape (title on its whole line, importance and buttons under it, importance by name, model chip one line, stages by the one now and none cut)=${shaped}: ${JSON.stringify({ wide: wideHead, narrow })}`);
+          const narrow = JSON.parse(String(await run(`JSON.stringify([1, 2].map(${headOf}))`))) as { w: number; titleLines: number; under: boolean; overlap: boolean; whoUnder: boolean; whoWide: boolean; shown: string; chipH: number; rank: string; cut: string[]; stages: boolean }[];
+          // The buttons stay on the title line (12-23 user: "디자인적으로 별론데"): below 400
+          // 기록 and 터미널 fold into ⋯; the line of what the board is goes under both.
+          const inMore = (s: string): boolean => s.split(',').includes('menu') && !s.split(',').some((a) => a === 'log' || a === 'term') && s.endsWith('close');
+          const shaped = narrow.every((h, i) => h.w < 340 && !h.under && !h.overlap && h.whoUnder && h.whoWide && h.titleLines <= 2 && inMore(h.shown) && h.chipH === wideHead[i]!.chipH && !h.rank.includes(' · ') && !h.cut.length && h.stages);
+          console.log(`smoke: a narrow card keeps its head in shape (the buttons on the title line, 기록 and 터미널 folded into ⋯, the title in two lines at most, the line of the board under both as wide as the card, importance by name, model chip one line, stages by the one now and none cut)=${shaped}: ${JSON.stringify({ wide: wideHead, narrow })}`);
           await shot('board-4b-narrow');
+          // ⋯ opens under itself; its 기록 row opens and closes the record as the button does; Escape closes it.
+          // A card drawn anew (a press on 기록) loses the width put on it here by hand, so it is put back before each ⋯.
+          const narrowAgain = (): Promise<unknown> => run(`[1, 2].forEach((id) => { document.querySelector('#board-main .pane[data-id="' + id + '"]').style.width = '320px'; }); new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))`);
+          await narrowAgain();
+          await click(`${P(1)} [data-act="menu"]`);
+          const menuRows = await until(`[...document.querySelectorAll('.cmenu .mitem')].map((e) => e.textContent).join() === '기록,터미널'`, 3_000);
+          await shot('board-4c-narrow-more');
+          await click('.cmenu .mitem');
+          const recOpen = await until(`!document.querySelector('.cmenu') && !document.getElementById('bd-term').hidden`, 5_000);
+          await narrowAgain();
+          await click(`${P(1)} [data-act="menu"]`);
+          const recOn = await until(`!!document.querySelector('.cmenu .mitem.on')`, 3_000);
+          await click('.cmenu .mitem');
+          const recShut = await until(`!document.querySelector('.cmenu') && document.getElementById('bd-term').hidden`, 5_000);
+          await narrowAgain();
+          await click(`${P(1)} [data-act="menu"]`);
+          await until(`!!document.querySelector('.cmenu')`, 3_000);
+          keyIn('Escape');
+          const escShut = await until(`!document.querySelector('.cmenu')`, 3_000);
+          console.log(`smoke: in a narrow card ⋯ holds 기록 and 터미널, its 기록 opens and closes the record as the button does, Escape closes it=${menuRows && recOpen && recOn && recShut && escShut}: ${JSON.stringify({ menuRows, recOpen, recOn, recShut, escShut })}`);
+          // Between 400 and 480 the title line keeps 기록 and 터미널 themselves.
+          await run(`[1, 2].forEach((id) => { document.querySelector('#board-main .pane[data-id="' + id + '"]').style.width = '440px'; }); true`);
+          await run('new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))');
+          const mid = JSON.parse(String(await run(`JSON.stringify([1, 2].map(${headOf}))`))) as { w: number; under: boolean; overlap: boolean; whoUnder: boolean; shown: string }[];
+          const midOk = mid.every((h) => h.w >= 430 && h.w < 460 && !h.under && !h.overlap && h.whoUnder && h.shown.split(',').includes('log') && h.shown.split(',').includes('term') && !h.shown.split(',').includes('menu'));
+          console.log(`smoke: a card between 400 and 480 keeps 기록 and 터미널 on the title line=${midOk}: ${JSON.stringify(mid)}`);
+          await run(`[1, 2].forEach((id) => { document.querySelector('#board-main .pane[data-id="' + id + '"]').style.width = '320px'; }); true`);
           // A small card follows its column too (줄이기, 12-22 user: "반응형으로 움직여야"):
           // its column of small cards narrows (320), the bar stays one line, drops 펼치기
           // and cuts the title short.

@@ -481,17 +481,23 @@ button.ssot-total:hover { border-color: var(--muted); }
 .bpanes .sl span::before { content: ""; display: inline-block; width: 3px; height: 10px; margin-right: 6px; vertical-align: -1px; background: var(--muted); border-radius: 1px; }
 .bpanes .cs.ana .sl span::before { background: var(--accent); }
 .bpanes .cs.rec .sl span::before { background: var(--amber); }
-.bpanes .dh { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px 10px; align-items: flex-start; }
+/* The head (12-23 user, of the buttons that went under the title as they
+   grew: "디자인적으로 별론데 개선할 수 없나?"): as a window's title bar, the
+   title on the left and the buttons on its right in one line that never
+   wraps, the title in two lines at most (the whole of it on hover); under
+   both, as wide as the card, the line of what the board is. That line keeps a
+   button's height, so 멈춤 coming and going does not move the card. */
+.bpanes .dh { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "title btns" "who who"; gap: 6px 10px; align-items: start; }
 .bpanes .dh[draggable] { cursor: grab; }
-.bpanes .dh > div:first-child { min-width: 0; flex: 1 1 160px; }
-.bpanes .dh .title { font-size: 15.5px; font-weight: 700; line-height: 1.35; }
-.bpanes .who { margin-top: 4px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; color: var(--muted); font-size: 12px; }
+.bpanes .dh > .dt { grid-area: title; min-width: 0; padding-top: 2px; }
+.bpanes .dh .title { font-size: 15.5px; font-weight: 700; line-height: 1.35; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
+.bpanes .who { grid-area: who; min-height: 26px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; color: var(--muted); font-size: 12px; }
 .bpanes .lbl { font-size: 11px; font-weight: 700; padding: 1px 6px; border-radius: 2px; white-space: nowrap; display: inline-block; }
 .l-decide { color: var(--amber); border: 1px solid var(--amber); }
 .l-run { color: var(--accent); border: 1px solid var(--accent); }
 .l-other { color: var(--muted); border: 1px solid var(--line); }
-.bpanes .hbtn { display: flex; gap: 4px; align-items: center; flex: none; margin-left: auto; }
-.bpanes .rank { font-size: 12px; font-weight: 700; border: 1px solid var(--fg); padding: 0 6px; border-radius: 2px; white-space: nowrap; }
+.bpanes .hbtn { grid-area: btns; display: flex; gap: 4px; align-items: center; }
+.bpanes .rank { font-size: 12px; font-weight: 700; color: var(--fg); border: 1px solid var(--fg); padding: 0 6px; border-radius: 2px; white-space: nowrap; }
 .bpanes .rank .rm { font-weight: 400; }
 .bpanes .x.on { border-color: var(--fg); color: var(--fg); }
 /* The card's buttons (J-94): each in its own box, as on the top line, so they
@@ -499,11 +505,14 @@ button.ssot-total:hover { border-color: var(--muted); }
    구분이 안되보여서 … 조금 구분이 가도록"); pictures 28 by 26, more than the
    24 by 24 of WCAG 2.5.8, 멈춤 in words as high; ✕ a little apart from
    줄이기's line, so one is not pressed for the other. */
-.bpanes .hbtn .x { display: inline-flex; align-items: center; justify-content: center; height: 26px; border-color: var(--line); background: var(--panel2); color: var(--fg); }
-.bpanes .hbtn .x:hover { border-color: var(--muted); }
+.bpanes .hbtn .x, .bpanes .who .stopb { display: inline-flex; align-items: center; justify-content: center; height: 26px; border-color: var(--line); background: var(--panel2); color: var(--fg); }
+.bpanes .hbtn .x:hover, .bpanes .who .stopb:hover { border-color: var(--muted); }
 .bpanes .hbtn .x.ic { width: 28px; padding: 0; }
 .bpanes .hbtn .x.ic .ico { width: 15px; height: 15px; }
 .bpanes .hbtn [data-act="close"] { margin-left: 6px; }
+.bpanes .hbtn .more { display: none; }
+/* A narrow card's ⋯ menu (board.ts openMore), its rows as the model menu's. */
+.cmenu { position: fixed; z-index: 60; min-width: 140px; padding: 4px 0; display: flex; flex-direction: column; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 12px 32px rgba(0,0,0,.35); }
 /* A card's model chip, and the menu it opens (pickmodel.ts, also the Iris window's chip). */
 .bpanes .mchip { font: inherit; font-size: 11.5px; color: var(--muted); background: var(--panel2); border: 1px solid var(--line); border-radius: 999px; padding: 0 8px; cursor: pointer; white-space: nowrap; }
 .bpanes .mchip:hover:not(:disabled) { color: var(--fg); border-color: var(--muted); }
@@ -534,23 +543,27 @@ button.ssot-total:hover { border-color: var(--muted); }
 .bpanes .st.cur.on { height: 26px; font-size: 12px; font-weight: 800; }
 /* A card shapes itself by its own width, not the window's (J-78, 12-21 user
    with three boards side by side: "이렇게 최적화 안되는게 좀 보기싫긴하네"; a
-   column goes down to 300). Below 480 the title keeps its whole line, the
-   importance (its name only, the meaning on hover) and the buttons go under
-   it, and the stages name only the one now, the others by their first letter.
-   Below 240 the stages go ("너무 작아지면 그냥 없애든가") and the stage now
-   stays as a word by the state. The model chip and the session name never
-   break inside. */
+   column goes down to 300). Below 480 the importance is its name only (the
+   meaning on hover), and the stages name only the one now, the others by
+   their first letter. Below 400 기록 and 터미널 fold into ⋯, so the title line
+   keeps its buttons (12-23; till then the buttons went under the title below
+   480). Below 240 the stages go ("너무 작아지면 그냥 없애든가") and the stage
+   now stays as a word by the state. The model chip and the session name
+   never break inside. */
 .bpanes .pane { container: card / inline-size; }
 .bpanes .who .mono { white-space: nowrap; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
 .bpanes .st .sn, .bpanes .stw { display: none; }
 .bpanes .stw { font-size: 11px; font-weight: 700; padding: 1px 6px; border-radius: 2px; white-space: nowrap; background: var(--sc); color: var(--sct); }
 @container card (max-width: 479px) {
-  .bpanes .dh > div:first-child { flex-basis: 100%; }
   .bpanes .rank .rm { display: none; }
   .bpanes .st { min-width: 0; }
   .bpanes .st.cur { flex: 0 0 auto; padding: 0 16px; }
   .bpanes .st:not(.cur) .ln { display: none; }
   .bpanes .st:not(.cur) .sn { display: inline; }
+}
+@container card (max-width: 399px) {
+  .bpanes .hbtn [data-act="log"], .bpanes .hbtn [data-act="term"] { display: none; }
+  .bpanes .hbtn .more { display: inline-flex; }
 }
 @container card (max-width: 239px) {
   .bpanes .steps { display: none; }
