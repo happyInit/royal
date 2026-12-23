@@ -112,6 +112,13 @@ export interface MapLine {
   evidence: { where: string; part: string; line: number; quote: string } | null;
   checkedAt: string | null;
   version: string | null;
+  // The repo the evidence is in has a newer version than the one the line was
+  // read from: the line may be out of date until the map reads it again.
+  stale?: boolean;
+  // Where the line is, when the sorting said so (at): a test or helper
+  // script, or a comment or text. Either may be no real dependency.
+  test?: boolean;
+  note?: boolean;
 }
 
 export interface MapItem {
@@ -126,6 +133,11 @@ export interface MapItem {
   // What a place may call through the shared packages it imports, and who
   // may call this item that way (follow.ts): never among the lines above.
   via: { out: MapVia[]; in: MapVia[]; outTotal: number; inTotal: number };
+  // Lines that write this item's name while items of that name are in
+  // several places (one per environment, say): the map did not choose which
+  // one (J-101), so they are not among the lines that lean on it. other: the
+  // item each line comes from. Running lines first.
+  named: { lines: MapLine[]; total: number };
 }
 
 // One 'may call' through shared code: the other end (out: what the package's
@@ -138,7 +150,7 @@ export interface MapVia {
   name: string;
   count: number;
   ways: number;
-  line: { where: string; part: string; line: number; quote: string; rel: string; origin: MapOrigin; checkedAt: string | null };
+  line: { where: string; part: string; line: number; quote: string; rel: string; origin: MapOrigin; checkedAt: string | null; at?: string; stale?: boolean; test?: boolean; note?: boolean };
   use: { where: string; part: string; line: number; quote: string };
   hops: number;
 }
@@ -319,6 +331,15 @@ export function pastUnits(text: string, n: number): boolean {
 // a shortened word is taken for the one it starts.
 const PLACES = ['도는 코드', '설정', '배포', '시험이나 보조 스크립트', '주석이나 글'];
 const placeOf = (at: string): string => PLACES.find((w) => w === at) ?? (at ? (PLACES.find((w) => w.startsWith(at.split(/\s/)[0]!)) ?? at) : at);
+// A line in a test or helper script, or in a comment or text (the last two
+// words, or a part of one: a word the sorting shortened past placeOf): it may
+// be no real dependency. And a line read from an older version of its repo
+// than the one Royal holds now: it may be out of date.
+const marks = (at: string, was: string | null, now: string | null): { stale?: boolean; test?: boolean; note?: boolean } => ({
+  ...(was && now && was !== now ? { stale: true } : {}),
+  ...(at && PLACES[3]!.includes(at) ? { test: true } : {}),
+  ...(at && PLACES[4]!.includes(at) ? { note: true } : {}),
+});
 
 export function parseDecisions(text: string, n: number): Map<number, Decision> {
   const o = jsonIn(text);
@@ -1166,12 +1187,15 @@ export class MapWork {
   // ---- Asking the map (the screen, and later the boards' agents: J-73).
 
   // Cheap enough for every question: when a step of the map last ended (null:
-  // never), whether every place has had both steps once (the map is made), and
-  // whether it runs now. An empty answer then tells 'not on the map' from 'not made yet'.
-  built(): { builtAt: string | null; complete: boolean; running: boolean } {
+  // never), whether every place has had both steps once (the map is made, a
+  // mark that stays), how many places wait to be read or sorted at the
+  // version Royal holds now (one added or changed since), and whether it runs
+  // now. An empty answer then tells 'not on the map' from 'not read yet'.
+  built(): { builtAt: string | null; complete: boolean; running: boolean; waiting: number } {
     const r = this.db.prepare("SELECT max(ended_at) AS at FROM map_runs WHERE state = 'done'").get() as unknown as { at: string | null };
     const complete = this.db.prepare('SELECT 1 FROM settings WHERE key = ?').get(MAP_READY) !== undefined;
-    return { builtAt: r.at, complete, running: this.st.running };
+    const waiting = new Set(this.jobs().filter((j) => j.step !== 'paths').map((j) => j.source)).size;
+    return { builtAt: r.at, complete, running: this.st.running, waiting };
   }
 
   // Items whose name holds the text, with how many lines each has.
@@ -1195,20 +1219,49 @@ export class MapWork {
   // what the reading agent said of it and how it is laid out.
   item(id: number): MapItem {
     const it = this.db
-      .prepare('SELECT i.id, i.kind, i.name, i.part, i.source_id AS source, i.description, i.generated, s.name AS "where" FROM items i JOIN sources s ON s.id = i.source_id WHERE i.id = ?')
-      .get(id) as unknown as (MapEnd & { id: number; source: number; description: string | null; generated: number }) | undefined;
+      .prepare('SELECT i.id, i.kind, i.name, i.part, i.source_id AS source, i.description, i.generated, s.name AS "where", s.kind AS skind FROM items i JOIN sources s ON s.id = i.source_id WHERE i.id = ?')
+      .get(id) as unknown as (MapEnd & { id: number; source: number; description: string | null; generated: number; skind: string }) | undefined;
     if (!it) throw new Error(`no item ${id}`);
-    const cols = `l.id, l.to_name AS name, l.to_count AS count, l.rel, l.origin, l.at, l.why, l.part, l.line, l.quote, l.checked_at AS checkedAt, l.version, es.name AS evWhere,
+    const cols = `l.id, l.to_name AS name, l.to_count AS count, l.rel, l.origin, l.at, l.why, l.part, l.line, l.quote, l.checked_at AS checkedAt, l.version, es.name AS evWhere, es.version AS evNow,
       o.id AS oid, o.kind AS okind, o.name AS oname, os.name AS owhere, o.part AS opart`;
-    type Row = { id: number; name: string; count: number; rel: string; origin: MapOrigin; at: string; why: string; part: string; line: number; quote: string; checkedAt: string; version: string | null; evWhere: string; oid: number | null; okind: string | null; oname: string | null; owhere: string | null; opart: string | null };
+    type Row = { id: number; name: string; count: number; rel: string; origin: MapOrigin; at: string; why: string; part: string; line: number; quote: string; checkedAt: string; version: string | null; evWhere: string; evNow: string | null; oid: number | null; okind: string | null; oname: string | null; owhere: string | null; opart: string | null };
     const toLine = (r: Row): MapLine => ({
       id: r.id, other: r.oid === null ? null : { id: r.oid, kind: r.okind ?? '', name: r.oname ?? '', where: r.owhere ?? '', part: r.opart ?? '' },
       name: r.name, count: r.count, rel: r.rel, origin: r.origin, at: r.at, why: r.why,
       evidence: { where: r.evWhere, part: r.part, line: r.line, quote: r.quote }, checkedAt: r.checkedAt, version: r.version,
+      ...marks(r.at, r.version, r.evNow),
     });
     const order = "ORDER BY CASE l.origin WHEN 'file' THEN 0 WHEN 'doc' THEN 1 WHEN 'ai' THEN 2 ELSE 3 END, l.id";
     const out = (this.db.prepare(`SELECT ${cols} FROM map_lines l JOIN sources es ON es.id = l.source_id LEFT JOIN items o ON o.id = l.to_item LEFT JOIN sources os ON os.id = o.source_id WHERE l.from_item = ? ${order} LIMIT ?`).all(id, LIST_MAX) as unknown as Row[]).map(toLine);
     const inn = (this.db.prepare(`SELECT ${cols} FROM map_lines l JOIN sources es ON es.id = l.source_id JOIN items o ON o.id = l.from_item JOIN sources os ON os.id = o.source_id WHERE l.to_item = ? ${order} LIMIT ?`).all(id, LIST_MAX) as unknown as Row[]).map(toLine);
+    // Lines that write this item's name and were tied to no item (J-101: the
+    // map did not choose), so they are not in 'in'. The lines whose name holds
+    // a name this item is filed under; kept when this item is among those the
+    // line was drawn among, told again as relink tells them (what the name
+    // finds, not the line's own item nor its place's item; a path finds
+    // services only) and checked against the line's own count (lineCandidates).
+    const keys = P.indexKeys({ id, source_id: it.source, part: it.part, kind: it.kind, name: it.name, generated: it.generated, skind: it.skind, sname: it.where });
+    let named: MapLine[] = [];
+    if (keys.length) {
+      const rows = this.db
+        .prepare(
+          `SELECT ${cols}, l.source_id AS lsource, l.from_item AS lfrom FROM map_lines l JOIN sources es ON es.id = l.source_id JOIN items o ON o.id = l.from_item JOIN sources os ON os.id = o.source_id
+           WHERE l.to_item IS NULL AND l.to_count >= 1 AND l.from_item <> ? AND (${keys.map(() => 'instr(l.to_name, ?) > 0').join(' OR ')}) ${order}`,
+        )
+        .all(id, ...keys) as unknown as (Row & { lsource: number; lfrom: number })[];
+      if (rows.length) {
+        const index = P.buildIndex(this.indexRows());
+        const own = new Map((this.db.prepare("SELECT source_id, id FROM items WHERE part = ''").all() as unknown as { source_id: number; id: number }[]).map((r) => [r.source_id, r.id]));
+        named = rows
+          .filter((r) => {
+            const c = P.lookup(index, r.name).filter((t) => t.id !== r.lfrom && t.id !== own.get(r.lsource) && (r.origin !== 'path' || P.DEST_KINDS.has(t.kind)));
+            return P.lineCandidates(c, r.count)?.some((t) => t.id === id) ?? false;
+          })
+          .map(({ lsource: _s, lfrom: _f, ...r }) => toLine(r));
+        // Running lines first: a test or helper script line, or a comment, may be no dependency.
+        named.sort((a, b) => Number(!!(a.test || a.note)) - Number(!!(b.test || b.note)));
+      }
+    }
     // The program's own links (a deploy document names the repo: catalog.linkDeploys).
     const prog = (dir: 'out' | 'in'): MapLine[] =>
       (
@@ -1232,13 +1285,15 @@ export class MapWork {
       x: number; xid: number; xkind: string; xname: string; xwhere: string;
       oid: number | null; name: string; count: number; rel: string; origin: MapOrigin; part: string; line: number; quote: string; checkedAt: string | null; pwhere: string;
       hops: number; upart: string; uline: number; uquote: string; okind: string | null; oname: string | null; owhere: string | null; opart: string | null;
+      at: string; lversion: string | null; pnow: string | null;
     };
     const viaRows = (cond: string, arg: number): ViaRow[] =>
       this.db
         .prepare(
           `SELECT r.source_id AS x, xi.id AS xid, xi.kind AS xkind, xi.name AS xname, xs.name AS xwhere,
              l.to_item AS oid, l.to_name AS name, l.to_count AS count, l.rel, l.origin, l.part, l.line, l.quote, l.checked_at AS checkedAt, ps.name AS pwhere,
-             r.hops, u.part AS upart, u.line AS uline, u.quote AS uquote, o.kind AS okind, o.name AS oname, os.name AS owhere, o.part AS opart
+             r.hops, u.part AS upart, u.line AS uline, u.quote AS uquote, o.kind AS okind, o.name AS oname, os.name AS owhere, o.part AS opart,
+             l.at, l.version AS lversion, ps.version AS pnow
            FROM ${VIA_FROM} JOIN map_uses u ON u.id = r.use_id JOIN sources ps ON ps.id = r.pkg_source JOIN sources xs ON xs.id = r.source_id
              LEFT JOIN sources os ON os.id = o.source_id
            WHERE ${VIA_KEEP} AND ${cond} ORDER BY r.hops, l.id`,
@@ -1257,7 +1312,7 @@ export class MapWork {
           name: dir === 'in' ? r.xname : r.name,
           count: dir === 'in' ? 0 : r.count,
           ways: rs.length,
-          line: { where: r.pwhere, part: r.part, line: r.line, quote: r.quote, rel: r.rel, origin: r.origin, checkedAt: r.checkedAt },
+          line: { where: r.pwhere, part: r.part, line: r.line, quote: r.quote, rel: r.rel, origin: r.origin, checkedAt: r.checkedAt, at: r.at, ...marks(r.at, r.lversion, r.pnow) },
           use: { where: r.xwhere, part: r.upart, line: r.uline, quote: r.uquote },
           hops: r.hops,
         };
@@ -1265,14 +1320,16 @@ export class MapWork {
     };
     const viaOut = it.part === '' ? grouped(viaRows('r.source_id = ?', it.source), 'out') : [];
     const viaIn = grouped(viaRows('l.to_item = ?', id), 'in');
+    const { skind: _, ...base } = it;
     return {
-      item: { ...it, generated: it.generated === 1 },
+      item: { ...base, generated: it.generated === 1 },
       place,
       out: [...prog('out'), ...out],
       in: [...prog('in'), ...inn],
       outTotal: total('from_item'),
       inTotal: total('to_item'),
       via: { out: viaOut.slice(0, LIST_MAX), in: viaIn.slice(0, LIST_MAX), outTotal: viaOut.length, inTotal: viaIn.length },
+      named: { lines: named.slice(0, LIST_MAX), total: named.length },
     };
   }
 }
