@@ -153,6 +153,7 @@ try {
   const toolsAt = first.args.indexOf('--tools');
   expect('Iris has none of the agent’s own tools', toolsAt !== -1 && first.args[toolsAt + 1] === '', true);
   expect('Iris loads no MCP server but Royal’s, and no connector', `${first.args.includes('--strict-mcp-config')} ${first.connectors}`, 'true false');
+  expect('Iris goes without the browser tools (Claude in Chrome)', first.args.includes('--chrome'), false);
   expect('Royal’s board tools run without asking', first.args[first.args.indexOf('--allowedTools') + 1], 'mcp__royal__open_board,mcp__royal__boards,mcp__royal__board');
   expect('so the agent’s servers are not listed for Iris', existsSync(join(rec, 'mcp-lists')), false);
   const deny = denied(first.args);
@@ -242,6 +243,10 @@ try {
   expect('Royal’s own approval tool is never left out', bdeny.some((t) => t.startsWith('mcp__royal')), false);
   expect('no connector chosen: the agent fetches none', `${bs.connectors} ${bdeny.some((t) => t.startsWith('mcp__claude_ai'))}`, 'false false');
   expect('something chosen: the agent’s servers are not all skipped', bs.args.includes('--strict-mcp-config'), false);
+  // The browser tools (12-23 user: Claude in Royal must be able to use Chrome):
+  // the agent's own server, not the folder's, so never left out.
+  expect('a board has the browser tools, never left out', `${bs.args.includes('--chrome')} ${bdeny.some((t) => t.includes('chrome'))}`, 'true false');
+  expect('the browser is not taken for a server that turned up unchosen', boardEvents.some((e) => e.id === bid && e.ev.type === 'notice' && e.ev.text.includes('chrome')), false);
   expect('the agent’s servers listed once for the folder', readFileSync(join(rec, 'mcp-lists'), 'utf8').trim().split('\n').join(), realpathSync(work));
   const after = await call('logins.state');
   expect('the login list reads the servers as the board reported them', after.filter((r) => r.group === 'mcp').map((r) => `${r.name}:${r.state}`).join(' '), 'alpha:ok');
@@ -330,6 +335,7 @@ try {
   await until('the reply after gamma', () => btext(g.id) === 'echo: Raise: after gamma');
   const afterGamma = starts().at(-1).args;
   expect('the next start leaves gamma out and goes on with the conversation', `${starts().length - gammaStarts} ${denied(afterGamma).includes('mcp__gamma')} ${afterGamma.join(' ').includes(`--resume sess-${gStart.pid}`)}`, '1 true true');
+  expect('the browser stays on that start, named in no notice', `${afterGamma.includes('--chrome')} ${denied(afterGamma).some((t) => t.includes('chrome'))} ${bevents(g.id).some((e) => e.type === 'notice' && e.text.includes('chrome'))}`, 'true false false');
   await call('boards.raise', { id: g.id, text: 'once more' });
   await until('the reply once more', () => btext(g.id) === 'echo: Raise: once more');
   expect('no second restart once gamma is left out', starts().length - gammaStarts, 1);

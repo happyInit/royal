@@ -18,7 +18,8 @@
 // (OWN-AFTER-STOP), after the turn under way; a stop ends that turn too.
 // Its MCP servers: `mcp list` gives alpha, beta and one claude.ai connector
 // (each call noted in rec/mcp-lists). A conversation asked for its servers
-// answers alpha and beta, gamma too once rec/gamma exists, and each with
+// answers alpha and beta, gamma too once rec/gamma exists, the browser
+// (claude-in-chrome) when started with --chrome, and each with
 // settings holding a made-up key, as the real answer can.
 import { chmodSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -165,7 +166,7 @@ rl.createInterface({ input: process.stdin }).on('line', async (line) => {
     return;
   }
   if (msg.type === 'control_request' && msg.request.subtype === 'mcp_status') {
-    const names = ['royal', 'alpha', 'beta', ...(fs.existsSync(rec + '/gamma') ? ['gamma'] : [])];
+    const names = ['royal', 'alpha', 'beta', ...(fs.existsSync(rec + '/gamma') ? ['gamma'] : []), ...(a.includes('--chrome') ? ['claude-in-chrome'] : [])];
     const mcpServers = names.map((name) => ({ name, status: name === 'beta' ? 'needs-auth' : 'connected', config: { type: 'http', url: 'https://example.invalid/mcp?key=FAKE-KEY-NOT-REAL' }, tools: [{ name: 'read', annotations: { readOnly: true } }] }));
     out({ type: 'control_response', response: { subtype: 'success', request_id: msg.request_id, response: { mcpServers } } });
     return;

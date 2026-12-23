@@ -28,6 +28,18 @@ const ALONE = ['--settings', JSON.stringify({ crossSessionInbound: 'refuse' })];
 // lists them (2.1.325); a name the agent does not have is no matter.
 const OUTSIDE_TOOLS = ['SendMessage', 'ListAgents', 'RemoteTrigger', 'Workflow', 'SendToProject', 'SendToProjectContext', 'CronCreate', 'CronDelete', 'CronList', 'ScheduleWakeup', 'PushNotification', 'DesignSync', 'EnterWorktree', 'ExitWorktree'];
 
+// Claude in Chrome (code.claude.com/docs/en/chrome): the agent's browser tools,
+// its built-in MCP server claude-in-chrome, which drives the person's own
+// Chrome through the Claude extension. A board does the work, so its
+// conversation has them (12-23 user: Claude in Royal must be able to use
+// Chrome). --chrome turns them on for one session (cli-reference): a -p
+// conversation does not take the person's "Enabled by default" choice by
+// itself (12-23: that choice was on, and no board's conversation reported the
+// server). Each browser action is approved as the agent's other tools are: by
+// the permission mode, else on Royal's screen. Iris, the front desk, goes
+// without. Not chosen on the SSOT screen: it is the agent's, not the folder's.
+const CHROME_SERVER = 'claude-in-chrome';
+
 // The agent's file tools that only read: open a file, search inside files,
 // list files by name. A reading run (readCommand) gets these and no others.
 const READ_TOOLS = ['Read', 'Grep', 'Glob'];
@@ -220,6 +232,7 @@ export class ClaudePlugin extends CliAgent implements AgentPlugin {
   readonly id = 'claude';
   readonly name = 'Claude Code';
   readonly publisher = 'Anthropic';
+  readonly boardServers = [CHROME_SERVER];
 
   protected async places(env: Record<string, string>): Promise<Candidate[]> {
     const home = os.homedir();
@@ -409,6 +422,8 @@ export class ClaudePlugin extends CliAgent implements AgentPlugin {
     // (a -p run with no mode starts in Manual).
     if (opts.permissionMode === 'auto' && (await this.takesAutoMode(opts.modelArgs))) args.push('--permission-mode', 'auto');
     if (opts.ask) args.push('--mcp-config', opts.ask.mcpConfig, '--permission-prompt-tool', opts.ask.tool);
+    // A board's conversation has the browser tools (CHROME_SERVER).
+    if (!opts.royalOnly) args.push('--chrome');
     const load = opts.royalOnly ? frontArgs(opts.royalOnly) : loadArgs(opts.tools);
     return { file: inst.path, args: [...args, ...load.args, '--append-system-prompt', [sessionNote(opts.name), opts.instructions].filter(Boolean).join('\n\n'), ...opts.modelArgs], cwd: opts.cwd, env: { ...(await userEnv()), ...load.env } };
   }

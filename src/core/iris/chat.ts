@@ -508,6 +508,14 @@ export class AgentChat {
     return this.seen;
   }
 
+  // The servers that are the work folder's: not Royal's own, and not the
+  // agent's own that a board has (boardServers, the browser), which are
+  // neither chosen nor left out.
+  private folderServers(agent: AgentPlugin | null, names: string[]): string[] {
+    const own = agent?.boardServers ?? [];
+    return names.filter((n) => n !== OWN_SERVER && !own.includes(n));
+  }
+
   // The MCP servers the agent has in this folder, as last seen: by listMcp the
   // first time (it checks each server, a few seconds), then by each
   // conversation's own report. Royal's own tool is not one of them.
@@ -515,13 +523,13 @@ export class AgentChat {
     const saved = this.get(`mcp.known:${folder}`);
     if (saved) {
       try {
-        return JSON.parse(saved) as string[];
+        return this.folderServers(agent, JSON.parse(saved) as string[]);
       } catch {
         // read again below
       }
     }
     const listed = agent.listMcp ? (await agent.listMcp(folder).catch(() => [] as FoundTool[])).map((t) => t.name) : [];
-    const names = [...new Set(listed)].filter((n) => n !== OWN_SERVER).sort();
+    const names = [...new Set(this.folderServers(agent, listed))].sort();
     this.set(`mcp.known:${folder}`, JSON.stringify(names));
     return names;
   }
@@ -534,7 +542,7 @@ export class AgentChat {
   private onTools(folder: string, tools: FoundTool[]): void {
     if (this.who.tools) return; // a front desk has Royal's server only
     this.seen = tools.filter((t) => t.name !== OWN_SERVER);
-    const names = this.seen.map((t) => t.name);
+    const names = this.folderServers(this.agent, this.seen.map((t) => t.name));
     let known: string[] = [];
     try {
       known = JSON.parse(this.get(`mcp.known:${folder}`) ?? '[]') as string[];

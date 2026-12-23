@@ -137,6 +137,11 @@ export interface AgentPlugin {
   // The line that asks a running conversation which MCP servers it has. The
   // answer comes back through readChat as a 'tools' event (names and state only).
   chatToolsRequest?(): string;
+  // The agent's own MCP servers that a board's conversation has, by the names
+  // that answer gives (the browser): not the work folder's, so not chosen on
+  // the SSOT screen, never left out, and never taken for one that turned up
+  // unchosen. A front desk goes without them.
+  readonly boardServers?: readonly string[];
   // A line that changes a running conversation without starting it again
   // (12-22 user: "그 판이 완전히 종료되기전까진 그냥 계속 유지"): stop the reply
   // under way, or change the model or the effort level. The answer comes back
