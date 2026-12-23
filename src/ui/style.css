@@ -168,6 +168,8 @@ button:disabled { cursor: default; opacity: .55; }
 .drawer.chatw .imboard .sb { order: 2; }
 .drawer.chatw .imboard .imbx { flex: 1 1 100%; order: 3; white-space: normal; }
 .dft .rowb { margin-top: 8px; }
+/* 멈춤 in the chatbot's bottom row while Iris answers, red as the Iris window's. */
+.sb.cwstop { background: var(--red); border-color: var(--red); color: #fff; font-weight: 600; }
 
 /* Today's briefing (brief.ts): at the top of the chatbot, and once a day as the greeting over the board. */
 .bf .cs .sl { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; font-size: 11.5px; font-weight: 700; color: var(--fg); letter-spacing: .2px; margin-bottom: 6px; }

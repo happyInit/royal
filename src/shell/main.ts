@@ -367,6 +367,17 @@ function createWindow(): void {
           console.log(`smoke: the briefing unfolds=${brief}: ${String(await run(`[...document.querySelectorAll('#msgs .bf .cs')].map((c) => c.innerText.replace(/\\n+/g, ' / ')).join(' || ')`))}`);
           await shot('board-3b-brief');
           await click('#cw-brief');
+          // 12-23 the person ("iris는 중간에 명령을 멈출 방법이 없네"): while Iris answers,
+          // ■ 멈춤 is in the chatbot's bottom row; it stops her answer, says so, and goes.
+          const noStop = await run(`document.getElementById('cw-stop').hidden`);
+          await run(`(() => { const i = document.getElementById('irisin'); i.focus(); i.value = 'SLOW 작은 창에서 멈춤'; return true; })()`);
+          keyIn('Enter');
+          const stopShown = await until(`!document.getElementById('cw-stop').hidden && document.getElementById('cw-stop').textContent.trim() === '멈춤' && !!document.querySelector('#cw-stop svg.ico-stop')`, 10_000);
+          await shot('board-3c-chatbot-stop');
+          await click('#cw-stop');
+          const stopGone = await until(`document.getElementById('cw-stop').hidden && /멈췄습니다/.test(document.getElementById('msgs').textContent)`, 10_000);
+          const irisIdle = !((await core.call('iris.state', {})) as { busy: boolean }).busy;
+          console.log(`smoke: while Iris answers the chatbot has ■ 멈춤 (none before)=${noStop === true && stopShown}, it stops her and says so, then goes=${stopGone && irisIdle}`);
           // Moved by its head and sized by its corner, with the mouse.
           const c0 = await boxOf('#chatw');
           await drag(c0.x + 70, c0.y + 18, -240, -60);

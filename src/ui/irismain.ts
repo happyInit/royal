@@ -251,6 +251,18 @@ async function pickFolder(): Promise<boolean> {
   }
 }
 
+// 멈춤 in either Iris window: the reply under way and the work it left running
+// behind stop; the conversation and its process stay for the next message.
+export async function irisMainStop(): Promise<void> {
+  if (!st?.busy) return;
+  try {
+    st = { ...(await call<IrisState>('iris.stop')), log: st.log };
+  } catch (e) {
+    toast('Iris', errText(e), 'red');
+  }
+  changed();
+}
+
 export async function irisMainSend(text: string): Promise<void> {
   const t = text.trim();
   if (!t && !attached.length) return;
@@ -406,12 +418,7 @@ export function initIrisMain(): void {
   };
   $('im-send').onclick = async () => {
     if (st?.busy) {
-      try {
-        st = { ...(await call<IrisState>('iris.stop')), log: st.log };
-      } catch (e) {
-        toast('Iris', errText(e), 'red');
-      }
-      changed();
+      await irisMainStop();
       return;
     }
     const t = input.value;

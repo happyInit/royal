@@ -10,7 +10,8 @@
 import { briefEl, loadNews } from './brief';
 import { askEl, type Item, itemEl, workingEl } from './chatview';
 import { $, avatar, el, hm, load, onDrag, save } from './dom';
-import { irisAnswer, irisAsks, irisBusy, irisItems, irisMainSend, irisMainShown, onIrisNews } from './irismain';
+import { icon } from './icons';
+import { irisAnswer, irisAsks, irisBusy, irisItems, irisMainSend, irisMainShown, irisMainStop, onIrisNews } from './irismain';
 
 type Mode = 'small' | 'big' | 'full';
 type Sized = 'small' | 'big';
@@ -145,6 +146,8 @@ function toggleBrief(): void {
 
 export function renderChat(): void {
   if (!open) return;
+  // 멈춤 while Iris answers, as in the Iris window (12-23 the person: 중간에 멈출 방법이 있어야).
+  $('cw-stop').hidden = !irisBusy();
   const items = irisItems().filter(shows);
   const asks = irisAsks();
   const last = items[items.length - 1];
@@ -329,6 +332,9 @@ function initWindow(): void {
     void irisMainSend(t);
   });
   $('cw-brief').onclick = toggleBrief;
+  // ■ before the word (J-94), as on the cards and in the Iris window.
+  $('cw-stop').replaceChildren(icon('stop'), '멈춤');
+  $('cw-stop').onclick = () => void irisMainStop();
   window.addEventListener('resize', () => {
     if (open) apply();
   });
