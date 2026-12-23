@@ -16,7 +16,10 @@
 #
 # Before the app is changed, the data is backed up and the copy checked: whole,
 # the same layout version, and as many rows in each table as the data. If it is
-# not, nothing is changed, and the app this script quit opens again.
+# not, nothing is changed, and the app this script quit opens again. Once the
+# new app is in, older backups go: the newest two and the last of each of the
+# past seven days stay, and so does one that holds a board or record lines the
+# data no longer has (it is named).
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -84,6 +87,56 @@ check_backup() {
     return 1
   fi
   say "the backup is whole: layout version $(echo "$has" | head -1), $(($(echo "$has" | wc -l) - 1)) tables with as many rows as the data"
+}
+
+# Older backups go once a new one has passed its check, the way tools that keep
+# such copies clean up as they make new ones (Homebrew: "brew install, brew
+# upgrade and brew reinstall will cleanup all formulae when this number of days
+# has passed", docs.brew.sh/Manpage). Kept: the newest two (the roll back's hint
+# takes the newest), and the last of each of the past seven days, so a board
+# deleted by mistake can still be found in one: many near, fewer far, as Time
+# Machine keeps its backups (support.apple.com/en-us/104984). A copy that holds
+# a board the data no longer has, or more record lines for a board than the
+# data, stays and is named: the person decides. Only royal-<time>.db copies are
+# looked at; a failed-* copy and any other file stay.
+KEEP_NEWEST=2
+KEEP_DAYS=7
+BOARDS_SQL="SELECT 'b ' || id FROM boards UNION ALL SELECT 'l ' || board_id || ' ' || count(*) FROM board_log GROUP BY board_id"
+# What a copy holds that the data does not, in words (nothing printed: nothing more).
+holds_more() {
+  local ours theirs
+  ours=$(sqlite3 -readonly "$data/royal.db" "$BOARDS_SQL" 2>/dev/null) || { echo "the data could not be read to compare"; return 0; }
+  theirs=$(sqlite3 "$(sqlite_uri "$1")" "$BOARDS_SQL" 2>/dev/null) || { echo "it could not be compared with the data"; return 0; }
+  awk 'NR == FNR { if ($1 == "b") b[$2] = 1; else l[$2] = $3; next }
+    $1 == "b" && !($2 in b) { gone = gone " " $2 }
+    $1 == "l" && $3 > ($2 in l ? l[$2] : 0) { more = more " " $2 " (" $3 " > " ($2 in l ? l[$2] : 0) ")" }
+    END { if (gone != "") printf "board%s gone from the data", gone; if (gone != "" && more != "") printf "; "; if (more != "") printf "more record lines for board%s", more }' \
+    <(echo "$ours") <(echo "$theirs")
+}
+prune_backups() {
+  local newest="$1" cutoff f d n=0 seen=" " why kept=0 gone=0
+  cutoff=$(date -v-"$((KEEP_DAYS - 1))"d +%Y%m%d)
+  # Newest first by name, the time each was made. A dry run makes no new copy: it counts by its name.
+  for f in $({ ls "$data/backups" 2>/dev/null || true; if [ -n "$dry" ]; then basename "$newest"; fi; } | grep -E '^royal-[0-9]{8}-[0-9]{6}[.]db$' | LC_ALL=C sort -ru || true); do
+    n=$((n + 1))
+    d=${f:6:8}
+    if [ "$n" -le "$KEEP_NEWEST" ]; then seen="$seen$d "; kept=$((kept + 1)); continue; fi
+    case "$seen" in
+      *" $d "*) ;;
+      *) if [[ ! "$d" < "$cutoff" ]]; then seen="$seen$d "; kept=$((kept + 1)); continue; fi ;;
+    esac
+    why=$(holds_more "$data/backups/$f")
+    if [ -n "$why" ]; then say "kept the older backup $f: $why"; kept=$((kept + 1)); continue; fi
+    if [ -n "$dry" ]; then
+      say "would remove the older backup $f"
+    elif rm -f "$data/backups/$f"; then
+      say "removed the older backup $f"
+    else
+      say "could not remove the older backup $f"; kept=$((kept + 1)); continue
+    fi
+    gone=$((gone + 1))
+  done
+  if [ -n "$dry" ]; then say "backups: would keep $kept, remove $gone"; else say "backups: kept $kept, removed $gone"; fi
 }
 
 # A board still working would be cut off when the app quits.
@@ -161,6 +214,7 @@ if [ "$mode" = install ]; then
   fi
   say "copying $new to $apps/Royal.app"
   run ditto "$new" "$apps/Royal.app"
+  if [ -n "${backup:-}" ]; then prune_backups "$backup"; fi
 else
   [ -d "$apps/Royal.prev.app" ] || { say "no $apps/Royal.prev.app to put back"; exit 1; }
   run rm -rf "$apps/Royal.undone.app"
