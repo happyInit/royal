@@ -23,7 +23,10 @@ import { initBell, renderBellList, toast } from './toasts';
 type Pop = 'loginlist' | 'belllist' | 'refreshlist' | null;
 
 let home = '';
+// The terminal's folder: where the sessions run (the core's work folder) until
+// the person picks another with 폴더.
 let cwd = '';
+let cwdPicked = false;
 let wasModelStep = false;
 let pop: Pop = null;
 // The sign-ins of what was chosen on the first-run screen (GitHub, AWS, the
@@ -183,22 +186,38 @@ function setPop(p: Pop): void {
 
 // Laid over what is there (patch): the screen is drawn again at every event,
 // and a button replaced under the mouse loses the click.
+// What the terminal can open: the person's own shell, which needs no agent
+// (K-84), then a session of each agent ready to use.
+interface Opener {
+  key: string;
+  label: string;
+  title: string;
+  run?: () => void;
+}
+
+function openers(ready: PluginView[]): Opener[] {
+  const list: Opener[] = [{ key: 'shell', label: '＋ 셸', title: '이 폴더에서 셸을 엽니다(명령을 직접 칩니다)', run: () => void openShell() }];
+  if (ready.length === 0) list.push({ key: 'none', label: '＋ 세션', title: '에이전트를 먼저 등록하세요' });
+  for (const v of ready) list.push({ key: v.id, label: `＋ ${v.name} 세션`, title: `${v.name}로 새 세션`, run: () => void openSession(v) });
+  return list;
+}
+
+function openerButtons(prefix: string, list: Opener[]): HTMLButtonElement[] {
+  return list.map((o) => {
+    const b = o.run ? button(`${prefix}-${o.key}`, o.label, '', o.run) : el('button', undefined, o.label);
+    b.disabled = !o.run;
+    b.title = o.title;
+    return b;
+  });
+}
+
 function renderNewSessions(ready: PluginView[]): void {
-  if (ready.length === 0) {
-    const b = el('button', undefined, '＋ 세션');
-    b.disabled = true;
-    b.title = '에이전트를 먼저 등록하세요';
-    patch($('newsessions'), [b]);
-    return;
-  }
-  patch(
-    $('newsessions'),
-    ready.map((v) => {
-      const b = button(`ns-${v.id}`, `＋ ${v.name} 세션`, '', () => openSession(v));
-      b.title = `${v.name}로 새 세션`;
-      return b;
-    }),
-  );
+  const list = openers(ready);
+  patch($('newsessions'), openerButtons('ns', list));
+  // With no tab open, the terminal's middle offers the same (K-87), never an empty box.
+  const row = el('div', 'teb');
+  row.append(...openerButtons('te', list));
+  patch($('tempty'), [el('div', 'tet', '열린 탭이 없습니다'), row]);
 }
 
 function render(): void {
@@ -277,8 +296,24 @@ function briefLogins(): BriefLogin[] {
   return [...agents, ...tools];
 }
 
-function openSession(v: PluginView): void {
-  void openTab('session', v.id, `${v.name} · ${baseName(cwd)}`, cwd);
+// Until the person picks a folder, the terminal follows the work folder, which
+// may be set or changed after the app started.
+async function terminalFolder(): Promise<string> {
+  if (!cwdPicked) {
+    cwd = await call<string>('terminal.folder').catch(() => cwd || home);
+    renderCwd();
+  }
+  return cwd;
+}
+
+async function openSession(v: PluginView): Promise<void> {
+  const dir = await terminalFolder();
+  void openTab('session', v.id, `${v.name} · ${baseName(dir)}`, dir);
+}
+
+async function openShell(): Promise<void> {
+  const dir = await terminalFolder();
+  void openTab('shell', '', `셸 · ${baseName(dir)}`, dir);
 }
 
 function renderCwd(): void {
@@ -320,10 +355,9 @@ function greet(): void {
 async function init(): Promise<void> {
   // Started with --first-run: the first-run steps show again; what was gathered stays.
   if (new URLSearchParams(location.search).has('first-run')) for (const k of ['royal.setup.ssot', 'royal.setup.models', 'royal.setup.scan']) localStorage.removeItem(k);
-  const info = await call<{ cwd: string; home: string }>('app.info');
+  const info = await call<{ home: string }>('app.info');
   home = info.home;
-  cwd = info.cwd;
-  renderCwd();
+  await terminalFolder();
 
   initBell();
   initTerminals({ onChange: refreshBrief });
@@ -345,8 +379,11 @@ async function init(): Promise<void> {
   // 최신화: a press starts it (or goes on where it stopped); while it runs, its steps and 멈춤.
   $('refreshbtn').onclick = () => (refreshRunning() ? setPop(pop === 'refreshlist' ? null : 'refreshlist') : void pressRefresh());
   $('termbtn').replaceChildren(icon('term'));
-  named($('termbtn'), '터미널', '아래에 세션 창을 열고 닫습니다(닫아도 세션은 그대로 돕니다).');
-  $('termbtn').onclick = () => toggleDock();
+  named($('termbtn'), '터미널', '아래에 터미널(셸 · 세션)을 열고 닫습니다(닫아도 그 안의 것은 그대로 돕니다).');
+  $('termbtn').onclick = () => {
+    toggleDock();
+    void terminalFolder();
+  };
   $('termhide').onclick = () => setDock(false);
   $('loginbtn').onclick = () => setPop(pop === 'loginlist' ? null : 'loginlist');
   $('bellbtn').onclick = () => setPop(pop === 'belllist' ? null : 'belllist');
@@ -354,6 +391,7 @@ async function init(): Promise<void> {
     const dir = await call<string | null>('shell.pickFolder');
     if (dir) {
       cwd = dir;
+      cwdPicked = true;
       renderCwd();
     }
   };

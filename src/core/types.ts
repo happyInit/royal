@@ -276,8 +276,9 @@ export interface PluginInfo {
 
 // 'aws-login' is the aws tool's own sign-in for one IAM Identity Center
 // session (named in `login`), 'gh-login' the gh tool's own sign-in for one
-// host (named in `login`); the others belong to an agent plugin.
-export type TerminalKind = 'session' | 'login' | 'install' | 'aws-login' | 'gh-login';
+// host (named in `login`); 'shell' is the person's own login shell (K-84), in
+// the folder given or else the work folder; the others belong to an agent plugin.
+export type TerminalKind = 'session' | 'login' | 'install' | 'aws-login' | 'gh-login' | 'shell';
 
 // A sign-in of something the person chose on the first-run screen, for the
 // login list (12-21, the person: the list shows the state, and a signed-out

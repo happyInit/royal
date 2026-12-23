@@ -5,7 +5,8 @@
 // state · session · importance · stages), the person's prompt, the session's
 // analysis and options from its last report, and the buttons (Call · Raise ·
 // Check · Fold). What the session did step by step (its tools) is in the
-// card's 터미널 panel, not on the card. With no card open, the middle is Iris.
+// card's 기록 panel, not on the card; the card's 터미널 opens a shell where the
+// board's session runs (K-84). With no card open, the middle is Iris.
 import type { Board, BoardView } from '../core/boards/boards';
 import type { ChatEvent } from '../core/types';
 import { call, onEvent } from './bridge';
@@ -15,7 +16,9 @@ import { icon, named } from './icons';
 import { modelWindow, openPicker, pickLabel } from './pickmodel';
 import { ding } from './sound';
 import { changed } from './state';
+import { openShellFor } from './terminals';
 import { toast } from './toasts';
+import { W } from './words';
 
 const STAGES = ['Preflop', 'Flop', 'Turn', 'River', 'Showdown'];
 const LAYOUT = 'royal.boards.layout';
@@ -671,7 +674,7 @@ function cardEl(b: Board, items: Item[]): HTMLElement {
   pane.dataset.min = minKind(b);
   pane.append(stripEl(b));
 
-  // The head: title, state and session; importance, 터미널, ✕; the stages.
+  // The head: title, state and session; importance, 기록, 터미널, ✕; the stages.
   const head = el('div', 'cs head');
   const dh = el('div', 'dh');
   dh.draggable = true;
@@ -715,15 +718,23 @@ function cardEl(b: Board, items: Item[]): HTMLElement {
     stop.onclick = () => void stopBoard(b.id);
     hb.append(stop);
   }
-  const term = el('button', `x ic${termId === b.id ? ' on' : ''}`);
-  term.append(icon('term'));
-  term.dataset.act = 'term';
-  named(term, '터미널', '이 판 세션이 한 일(도구 줄까지)을 아래에 엽니다');
-  term.onclick = () => {
+  // 기록 (K-84): what this board's session did, its tools included, under the
+  // cards. A word: no picture says it to everyone (J-94).
+  const rec = el('button', `x recb${termId === b.id ? ' on' : ''}`, W.record);
+  rec.dataset.act = 'log';
+  rec.title = `${W.record}\n이 판 세션이 한 일(도구 줄까지)을 아래에 엽니다`;
+  rec.onclick = () => {
     termId = termId === b.id ? null : b.id;
     drawn = '';
     changed();
   };
+  // 터미널 (K-84): this board's own shell tab in the terminal below, where the
+  // board's session runs. Talking to the session stays on the card (12-22).
+  const term = el('button', 'x ic');
+  term.append(icon('term'));
+  term.dataset.act = 'term';
+  named(term, '터미널', '이 판 세션이 도는 폴더에서 셸을 아래 터미널에 엽니다(다시 누르면 그 탭으로)');
+  term.onclick = () => openShellFor(`board-${b.id}`, `판 ${b.id} · 셸`);
   const x = el('button', 'x ic');
   x.append(icon('close'));
   x.dataset.act = 'close';
@@ -732,7 +743,7 @@ function cardEl(b: Board, items: Item[]): HTMLElement {
     e.stopPropagation();
     closeCard(b.id);
   };
-  hb.append(term, ...(ended ? [] : [minBtn(b.id)]), x);
+  hb.append(rec, term, ...(ended ? [] : [minBtn(b.id)]), x);
   dh.append(left, hb);
   head.append(dh, stepsEl(b));
   pane.append(head);
@@ -1218,7 +1229,7 @@ export function cardKey(key: string): boolean {
   return true;
 }
 
-// The 터미널 panel: what the chosen board's session did, its tools included.
+// The 기록 panel: what the chosen board's session did, its tools included.
 // Drawn again only when that changed; it follows the end only when it was at
 // the end (reading further up stays put).
 let termDrawn = '';

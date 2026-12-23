@@ -13,6 +13,7 @@ import { MapWork, type MapState } from './map/map';
 import { IRIS_INSTRUCTIONS, irisTools } from './iris/front';
 import { chosenLogins } from './logins';
 import { resetUserEnv, userEnv } from './env';
+import { shellCommand } from './loginshell';
 import { WorkModels, WORKS } from './models';
 import { ClaudePlugin } from './plugins/claude';
 import { CodexPlugin } from './plugins/codex';
@@ -386,6 +387,14 @@ function folder(p: unknown): string {
   return dir;
 }
 
+// Where sessions run: the work folder the person set (Iris and the boards use
+// it, K-21), or the home folder before one is set or when it is gone. Never the
+// folder the app happened to start in (an app the Mac opens starts in /).
+function workFolder(): string {
+  const dir = iris.state().folder;
+  return dir && fs.statSync(dir, { throwIfNoEntry: false })?.isDirectory() ? dir : os.homedir();
+}
+
 async function installCommand(agent: AgentPlugin): Promise<Command> {
   const real = await agent.installCommand();
   if (!fakeInstall) return real;
@@ -572,6 +581,10 @@ const handlers: Record<string, (p: Params) => unknown> = {
       const host = text(p.login, 'login');
       if (!/^[A-Za-z0-9.-]+$/.test(host)) throw new Error('bad host');
       cmd = { file: 'gh', args: ['auth', 'login', '--hostname', host, '--web'], cwd: os.homedir(), env: await userEnv() };
+    } else if (p.kind === 'shell') {
+      // The person's own shell (K-84): no agent in it, and Royal reads nothing
+      // typed there. In the folder given, else where the sessions run.
+      cmd = shellCommand(p.cwd ? folder(p.cwd) : workFolder());
     } else {
       const agent = registered(p.plugin);
       if (p.kind === 'install') cmd = await installCommand(agent);
@@ -581,7 +594,7 @@ const handlers: Record<string, (p: Params) => unknown> = {
     }
     if (p.kind === 'install') installing.add(id);
     try {
-      terminals.open(id, cmd, size(p.cols, 1000), size(p.rows, 500));
+      terminals.open(id, cmd, size(p.cols, 1000), size(p.rows, 500), p.kind === 'shell');
     } catch (e) {
       installing.delete(id);
       throw e;
@@ -591,6 +604,10 @@ const handlers: Record<string, (p: Params) => unknown> = {
   'terminal.write': (p) => terminals.write(text(p.id, 'id'), typeof p.data === 'string' ? p.data : ''),
   'terminal.resize': (p) => terminals.resize(text(p.id, 'id'), size(p.cols, 1000), size(p.rows, 500)),
   'terminal.close': (p) => terminals.close(text(p.id, 'id')),
+  // The folder the terminal's tabs open in until the person picks another.
+  'terminal.folder': () => workFolder(),
+  // Shell tabs with a command in front: asked before one tab or the app closes.
+  'terminal.busy': (p) => terminals.busy(p.id === undefined ? undefined : text(p.id, 'id')),
 };
 
 readline.createInterface({ input: process.stdin }).on('line', async (line) => {

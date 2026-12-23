@@ -2,7 +2,7 @@
 //   node tools/iris-shot.mjs <folder for the pictures>
 // The app runs with a throwaway home whose login shell finds the stand-in
 // first (tools/fake-claude.mjs) and a throwaway data folder.
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -30,6 +30,18 @@ p.stdout.on('data', (d) => {
   for (const line of String(d).split('\n')) if (line.startsWith('smoke')) console.log(line);
 });
 p.on('exit', (code) => {
-  rmSync(root, { recursive: true, force: true });
-  process.exitCode = code ?? 1;
+  // K-84: the commands the check left running in shell tabs (sleep 31 · 32) end
+  // with the app. Its core closes the terminals as it goes, a moment after.
+  setTimeout(() => {
+    let left = '';
+    try {
+      left = execFileSync('/usr/bin/pgrep', ['-f', '^sleep 3[12]$']).toString().trim();
+    } catch {
+      // pgrep found none.
+    }
+    console.log(`smoke: no command left running after the app quit=${left === ''}`);
+    rmSync(root, { recursive: true, force: true });
+    process.exitCode = code ?? 1;
+    if (left) process.exitCode = 1;
+  }, 1500);
 });

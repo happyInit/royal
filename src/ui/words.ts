@@ -37,4 +37,7 @@ export const W = {
   // path: a path a route sends to a service, decided by the AI (길 읽기).
   origin: { doc: '문서가 말함', file: '파일에서 확인', ai: 'AI가 읽고 정함', shape: '같은 모양으로 정함', path: '길을 보고 AI가 정함', program: '배포 문서로 확인' },
   pathStep: '길 묻기',
+  // What a board's session did, its tools included (K-84: it was called 터미널,
+  // but it shows a record, and nothing can be typed in it).
+  record: '기록',
 } as const;

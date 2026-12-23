@@ -7,10 +7,12 @@
 #
 #   --dry-run  say what it would do and change nothing
 #   --no-open  do not open the app at the end
-#   --force    go on while a board is still working (quitting cuts it off)
+#   --force    go on while a board is still working or a command runs in a
+#              terminal tab (quitting cuts the board off; Royal asks about the command)
 #
 #   ROYAL_APPS_DIR   where the app goes (default ~/Applications)
-#   ROYAL_USER_DATA  the data folder to back up first (default ~/Library/Application Support/Royal)
+#   ROYAL_USER_DATA  the data folder to back up first (default ~/Library/Application Support/Royal);
+#                    the app opened at the end uses it too
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -41,6 +43,29 @@ if [ -f "$data/royal.db" ] && [ -z "$force" ]; then
   going=$(sqlite3 -readonly "$data/royal.db" "SELECT count(*) FROM boards WHERE state = 'going'" 2>/dev/null || echo 0)
   if [ "${going:-0}" -gt 0 ]; then
     say "$going board(s) still working. Try again when they are done, or add --force."
+    exit 1
+  fi
+fi
+
+# A command running in a shell tab would stop with the app. A shell tab is a
+# child of the app's core with a terminal of its own; a command runs in it when
+# the terminal's foreground group is not the shell's own (what Royal asks about
+# before it quits, src/core/loginshell.ts).
+busy_shells() {
+  local core s pg tp n=0
+  core=$(pgrep -f "^$apps/Royal.app/Contents/MacOS/Royal .*/dist/core/main[.]js\$" | head -1 || true)
+  if [ -n "$core" ]; then
+    for s in $(pgrep -P "$core" || true); do
+      read -r pg tp <<<"$(ps -o pgid=,tpgid= -p "$s" 2>/dev/null || true)"
+      if [ -n "${tp:-}" ] && [ "$tp" -gt 0 ] && [ "$tp" != "${pg:-}" ]; then n=$((n + 1)); fi
+    done
+  fi
+  echo "$n"
+}
+if [ -z "$force" ]; then
+  busy=$(busy_shells)
+  if [ "$busy" -gt 0 ]; then
+    say "a command is still running in $busy terminal tab(s). Try again when it is done, or add --force (Royal then asks before it quits)."
     exit 1
   fi
 fi
@@ -86,5 +111,15 @@ else
   fi
 fi
 
-if [ -n "$open_after" ]; then run open "$apps/Royal.app"; fi
+# Opened as the Dock opens it. \`open\` hands its own environment to the app
+# ("Opened applications inherit environment variables just as if you had
+# launched the application directly through its full path", man open), and this
+# script may run inside an editor or an agent session: a fresh login's values only.
+open_clean() {
+  env -i HOME="$HOME" USER="${USER:-$(id -un)}" LOGNAME="${LOGNAME:-${USER:-$(id -un)}}" SHELL="${SHELL:-/bin/zsh}" \
+    TMPDIR="${TMPDIR:-/tmp}" PATH=/usr/bin:/bin:/usr/sbin:/sbin \
+    ${SSH_AUTH_SOCK:+"SSH_AUTH_SOCK=$SSH_AUTH_SOCK"} ${__CF_USER_TEXT_ENCODING:+"__CF_USER_TEXT_ENCODING=$__CF_USER_TEXT_ENCODING"} \
+    ${ROYAL_USER_DATA:+"ROYAL_USER_DATA=$ROYAL_USER_DATA"} /usr/bin/open "$@"
+}
+if [ -n "$open_after" ]; then run open_clean "$apps/Royal.app"; fi
 say "done"

@@ -1,11 +1,12 @@
 // Asks before something that cannot be undone. While it is open the window
 // behind takes no clicks, so quick clicks where a button was never say yes.
-// 취소 has the focus (Enter alone says no), and Esc or a click outside says no.
+// The no button (취소 unless named) has the focus (Enter alone says no), and Esc
+// or a click outside says no.
 import { el } from './dom';
 
 let open: ((yes: boolean) => void) | null = null;
 
-export function ask(title: string, lines: string[], yes: string): Promise<boolean> {
+export function ask(title: string, lines: string[], yes: string, noWord = '취소'): Promise<boolean> {
   open?.(false);
   return new Promise((resolve) => {
     const bg = el('div', 'askbg');
@@ -18,7 +19,7 @@ export function ask(title: string, lines: string[], yes: string): Promise<boolea
     head.id = 'ask-title';
     box.append(head);
     for (const line of lines) box.append(el('p', undefined, line));
-    const no = el('button', 'tbtn', '취소');
+    const no = el('button', 'tbtn', noWord);
     no.id = 'ask-no';
     const ok = el('button', 'tbtn askyes', yes);
     ok.id = 'ask-yes';

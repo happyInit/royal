@@ -2,8 +2,8 @@
 // passes messages between the page and the core. Swapping the shell (for
 // example to Tauri) should only touch this folder.
 import { app, BrowserWindow, dialog, ipcMain, nativeTheme } from 'electron';
-import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
-import { writeFile } from 'node:fs/promises';
+import { execFileSync, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { mkdtemp, writeFile } from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import * as readline from 'node:readline';
@@ -23,7 +23,7 @@ const CORE_METHODS = new Set([
   'iris.state', 'iris.folder', 'iris.send', 'iris.stop', 'iris.reset', 'iris.answer', 'iris.pick', 'logins.state',
   // The map in the SSOT window (src/ui/map.ts): its line, finding an item, an item's card.
   'map.state', 'map.find', 'map.item',
-  'terminal.open', 'terminal.write', 'terminal.resize', 'terminal.close',
+  'terminal.open', 'terminal.write', 'terminal.resize', 'terminal.close', 'terminal.folder', 'terminal.busy',
 ]);
 
 const smokeArg = process.argv.find((a) => a.startsWith('--smoke-shot'));
@@ -85,6 +85,53 @@ class CoreClient {
 let win: BrowserWindow | null = null;
 let core: CoreClient;
 
+// Asked before the app quits while a shell tab runs a command (K-84, 12-23 the
+// person: 앱을 끌 때도 묻기): quitting closes the terminals, their commands with
+// them. Asked once for a window close, ⌘Q, or a quit signal (SIGTERM comes
+// through before-quit as well, 12-23 check), in the system's own box so it
+// answers even when the page does not.
+let quitting = false;
+let askingQuit = false;
+// The smoke check answers for the person and keeps what was asked.
+const smokeQuit: { asked: string[]; reply: 'quit' | 'stay' } = { asked: [], reply: 'quit' };
+
+async function busyShells(): Promise<{ id: string; command: string }[]> {
+  if (!core) return [];
+  // A core that does not answer must not keep the app from quitting.
+  const late = new Promise<[]>((r) => setTimeout(() => r([]), 2_000));
+  try {
+    return (await Promise.race([core.call('terminal.busy', {}), late])) as { id: string; command: string }[];
+  } catch {
+    return [];
+  }
+}
+
+async function askToQuit(): Promise<void> {
+  if (askingQuit) return;
+  askingQuit = true;
+  try {
+    const busy = await busyShells();
+    let yes = true;
+    if (busy.length > 0) {
+      const message = '셸에서 명령이 돌고 있습니다';
+      const detail = `${busy.length}개 탭에서 도는 명령: ${[...new Set(busy.map((b) => b.command))].join(', ')}\n앱을 끄면 이 명령도 멈춥니다.`;
+      if (smokeShot) {
+        smokeQuit.asked.push(`${message} / ${detail}`);
+        yes = smokeQuit.reply === 'quit';
+      } else {
+        const opts = { type: 'warning' as const, buttons: ['끄기', '그대로 두기'], defaultId: 1, cancelId: 1, noLink: true, message, detail };
+        yes = (await (win ? dialog.showMessageBox(win, opts) : dialog.showMessageBox(opts))).response === 0;
+      }
+    }
+    if (yes) {
+      quitting = true;
+      app.quit();
+    }
+  } finally {
+    askingQuit = false;
+  }
+}
+
 function createWindow(): void {
   const dark = nativeTheme.shouldUseDarkColors;
   win = new BrowserWindow({
@@ -106,6 +153,12 @@ function createWindow(): void {
     },
   });
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  // Closing the window quits the app (window-all-closed): ask first, while the window is there.
+  win.on('close', (e) => {
+    if (quitting) return;
+    e.preventDefault();
+    void askToQuit();
+  });
   win.webContents.on('will-navigate', (e) => e.preventDefault());
   win.once('ready-to-show', () => win?.show());
   void win.loadFile(path.join(__dirname, '..', 'ui', 'index.html'), { query: { ...(smokeShot ? { smoke: '1' } : {}), ...(firstRun ? { 'first-run': '1' } : {}) } });
@@ -457,7 +510,7 @@ function createWindow(): void {
           // title's first line. A top one is as high as 로그인 beside it; a card's is at
           // least 24 by 24 and as high as 멈춤, which keeps its word after a ■; ✕ stands
           // apart from 줄이기. Dark screen and light.
-          type Pics = { top: boolean; topSize: boolean; topNums: string; card: boolean; cardSize: boolean; cardBoxed: boolean; cardNums: string; stop: boolean; apart: number; strip: boolean };
+          type Pics = { top: boolean; topSize: boolean; topNums: string; card: boolean; cardSize: boolean; cardBoxed: boolean; cardNums: string; stop: boolean; rec: boolean; apart: number; strip: boolean };
           const readPics = async (): Promise<Pics> =>
             JSON.parse(
               String(
@@ -478,9 +531,10 @@ function createWindow(): void {
                     topNums: '로그인 ' + n(login.height) + ', ' + tops.map((b) => n(b.width) + '×' + n(b.height)).join(' '),
                     card: pic(head('term'), '터미널') && pic(head('min'), '줄이기') && pic(head('close'), '카드 닫기'),
                     cardSize: cards.every((b) => b.width >= 28 && b.height >= 26 && Math.abs(b.height - sh) <= 0.5),
-                    cardBoxed: ['term', 'min', 'close', 'stop'].every((a) => { const c = getComputedStyle(head(a)); return c.borderTopStyle === 'solid' && c.borderTopColor !== 'rgba(0, 0, 0, 0)' && c.borderTopColor !== c.backgroundColor; }),
+                    cardBoxed: ['log', 'term', 'min', 'close', 'stop'].every((a) => { const c = getComputedStyle(head(a)); return c.borderTopStyle === 'solid' && c.borderTopColor !== 'rgba(0, 0, 0, 0)' && c.borderTopColor !== c.backgroundColor; }),
                     cardNums: cards.map((b) => n(b.width) + '×' + n(b.height)).join(' ') + ', 멈춤 ' + n(sh),
                     stop: !!stop && !!stop.querySelector('svg.ico-stop') && stop.textContent.trim() === '멈춤',
+                    rec: !!head('log') && head('log').textContent.trim() === '기록' && !head('log').querySelector('svg') && head('log').title.split('\\n')[0] === '기록',
                     apart: Math.round(r(head('close')).left - r(head('min')).right),
                     strip: !!q('${P(2)} .mstrip .mgo svg.ico-expand'),
                   };
@@ -498,7 +552,7 @@ function createWindow(): void {
           const picsLight = await readPics();
           await shot('board-icons-light');
           nativeTheme.themeSource = 'system';
-          console.log(`smoke: the top line's 터미널 · 소리 · 알림 are pictures named in title and aria-label, without words=${pics.top && picsLight.top}, as high as 로그인 beside them=${pics.topSize} (${pics.topNums}), the card's 터미널 · 줄이기 · ✕ too=${pics.card}, at least 28 by 26 and as high as 멈춤=${pics.cardSize} (${pics.cardNums}), each in a box of its own=${pics.cardBoxed && picsLight.cardBoxed}, 멈춤 keeps its word after a ■=${pics.stop}, ✕ apart from 줄이기=${pics.apart >= 8} (${pics.apart}px), the small card's 펼치기 a box=${pics.strip}`);
+          console.log(`smoke: the top line's 터미널 · 소리 · 알림 are pictures named in title and aria-label, without words=${pics.top && picsLight.top}, as high as 로그인 beside them=${pics.topSize} (${pics.topNums}), the card's 터미널 · 줄이기 · ✕ too=${pics.card}, at least 28 by 26 and as high as 멈춤=${pics.cardSize} (${pics.cardNums}), each in a box of its own=${pics.cardBoxed && picsLight.cardBoxed}, 멈춤 keeps its word after a ■=${pics.stop}, 기록 a word=${pics.rec}, ✕ apart from 줄이기=${pics.apart >= 8} (${pics.apart}px), the small card's 펼치기 a box=${pics.strip}`);
           // The card's model menu while its session answers: the level is kept at the
           // press, the menu closes, and a note says the answer under way goes on as it is.
           await click(`${P(2)} .mchip`);
@@ -527,13 +581,90 @@ function createWindow(): void {
           console.log(`smoke: 줄이기 makes a working card a bar one line high that says it works, its column of small cards narrowed to 320=${minBusy} (${w0}×${h0} → ${w1}×${h1}px), a question makes the bar 내 차례 in blue=${minAsk}, the end of the work 내 차례 in amber without opening it=${minTurn}, the layout keeps it=${Array.isArray(minSaved.mini) && minSaved.mini.includes(2)}, pressed it opens again=${minOpen}`);
           await click(`${P(2)} [data-act="stop"]`);
           await until(`!document.querySelector('${P(2)} [data-act="stop"]')`, 10_000);
-          // 터미널: what the session did, its tools included, under the cards (not on the card).
+          // 기록 (K-84, was 터미널): what the session did, its tools included, under the cards (not on the card).
           const noTools = await run(`!/touch x/.test(document.querySelector('${P(2)}')?.textContent ?? '')`);
-          await click(`${P(2)} [data-act="term"]`);
+          await click(`${P(2)} [data-act="log"]`);
           const term = await until(`!document.getElementById('bd-term').hidden && /touch x/.test(document.getElementById('bd-term').textContent)`, 5_000);
-          console.log(`smoke: tools not on the card=${String(noTools)}, in its 터미널=${term}`);
-          await shot('board-7-terminal');
+          console.log(`smoke: tools not on the card=${String(noTools)}, in its 기록=${term}`);
+          await shot('board-7-record');
+          await click(`${P(2)} [data-act="log"]`);
+          // K-84: a shell to type commands in. 터미널 on the top line, then ＋ 셸: the
+          // person's login shell in the work folder, with nothing of the app's own
+          // environment (this check runs inside an agent session, so CLAUDECODE is
+          // set around it). What it prints proves the shell ran the line.
+          const typeLine = async (line: string): Promise<void> => {
+            for (const ch of line) {
+              win?.webContents.sendInputEvent({ type: 'char', keyCode: ch });
+              await wait(4);
+            }
+            keyIn('Enter');
+          };
+          const screenText = `(document.querySelector('.tpane:not([hidden]) .xterm-rows')?.textContent ?? '')`;
+          const workTail = `${path.basename(path.dirname(irisWork))}/${path.basename(irisWork)}`;
+          if (await run(`document.getElementById('termp').hidden`)) await click('#termbtn');
+          await click('#ns-shell');
+          const shellUp = await until(`document.querySelector('#ttabs .ttab.on')?.dataset.kind === 'shell' && /셸 · /.test(document.querySelector('#ttabs .ttab.on').textContent) && ${screenText}.trim().length > 0`, 15_000);
+          await wait(500);
+          await typeLine('echo royal-$((40+2)) "[${CLAUDECODE-none}]" "$PWD"');
+          const shellRan = await until(`${screenText}.includes('royal-42 [none] ') && ${screenText}.includes(${JSON.stringify(workTail)})`, 10_000);
+          console.log(`smoke: ＋ 셸 opens the login shell in the work folder, a typed line runs, nothing of the app's own environment in it=${shellUp && shellRan}: ${String(await run(`${screenText}.replace(/\\s+/g, ' ').slice(-160)`))}`);
+          await shot('terminal-1-shell');
+          // The card's 터미널: this board's own shell tab, where its session runs; a
+          // second press comes back to it.
+          const tabCount = `document.querySelectorAll('#ttabs .ttab').length`;
+          const tabs0 = Number(await run(tabCount));
           await click(`${P(2)} [data-act="term"]`);
+          const boardShell = await until(`document.querySelector('#ttabs .ttab.on')?.dataset.key === 'board-2' && /판 2 · 셸/.test(document.querySelector('#ttabs .ttab.on').textContent) && ${screenText}.trim().length > 0`, 15_000);
+          await click(`${P(2)} [data-act="term"]`);
+          await wait(400);
+          const oneTab = Number(await run(tabCount)) === tabs0 + 1 && (await run(`document.querySelector('#ttabs .ttab.on')?.dataset.key === 'board-2'`)) === true;
+          console.log(`smoke: the card's 터미널 opens that board's shell tab=${boardShell}, a second press comes back to it, no new tab=${oneTab}`);
+          // Closing a shell tab while a command runs asks first; 그대로 두기 keeps
+          // it, 닫기 ends the tab and the command.
+          await wait(500);
+          await typeLine('sleep 31');
+          const shRunning = await (async () => {
+            const end = Date.now() + 5_000;
+            while (Date.now() < end) {
+              const b = (await core.call('terminal.busy', {})) as { command: string }[];
+              if (b.some((x) => x.command === 'sleep')) return true;
+              await wait(200);
+            }
+            return false;
+          })();
+          await click('#ttabs .ttab.on .x');
+          const shAsked = await until(`!!document.getElementById('ask') && /sleep/.test(document.getElementById('ask').textContent) && document.getElementById('ask-no').textContent === '그대로 두기' && document.activeElement?.id === 'ask-no'`, 5_000);
+          await shot('terminal-2-ask');
+          await click('#ask-no');
+          await until(`!document.getElementById('ask')`, 3_000);
+          const shKept = Number(await run(tabCount)) === tabs0 + 1 && ((await core.call('terminal.busy', {})) as unknown[]).length === 1;
+          await click('#ttabs .ttab.on .x');
+          await until(`!!document.getElementById('ask')`, 5_000);
+          await click('#ask-yes');
+          const closed = await until(`![...document.querySelectorAll('#ttabs .ttab')].some((t) => t.dataset.key === 'board-2')`, 5_000);
+          await wait(800);
+          const leftOver = (() => {
+            try {
+              return execFileSync('/usr/bin/pgrep', ['-f', '^sleep 31$']).toString().trim();
+            } catch {
+              return '';
+            }
+          })();
+          const busyAfter = ((await core.call('terminal.busy', {})) as unknown[]).length;
+          console.log(`smoke: closing a shell tab with a command in front asks first (그대로 두기 has the keys)=${shRunning && shAsked}, 그대로 두기 keeps the tab and the command=${shKept}, 닫기 ends both=${closed && leftOver === '' && busyAfter === 0}`);
+          // K-87: ✕ on the last tab closes the terminal with it. Opened again with no
+          // tab, its middle offers what it can open (not an empty box), and ＋ 셸
+          // there opens one.
+          await click('#ttabs .ttab.on .x');
+          const lastClosed = await until(`document.querySelectorAll('#ttabs .ttab').length === 0 && document.getElementById('termp').hidden`, 5_000);
+          await click('#termbtn');
+          const offered = await until(`!document.getElementById('termp').hidden && !document.getElementById('tempty').hidden && /열린 탭이 없습니다/.test(document.getElementById('tempty').textContent) && (document.querySelector('#tempty #te-shell')?.getClientRects().length ?? 0) > 0 && !!document.querySelector('#tempty #te-claude')`, 5_000);
+          await shot('terminal-3-empty');
+          await click('#tempty #te-shell');
+          const fromEmpty = await until(`document.querySelector('#ttabs .ttab.on')?.dataset.kind === 'shell' && document.getElementById('tempty').hidden && ${screenText}.trim().length > 0`, 15_000);
+          await click('#ttabs .ttab.on .x');
+          const closedAgain = await until(`document.querySelectorAll('#ttabs .ttab').length === 0 && document.getElementById('termp').hidden`, 5_000);
+          console.log(`smoke: ✕ on the last tab closes the terminal with it=${lastClosed && closedAgain}, opened with no tab it offers what it can open=${offered}, ＋ 셸 there opens one=${fromEmpty}`);
           // Dragging the first board from the list onto the lower half of the second card stacks it there.
           await run(`(() => { const dt = new DataTransfer(); const src = document.getElementById('board-1'); src.dispatchEvent(new DragEvent('dragstart', { bubbles: true, dataTransfer: dt })); const p = document.querySelector('${P(2)}'); const r = p.getBoundingClientRect(); const at = { bubbles: true, cancelable: true, dataTransfer: dt, clientX: r.left + r.width / 2, clientY: r.bottom - 8 }; p.dispatchEvent(new DragEvent('dragover', at)); p.dispatchEvent(new DragEvent('drop', at)); src.dispatchEvent(new DragEvent('dragend', { bubbles: true, dataTransfer: dt })); })()`);
           const order = `[...document.querySelectorAll('#board-main > .colx')].map((c) => [...c.querySelectorAll('.pane')].map((p) => p.dataset.id).join('+')).join(' | ')`;
@@ -899,6 +1030,21 @@ function createWindow(): void {
           const bgStopOk = /뒤에서 도는 일/.test(stopTitle) && bsv.state === 'mine' && bsv.bg.length === 0 && !bsv.words.includes('OWN-AFTER-STOP') && bsv.records.filter((r) => r.kind === 'report').length === 1 && bsLine === 'false';
           console.log(`smoke: 멈춤 on a card with background work: the person's turn at once, the work gone, no report from the session's own turn after it=${bgStopOk}: ${JSON.stringify({ stopTitle, state: bsv.state, bg: bsv.bg.length, reports: bsv.records.filter((r) => r.kind === 'report').length, line: bsLine })}`);
           await run('delete document.hasFocus; true');
+          // K-84: quitting while a shell tab runs a command asks first; 그대로 두기
+          // keeps the app, 끄기 quits and the command ends with it (tools/iris-shot.mjs
+          // looks for it after the app is gone).
+          if (await run(`document.getElementById('termp').hidden`)) await click('#termbtn');
+          await click('#ns-shell');
+          await until(`document.querySelector('#ttabs .ttab.on')?.dataset.kind === 'shell' && ${screenText}.trim().length > 0`, 15_000);
+          await wait(500);
+          await typeLine('sleep 32');
+          await wait(800);
+          smokeQuit.reply = 'stay';
+          app.quit();
+          await wait(1_500);
+          const stayed = smokeQuit.asked.length === 1 && /sleep/.test(smokeQuit.asked[0] ?? '') && !!win && !win.isDestroyed();
+          console.log(`smoke: quitting while a shell tab runs a command asks first, 그대로 두기 keeps the app=${stayed}: ${smokeQuit.asked[0] ?? '(not asked)'}`);
+          smokeQuit.reply = 'quit';
           app.quit();
           return;
         }
@@ -1051,6 +1197,9 @@ function createWindow(): void {
         const closed = await until(`!document.getElementById('iris-main').hidden`, 5_000);
         console.log(`smoke: steps opened again: SSOT [${String(s1)}] → 모델 [${String(m1)}] → SSOT 구성 [${String(c1)}] · back ${m2 && s2} · closed=${closed}`);
         // A session, the way a person opens one: the terminal from the top bar, then its "＋ 세션" button.
+        // The terminal opens in the work folder (K-84): an empty one of the check's
+        // own, so the agent never starts in the person's home folder.
+        await core.call('iris.folder', { folder: await mkdtemp(path.join(os.tmpdir(), 'royal-smoke-work-')) });
         await click('#termbtn');
         await until(`!document.getElementById('termp').hidden`, 5_000);
         await click('#ns-claude');
@@ -1083,7 +1232,9 @@ ipcMain.handle('royal:call', async (event, method: unknown, params: unknown) => 
   // Only our own page may call in.
   const from = event.senderFrame?.url ?? '';
   if (from.split('?')[0] !== uiUrl()) throw new Error('caller not allowed');
-  if (method === 'app.info') return { cwd: process.cwd(), home: os.homedir() };
+  // Not the folder the app started in: an app the Mac opens starts in /. The
+  // terminal asks the core for the work folder (terminal.folder).
+  if (method === 'app.info') return { home: os.homedir() };
   if (method === 'shell.pickFolder') {
     const r = await dialog.showOpenDialog(win!, { properties: ['openDirectory'] });
     return r.canceled ? null : (r.filePaths[0] ?? null);
@@ -1112,6 +1263,11 @@ app.whenReady().then(() => {
     win?.webContents.send('royal:event', name, params);
   });
   createWindow();
+});
+app.on('before-quit', (e) => {
+  if (quitting) return;
+  e.preventDefault();
+  void askToQuit();
 });
 app.on('window-all-closed', () => app.quit());
 app.on('will-quit', () => core?.stop());

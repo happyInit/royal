@@ -106,7 +106,11 @@ button:disabled { cursor: default; opacity: .55; }
 .tact .nss { display: flex; gap: 14px; }
 .tpanes { position: relative; min-height: 0; }
 .tpane { position: absolute; inset: 0; padding: 6px 4px 4px 12px; }
-.tempty { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: #8b949e; font-family: "SF Mono", Menlo, monospace; font-size: 12px; }
+.tempty { position: absolute; inset: 0; display: flex; flex-direction: column; gap: 12px; align-items: center; justify-content: center; color: #8b949e; font-family: "SF Mono", Menlo, monospace; font-size: 12px; }
+.tempty .teb { display: flex; gap: 10px; flex-wrap: wrap; justify-content: center; }
+.tempty button { font: inherit; padding: 5px 12px; border: 1px solid #3a3f47; border-radius: 3px; background: #2a2d33; color: #d7dae0; cursor: pointer; }
+.tempty button:hover { border-color: #5b97ff; }
+.tempty button:disabled { opacity: .5; cursor: default; }
 
 /* toasts */
 .toasts { position: fixed; right: 16px; bottom: 112px; display: flex; flex-direction: column; gap: 8px; z-index: 30; }
