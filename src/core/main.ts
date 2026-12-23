@@ -10,11 +10,13 @@ import { Boards } from './boards/boards';
 import { loadFlow } from './boards/flow';
 import { IrisChat } from './iris/chat';
 import { MapWork, type MapState } from './map/map';
-import { IRIS_INSTRUCTIONS, irisTools } from './iris/front';
+import { IRIS_INSTRUCTIONS, irisTools, slackMessage } from './iris/front';
 import { mapToolsNoting, type MapAsked } from './iris/maptools';
 import { chosenLogins } from './logins';
+import { materialId, Materials } from './materials';
 import { resetUserEnv, userEnv } from './env';
 import { shellCommand } from './loginshell';
+import { Slack, slackSetup } from './slack';
 import { WorkModels, WORKS } from './models';
 import { ClaudePlugin } from './plugins/claude';
 import { CodexPlugin } from './plugins/codex';
@@ -275,6 +277,8 @@ const irisMapNote = (a: MapAsked): void => {
   const now = { asked: was.asked + 1, empty: was.empty + (a.empty ? 1 : 0) };
   db.prepare("INSERT INTO settings (key, value) VALUES ('iris.map', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value").run(JSON.stringify(now));
 };
+// Material others wrote that Royal hands on (a Slack thread, J-112).
+const materials = new Materials(db);
 const iris = new IrisChat(
   db,
   models,
@@ -282,7 +286,7 @@ const iris = new IrisChat(
   irisData,
   (event, params) => send({ event, params }),
   () => catalog.chosen('mcp'),
-  { tag: 'iris', name: 'Iris', key: 'iris', events: 'iris', instructions: () => IRIS_INSTRUCTIONS, front: true, tools: { ...irisTools(() => boards), ...mapToolsNoting(() => mapWork, irisMapNote) } },
+  { tag: 'iris', name: 'Iris', key: 'iris', events: 'iris', instructions: () => IRIS_INSTRUCTIONS, front: true, tools: { ...irisTools(() => boards, () => iris.turnNow()), ...mapToolsNoting(() => mapWork, irisMapNote) } },
 );
 // A conversation from before Iris became the front desk (12-21), where it did
 // the work itself, is not gone on with: Iris starts a new one. The old one
@@ -307,7 +311,12 @@ const boards = new Boards(
   (n) => iris.notice({ type: 'board', ...n }),
   // The map, read by each board's agent (J-108).
   () => mapWork,
+  materials,
 );
+// Slack (J-112): the person's tag in a Slack thread goes to Iris, as a request
+// typed in its window would; the thread goes with it as material. The tokens
+// come from the shell's vault and stay in memory here.
+const slack = new Slack(db, materials, (event, params) => send({ event, params }), (r) => iris.receive(slackMessage(r)));
 const BUTTONS = ['call', 'check', 'fold'] as const;
 const button = (v: unknown): (typeof BUTTONS)[number] => {
   if (!BUTTONS.includes(v as (typeof BUTTONS)[number])) throw new Error('bad button');
@@ -563,6 +572,22 @@ const handlers: Record<string, (p: Params) => unknown> = {
   'boards.news': (p) => boards.reported(since(p.since)),
   // The model chip on a card: that board's own model and effort level.
   'boards.pick': (p) => boards.setPick(rowId(p.id), { model: optional(p.model), effort: optional(p.effort) }),
+  // Slack (J-112): how it stands and what the person set, for the screen. The
+  // tokens come from the shell only (it keeps them in its vault; the screen
+  // cannot call slack.tokens), and the shell says when the computer woke.
+  'slack.state': () => slack.state(),
+  'slack.setup': (p) => slack.configure(slackSetup(p)),
+  'slack.tokens': (p) => slack.tokens(p.app === undefined && p.bot === undefined ? null : { app: text(p.app, 'app token'), bot: text(p.bot, 'bot token') }),
+  'slack.wake': () => {
+    slack.wake();
+    return null;
+  },
+  // A material's text and where it came from (the Iris window and the card show it when opened).
+  'materials.view': (p) => {
+    const m = materials.get(materialId(p.id) ?? 0);
+    if (!m) throw new Error('no such material');
+    return { id: m.id, source: m.source, at: m.at, meta: m.meta, text: m.text, board: m.board };
+  },
   // The sign-ins of what was chosen on the first-run screen, for the login list.
   'logins.state': () =>
     chosenLogins({
@@ -646,6 +671,7 @@ readline.createInterface({ input: process.stdin }).on('line', async (line) => {
 });
 
 process.stdin.on('end', () => {
+  slack.shutdown();
   iris.shutdown();
   boards.shutdown();
   terminals.closeAll();

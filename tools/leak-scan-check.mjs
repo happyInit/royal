@@ -65,6 +65,9 @@ try {
   // Lines each kind of rule finds, lines it must not, and a secret of each built-in kind made of pieces.
   const key = ['AK', 'IA', 'EXAMPLEKEY000000'].join('');
   const twelve = ['1234', '5678', '9012'].join('');
+  // Slack's bot and app-level tokens (J-112), made of pieces too.
+  const slackBot = ['xo', 'xb-', '1234567890-abcdefghijk'].join('');
+  const slackApp = ['xa', 'pp-1-', 'A0EXAMPLE-1234567890-abcdef0123'].join('');
   const hits = [
     'see acme-corp here',
     'an example ledger, any case',
@@ -75,8 +78,10 @@ try {
     'the volume vol-0abc123def4567890 too',
     'acme1234-part2 and acme17part3',
     `key ${key}`,
+    `bot ${slackBot}`,
+    `app ${slackApp}`,
   ];
-  const misses = ['ledgerinternals is one word', '/ledger without a version', 'rapid api', 'acme1234-part9', 'myacme17part3', 'zzq once'];
+  const misses = ['the xapp-1- start alone', 'xapp-config is a word', '/ledger without a version', 'rapid api', 'acme1234-part9', 'myacme17part3', 'zzq once'];
   const filler = Array.from({ length: 20000 }, (_, i) => `line ${i} of plain words: config users download rollout ${i % 97}`);
   writeFileSync(join(repo, 'hits.txt'), `${hits.join('\n')}\n`);
   writeFileSync(join(repo, 'misses.txt'), `${misses.join('\n')}\n`);

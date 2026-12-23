@@ -70,6 +70,7 @@ const ROYAL_TOOLS = [
       properties: {
         request: { type: 'string', description: "The person's request in their own words, with only what this conversation knows that the board needs to understand it." },
         title: { type: 'string', description: "A short title for the board's row, under 60 characters. Left out: the request's first line." },
+        material: { type: 'string', description: 'A material Royal holds (m-<number>) that the request goes with: Royal attaches it to the board, marked as written by others. A request from a Slack tag gets its thread without naming it.' },
       },
       required: ['request'],
     },

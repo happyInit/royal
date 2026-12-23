@@ -34,6 +34,8 @@ const BUILT_IN = [
   ['GitHub token', /\bgh[pousr]_[A-Za-z0-9]{36,}\b/],
   ['GitHub fine-grained token', /\bgithub_pat_[A-Za-z0-9_]{40,}\b/],
   ['Slack token', /\bxox[abposr]-[A-Za-z0-9-]{10,}\b/],
+  // An app-level token (Socket Mode, J-112): xapp-<n>-…, which the rule above misses.
+  ['Slack app-level token', /\bxapp-\d-[A-Za-z0-9-]{10,}\b/],
   ['Anthropic API key', /\bsk-ant-[A-Za-z0-9_-]{20,}\b/],
 ];
 const ZERO = /^0+$/;

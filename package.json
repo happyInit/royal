@@ -38,6 +38,8 @@
     "@aws-sdk/client-sso": "3.1194.0",
     "@aws-sdk/credential-provider-sso": "3.974.2",
     "@aws-sdk/token-providers": "3.1194.0",
+    "@slack/socket-mode": "3.2.1",
+    "@slack/web-api": "8.10.0",
     "@xterm/addon-fit": "0.11.0",
     "@xterm/xterm": "6.0.0",
     "node-pty": "1.1.0",

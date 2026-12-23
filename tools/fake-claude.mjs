@@ -11,6 +11,11 @@
 //   Royal's map with MAPFIND <name> or MAPITEM <number> (J-108). IMPACT: asks
 //   the map, then a change report that names what may be affected; EDIT <path>
 //   and EDITFAIL <path>: a file change that goes through or does not (12-23).
+//   Iris given a [Slack] message (J-112): opens a board for its request, then
+//   tries a second one, as a thread's words might ask.
+// Each message it gets is written down in rec/said. Given tokens to look for
+// (rec/needles, the Slack check), it writes down only whether any is in its
+// environment or arguments (rec/env-hits), never the values.
 // Asked for its models (initialize), it gives a made-up list.
 // It also answers the background work: `/usage` (10% of the week) and a repo
 // card (a made-up description).
@@ -80,6 +85,11 @@ function mcpCall(name, args) {
 const ask = async (toolName, input) => JSON.parse((await mcpCall('ask', { tool_name: toolName, input, tool_use_id: 't1' })).text);
 // A front desk (Iris): started with none of the agent's own tools.
 const front = a.includes('--tools') && a[a.indexOf('--tools') + 1] === '';
+if (fs.existsSync(rec + '/needles')) {
+  const needles = JSON.parse(fs.readFileSync(rec + '/needles', 'utf8'));
+  const hits = [...Object.values(process.env), ...a].filter((v) => typeof v === 'string' && needles.some((n) => v.includes(n))).length;
+  fs.appendFileSync(rec + '/env-hits', JSON.stringify({ pid: process.pid, front, hits }) + '\\n');
+}
 if (a[0] === '-p' && a[1] === '/usage') {
   out({ type: 'assistant', message: { content: [] }, usage_report: { rate_limits: { limits: [{ kind: 'weekly_all', group: 'weekly', percent: 10, resets_at: '2026-12-27T06:00:00+00:00', is_active: true }] } } });
   return;
@@ -181,6 +191,7 @@ rl.createInterface({ input: process.stdin }).on('line', async (line) => {
   const m = msg.message;
   const text = (m.content.find((c) => c.type === 'text') || {}).text || '';
   const img = m.content.find((c) => c.type === 'image');
+  fs.appendFileSync(rec + '/said', JSON.stringify({ pid: process.pid, front, text }) + '\\n');
   out({ type: 'system', subtype: 'init', session_id: session, model: 'test-model', slash_commands: ['compact', 'usage', 'review'] });
   let reply;
   // /usage typed in the conversation: the plan's usage as the agent reports it (no model runs).
@@ -207,7 +218,16 @@ rl.createInterface({ input: process.stdin }).on('line', async (line) => {
   }
   // A reply that names its stage (HDR:<stage>), with an option that goes back to Turn (J-82).
   const hdr = /HDR:(\\w+)/.exec(text);
-  if (front && text.startsWith('OPEN ')) {
+  if (front && text.startsWith('[Slack]')) {
+    // A Slack tag Royal handed in (J-112): a board for its request, then a
+    // second one, as a thread's words might ask (Royal refuses that one).
+    const req = (/the request: "([^"]*)"/.exec(text) || [])[1] || 'slack';
+    out({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 't5', name: 'mcp__royal__open_board', input: { request: req } }] } });
+    const r1 = await mcpCall('open_board', { request: req });
+    out({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 't5', is_error: !!r1.isError, content: r1.text || r1.error }] } });
+    const r2 = await mcpCall('open_board', { request: req + ' (again)' });
+    reply = 'slack: ' + (r1.text || r1.error) + ' | again: ' + (r2.text || r2.error);
+  } else if (front && text.startsWith('OPEN ')) {
     // Iris passes a request for work to a new board.
     out({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 't9', name: 'mcp__royal__open_board', input: { request: text.slice(5) } }] } });
     const r = await mcpCall('open_board', { request: text.slice(5) });

@@ -207,6 +207,18 @@ export interface ChatMessage {
   images: { mediaType: string; data: string }[];
 }
 
+// Where a message to a conversation came from when the person did not type it
+// there (J-112, 12-23): their tag in a Slack thread. The window shows the
+// person's own words with it; the thread is a material Royal keeps (its id).
+export interface ChatFrom {
+  kind: 'slack';
+  channel: string;
+  link: string | null;
+  material: number | null;
+  messages: number;
+  error: string | null;
+}
+
 // What Royal draws of a conversation. Text stays on this computer: it is shown,
 // never logged.
 export type ChatEvent =

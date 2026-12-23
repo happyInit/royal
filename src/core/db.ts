@@ -243,6 +243,19 @@ const MIGRATIONS: string[] = [
      version TEXT,
      checked_at TEXT NOT NULL
    );`,
+  // 15. Material other people wrote that Royal hands on (J-112, 12-23): a
+  //     Slack thread the person tagged Iris in, as Royal wrote it out, and the
+  //     one board it went to. Royal attaches it to the board itself, marked as
+  //     others' text (PLAN 3, '맡긴 실행에 붙는 조건'), so the mark does not hang
+  //     on an agent copying it.
+  `CREATE TABLE materials (
+     id INTEGER PRIMARY KEY,
+     source TEXT NOT NULL,
+     at TEXT NOT NULL,
+     meta TEXT NOT NULL,
+     text TEXT NOT NULL,
+     board_id INTEGER REFERENCES boards(id) ON DELETE SET NULL
+   );`,
 ];
 
 export function openDb(file: string | null): DatabaseSync {

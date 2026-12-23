@@ -21,7 +21,7 @@ import * as path from 'node:path';
 import * as readline from 'node:readline';
 import type { DatabaseSync } from 'node:sqlite';
 import type { ChatPick, WorkModels } from '../models';
-import type { AgentPlugin, BgTask, ChatControl, ChatEvent, ChatMessage, FoundTool, ModelPick } from '../types';
+import type { AgentPlugin, BgTask, ChatControl, ChatEvent, ChatFrom, ChatMessage, FoundTool, ModelPick } from '../types';
 
 // The name Royal's approval tool runs under in the conversation's MCP config.
 const OWN_SERVER = 'royal';
@@ -49,8 +49,17 @@ export interface IrisState {
   // The model and effort level picked for this conversation (its own, or for a
   // board Iris's); null: the first-run '중요한 일' pick.
   pick: ChatPick | null;
-  // What the window has shown in this run of the app (text stays on this computer).
-  log: ({ at: string; me: true; text: string; images: number } | { at: string; me: false; ev: ChatEvent })[];
+  // What the window has shown in this run of the app (text stays on this
+  // computer). A message the person did not type here says where it came from.
+  log: ({ at: string; me: true; text: string; images: number; from?: ChatFrom } | { at: string; me: false; ev: ChatEvent })[];
+}
+
+// A message from elsewhere (a Slack tag): what the agent reads, where it came
+// from, and the words the window shows for it.
+export interface Inbound {
+  msg: ChatMessage;
+  from: ChatFrom;
+  shown: string;
 }
 
 const LOG_MAX = 2000;
@@ -124,6 +133,13 @@ export class AgentChat {
   private hushed = false;
   // The stop under way is of such a turn (no second note when it ends).
   private hushing = false;
+  // Messages from elsewhere (a Slack tag, J-112) waiting for the reply under
+  // way to end, one handed in at a time (delivering).
+  private inbox: Inbound[] = [];
+  private delivering = false;
+  // Where the turn under way came from (null: the person, here) and how many
+  // boards it opened: a turn from a Slack tag opens one at most (front.ts).
+  private turn: { from: ChatFrom | null; boards: number } = { from: null, boards: 0 };
   private readonly server: net.Server;
 
   constructor(
@@ -207,8 +223,10 @@ export class AgentChat {
     if (this.log.length > LOG_MAX) this.log.splice(0, this.log.length - LOG_MAX);
   }
 
-  // Sends a message, starting the conversation's process when none runs.
-  async send(msg: ChatMessage): Promise<IrisState> {
+  // Sends a message, starting the conversation's process when none runs. One
+  // from elsewhere (origin) goes on the log with where it came from and the
+  // words the window shows, and the window is told (it did not send it).
+  async send(msg: ChatMessage, origin?: Omit<Inbound, 'msg'>): Promise<IrisState> {
     if (!msg.text.trim() && !msg.images.length) throw new Error('empty message');
     const folder = this.get('workFolder');
     if (!folder) throw new Error('no work folder');
@@ -216,10 +234,42 @@ export class AgentChat {
     const agent = this.agent!;
     this.busy = true;
     this.hushed = false;
-    this.log.push({ at: new Date().toISOString(), me: true, text: msg.text, images: msg.images.length });
+    this.turn = { from: origin?.from ?? null, boards: 0 };
+    const at = new Date().toISOString();
+    if (origin) {
+      const entry = { at, me: true as const, text: origin.shown, images: 0, from: origin.from };
+      this.log.push(entry);
+      this.emit(`${this.who.events}.inbound`, entry);
+    } else this.log.push({ at, me: true, text: msg.text, images: msg.images.length });
     this.proc!.stdin!.write(agent.chatInput!(msg));
     this.changed();
     return this.state();
+  }
+
+  // A message from elsewhere (a Slack tag): handed in when no reply is under
+  // way (12-23 plan: after the reply under way ends), in the order it came.
+  receive(m: Inbound): void {
+    this.inbox.push(m);
+    this.drain();
+  }
+
+  // A start again waiting for the reply to end (restartAfterTurn) goes first:
+  // the message then goes to the new process.
+  private drain(): void {
+    if (this.delivering || this.busy || this.stopping || this.restartAfterTurn || !this.inbox.length) return;
+    const next = this.inbox.shift()!;
+    this.delivering = true;
+    this.send(next.msg, next)
+      .catch((e: unknown) => this.notice({ type: 'notice', text: `슬랙에서 온 요청을 넣지 못했습니다(${(e as Error).message}).` }))
+      .finally(() => {
+        this.delivering = false;
+        this.drain();
+      });
+  }
+
+  // Where the turn under way came from, for Royal's own tools (front.ts).
+  turnNow(): { from: ChatFrom | null; boards: number } {
+    return this.turn;
   }
 
   private async startProcess(folder: string): Promise<void> {
@@ -316,6 +366,7 @@ export class AgentChat {
         this.emit(`${this.who.events}.event`, ev);
       }
       this.changed();
+      this.drain();
     });
   }
 
@@ -416,14 +467,17 @@ export class AgentChat {
     this.emit(`${this.who.events}.event`, done);
     if (!quiet) this.notice({ type: 'notice', text: '멈췄습니다. 다음 메시지에서 같은 대화로 이어 갑니다.' });
     this.changed();
+    this.drain();
   }
 
-  // What waits for a reply to end: a start again for a server left out, or the pick.
+  // What waits for a reply to end: a start again for a server left out, or
+  // the pick; then a message from elsewhere that waited.
   private afterTurn(): void {
     if (this.restartAfterTurn) {
       this.end();
       this.changed();
     } else if (this.pickAfterTurn) this.applyPick();
+    this.drain();
   }
 
   // The pick of the moment on the running process: its model, then its effort level.
