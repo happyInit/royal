@@ -84,6 +84,9 @@ class CoreClient {
 
 let win: BrowserWindow | null = null;
 let core: CoreClient;
+// How many times a second start on this data folder was turned away (see the
+// single instance lock below); the smoke check counts on it.
+let secondStarts = 0;
 
 // Asked before the app quits while a shell tab runs a command (K-84, 12-23 the
 // person: 앱을 끌 때도 묻기): quitting closes the terminals, their commands with
@@ -1041,6 +1044,26 @@ function createWindow(): void {
           const bgStopOk = /뒤에서 도는 일/.test(stopTitle) && bsv.state === 'mine' && bsv.bg.length === 0 && !bsv.words.includes('OWN-AFTER-STOP') && bsv.records.filter((r) => r.kind === 'report').length === 1 && bsLine === 'false';
           console.log(`smoke: 멈춤 on a card with background work: the person's turn at once, the work gone, no report from the session's own turn after it=${bgStopOk}: ${JSON.stringify({ stopTitle, state: bsv.state, bg: bsv.bg.length, reports: bsv.records.filter((r) => r.kind === 'report').length, line: bsLine })}`);
           await run('delete document.hasFocus; true');
+          // One app per data folder (12-23): a second start on this check's own
+          // folder ends at once, and the window comes forward (made small
+          // first, so coming forward shows).
+          win?.minimize();
+          for (let i = 0; i < 30 && !win?.isMinimized(); i++) await wait(100);
+          const turnedBefore = secondStarts;
+          const second = spawn(process.execPath, [...(app.isPackaged ? [] : [app.getAppPath()]), smokeArg ?? '--smoke-shot'], { env: process.env, stdio: 'ignore' });
+          const secondCode = await new Promise<number | null>((done) => {
+            const t = setTimeout(() => {
+              second.kill();
+              done(null);
+            }, 20_000);
+            second.on('exit', (c) => {
+              clearTimeout(t);
+              done(c);
+            });
+          });
+          for (let i = 0; i < 30 && (secondStarts === turnedBefore || win?.isMinimized()); i++) await wait(100);
+          const cameForward = secondStarts === turnedBefore + 1 && !!win && !win.isDestroyed() && !win.isMinimized() && win.isVisible();
+          console.log(`smoke: a second start on the same data folder ends at once (exit ${secondCode}) and the window comes forward=${secondCode === 0 && cameForward}`);
           // K-84: quitting while a shell tab runs a command asks first; 그대로 두기
           // keeps the app, 끄기 quits and the command ends with it (tools/iris-shot.mjs
           // looks for it after the app is gone).
@@ -1267,7 +1290,33 @@ if (smokeShot && process.env.ROYAL_SMOKE_DATA) app.setPath('userData', process.e
 else if (process.env.ROYAL_USER_DATA) app.setPath('userData', process.env.ROYAL_USER_DATA);
 const ICON = path.join(__dirname, '..', 'ui', 'royal-icon.png');
 
+// One app per data folder (12-23): a second start on the same folder ends at
+// once and brings the first one's window forward, so two apps never work on one
+// royal.db. Electron's lock is the data folder's ("The single instance lock is
+// scoped to the application's user data directory", and a different folder is
+// to be set "before calling app.requestSingleInstanceLock()",
+// electronjs.org/docs/latest/api/app), so it is taken here, after the folder is
+// set: a check on a throwaway folder still runs beside the person's app. macOS
+// keeps one app itself when it is opened from the Finder; `open -n` or the
+// executable started by hand go past that ("you have to use this method").
+const firstApp = app.requestSingleInstanceLock();
+if (!firstApp) {
+  quitting = true; // nothing to ask about: no core and no terminal was started
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    secondStarts++;
+    if (!win || win.isDestroyed()) return;
+    if (win.isMinimized()) win.restore();
+    win.show();
+    win.focus();
+    // The person asked for the app: it comes to the front over the one in use.
+    if (process.platform === 'darwin') app.focus({ steal: true });
+  });
+}
+
 app.whenReady().then(() => {
+  if (!firstApp) return;
   // Packaged builds take the icon from the app bundle; this covers `npm start`.
   if (process.platform === 'darwin') app.dock?.setIcon(ICON);
   core = new CoreClient(path.join(__dirname, '..', 'core', 'main.js'), (name, params) => {
