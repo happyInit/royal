@@ -13,6 +13,10 @@
 #   ROYAL_APPS_DIR   where the app goes (default ~/Applications)
 #   ROYAL_USER_DATA  the data folder to back up first (default ~/Library/Application Support/Royal);
 #                    the app opened at the end uses it too
+#
+# Before the app is changed, the data is backed up and the copy checked: whole,
+# the same layout version, and as many rows in each table as the data. If it is
+# not, nothing is changed, and the app this script quit opens again.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -37,6 +41,50 @@ done
 
 say() { echo "install-local: $*"; }
 run() { if [ -n "$dry" ]; then say "would run: $*"; else "$@"; fi; }
+
+# Opened as the Dock opens it. \`open\` hands its own environment to the app
+# ("Opened applications inherit environment variables just as if you had
+# launched the application directly through its full path", man open), and this
+# script may run inside an editor or an agent session: a fresh login's values only.
+open_clean() {
+  env -i HOME="$HOME" USER="${USER:-$(id -un)}" LOGNAME="${LOGNAME:-${USER:-$(id -un)}}" SHELL="${SHELL:-/bin/zsh}" \
+    TMPDIR="${TMPDIR:-/tmp}" PATH=/usr/bin:/bin:/usr/sbin:/sbin \
+    ${SSH_AUTH_SOCK:+"SSH_AUTH_SOCK=$SSH_AUTH_SOCK"} ${__CF_USER_TEXT_ENCODING:+"__CF_USER_TEXT_ENCODING=$__CF_USER_TEXT_ENCODING"} \
+    ${ROYAL_USER_DATA:+"ROYAL_USER_DATA=$ROYAL_USER_DATA"} /usr/bin/open "$@"
+}
+
+# The backup is checked before the app is touched: the copy is whole
+# (integrity_check), has the same layout version (user_version) and as many rows
+# in each table as the data it was made from, which stays still once the app has
+# quit. The copy is read as a file that does not change (immutable): a backup
+# keeps the data's WAL mode, and a read-only open would need -wal and -shm files
+# beside it, which it does not have.
+sqlite_uri() {
+  local p="$1"
+  p=${p//%/%25}; p=${p// /%20}; p=${p//\?/%3f}; p=${p//#/%23}
+  printf 'file:%s?immutable=1' "$p"
+}
+ROWS_SQL="SELECT group_concat('SELECT ' || quote(name || ':') || ' || count(*) FROM \"' || replace(name, '\"', '\"\"') || '\"', ' UNION ALL ') FROM sqlite_master WHERE type = 'table'"
+# What a database holds: its layout version, then "table:rows" for each table, sorted.
+holds() {
+  local sql
+  sql=$(sqlite3 "$@" "$ROWS_SQL") || return 1
+  sqlite3 "$@" "PRAGMA user_version;" || return 1
+  if [ -n "$sql" ]; then sqlite3 "$@" "$sql" | LC_ALL=C sort; fi
+}
+check_backup() {
+  local copy="$1" whole had has
+  whole=$(sqlite3 "$(sqlite_uri "$copy")" "PRAGMA integrity_check;" 2>&1 | head -3 || true)
+  if [ "$whole" != ok ]; then say "the backup is not whole: $whole"; return 1; fi
+  had=$(holds -readonly "$data/royal.db" 2>&1) || { say "the data could not be read to compare: $had"; return 1; }
+  has=$(holds "$(sqlite_uri "$copy")" 2>&1) || { say "the backup could not be read to compare: $has"; return 1; }
+  if [ "$had" != "$has" ]; then
+    say "the backup does not hold what the data holds (< data, > backup):"
+    diff <(echo "$had") <(echo "$has") | grep '^[<>]' | head -6 | sed 's/^/  /' || true
+    return 1
+  fi
+  say "the backup is whole: layout version $(echo "$has" | head -1), $(($(echo "$has" | wc -l) - 1)) tables with as many rows as the data"
+}
 
 # A board still working would be cut off when the app quits.
 if [ -f "$data/royal.db" ] && [ -z "$force" ]; then
@@ -74,7 +122,9 @@ fi
 # (No AppleScript: macOS may ask first whether this terminal may control the app.)
 main_pid() { pgrep -f "^$apps/Royal.app/Contents/MacOS/Royal\$" | head -1; }
 running() { pgrep -f "$apps/Royal.app/Contents/MacOS/Royal" >/dev/null 2>&1; }
+was_running=
 if running; then
+  was_running=1
   say "quitting the installed Royal"
   pid=$(main_pid || true)
   if [ -n "$pid" ]; then run kill -TERM "$pid"; fi
@@ -91,7 +141,18 @@ if [ "$mode" = install ]; then
     backup="$data/backups/royal-$(date +%Y%m%d-%H%M%S).db"
     say "backing up the data to $backup"
     run mkdir -p "$data/backups"
-    run sqlite3 -readonly "$data/royal.db" ".backup '$backup'"
+    if [ -n "$dry" ]; then
+      run sqlite3 -readonly "$data/royal.db" ".backup '$backup'"
+      say "would check the backup (whole, the same layout version, as many rows in each table) and stop before changing the app if it is not"
+    elif ! sqlite3 -readonly "$data/royal.db" ".backup '$backup'" || ! check_backup "$backup"; then
+      # Aside under a name the roll back's hint does not take, with any file of its own beside it.
+      failed="$data/backups/failed-$(basename "$backup")"
+      for x in "$backup-wal" "$backup-shm" "$backup-journal"; do if [ -f "$x" ]; then mv "$x" "$failed${x#"$backup"}"; fi; done
+      if [ -f "$backup" ]; then mv "$backup" "$failed"; say "the copy that failed is kept as $failed"; fi
+      say "stopped before changing the app: $apps/Royal.app is as it was"
+      if [ -n "$was_running" ] && [ -n "$open_after" ]; then say "opening it again"; open_clean "$apps/Royal.app"; fi
+      exit 1
+    fi
   fi
   run mkdir -p "$apps"
   if [ -d "$apps/Royal.app" ]; then
@@ -111,15 +172,5 @@ else
   fi
 fi
 
-# Opened as the Dock opens it. \`open\` hands its own environment to the app
-# ("Opened applications inherit environment variables just as if you had
-# launched the application directly through its full path", man open), and this
-# script may run inside an editor or an agent session: a fresh login's values only.
-open_clean() {
-  env -i HOME="$HOME" USER="${USER:-$(id -un)}" LOGNAME="${LOGNAME:-${USER:-$(id -un)}}" SHELL="${SHELL:-/bin/zsh}" \
-    TMPDIR="${TMPDIR:-/tmp}" PATH=/usr/bin:/bin:/usr/sbin:/sbin \
-    ${SSH_AUTH_SOCK:+"SSH_AUTH_SOCK=$SSH_AUTH_SOCK"} ${__CF_USER_TEXT_ENCODING:+"__CF_USER_TEXT_ENCODING=$__CF_USER_TEXT_ENCODING"} \
-    ${ROYAL_USER_DATA:+"ROYAL_USER_DATA=$ROYAL_USER_DATA"} /usr/bin/open "$@"
-}
 if [ -n "$open_after" ]; then run open_clean "$apps/Royal.app"; fi
 say "done"
