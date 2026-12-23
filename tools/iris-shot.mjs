@@ -22,7 +22,10 @@ const rec = join(root, 'rec');
 for (const d of [home, bin, data, work, rec]) mkdirSync(d, { recursive: true });
 writeFileSync(join(home, '.zshrc'), `export PATH="${bin}:$PATH"\n`);
 writeFakeClaude(bin, rec);
-const p = spawn(electron, ['.', `--smoke-shot=${join(out, 'royal.png')}`], { env: { ...process.env, HOME: home, ROYAL_SMOKE_DATA: data, ROYAL_SMOKE_IRIS: work }, stdio: ['ignore', 'pipe', 'inherit'] });
+// ROYAL_APP=<a packaged app's executable>: the same check on a release candidate
+// (tools/release-mac.sh) instead of the work tree.
+const shot = `--smoke-shot=${join(out, 'royal.png')}`;
+const p = spawn(process.env.ROYAL_APP || electron, process.env.ROYAL_APP ? [shot] : ['.', shot], { env: { ...process.env, HOME: home, ROYAL_SMOKE_DATA: data, ROYAL_SMOKE_IRIS: work }, stdio: ['ignore', 'pipe', 'inherit'] });
 p.stdout.on('data', (d) => {
   for (const line of String(d).split('\n')) if (line.startsWith('smoke')) console.log(line);
 });

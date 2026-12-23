@@ -19,8 +19,14 @@
 //   --message <file>  the commit message (commit-msg)
 //   --push            every commit about to be pushed (pre-push, reads stdin)
 //   --tree            every tracked and untracked, not ignored file in the work tree
+//   --dir <folder>    every file under a folder that is no repository, such as a
+//                     packaged app (tools/release-mac.sh), binary files too; also
+//                     this computer's home folder and user name in a path, which a
+//                     build step can leave behind
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { lstatSync, readdirSync, readFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { basename, join, relative } from 'node:path';
 
 const BUILT_IN = [
   ['AWS access key id', /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/],
@@ -179,10 +185,21 @@ function automaton(words) {
   };
 }
 
+const args = process.argv.slice(2);
+const mode = args[0];
+// --dir: what this computer is called in its own paths (read here, never written down).
+const home = homedir();
+const HERE =
+  mode === '--dir' && home
+    ? [
+        ["this computer's home folder", new RegExp(escapeRe(home))],
+        ["this computer's user name in a path", new RegExp(`[\\\\/](?:Users|home)[\\\\/]${escapeRe(basename(home))}(?:[\\\\/]|$)`, 'i')],
+      ]
+    : [];
 const list = loadRules();
 // Every rule, in the order the findings name them: the built-in ones (they are
 // case-sensitive and give no piece), then the list.
-const rules = [...BUILT_IN.map(([name, re]) => ({ name, re, piece: null })), ...list.map((r) => ({ ...r, piece: mustHold(r.source) }))];
+const rules = [...[...BUILT_IN, ...HERE].map(([name, re]) => ({ name, re, piece: null })), ...list.map((r) => ({ ...r, piece: mustHold(r.source) }))];
 // ROYAL_SCAN_ONE_BY_ONE=1: every rule on every line, the way it was before (tools/leak-scan-check.mjs compares the two).
 const byPiece = process.env.ROYAL_SCAN_ONE_BY_ONE ? [] : rules.filter((r) => r.piece);
 const pieceOf = new Set(byPiece);
@@ -212,9 +229,6 @@ function showBlob(spec) {
   // Binary files are scanned as text too; literals still match.
   return execFileSync('git', ['cat-file', '-p', spec], { maxBuffer: 256 << 20 }).toString('utf8');
 }
-
-const args = process.argv.slice(2);
-const mode = args[0];
 
 if (mode === '--staged') {
   const files = git(['diff', '--cached', '--name-only', '-z', '--diff-filter=ACMR']).split('\0').filter(Boolean);
@@ -254,14 +268,36 @@ if (mode === '--staged') {
       // Deleted in the work tree.
     }
   }
+} else if (mode === '--dir') {
+  const root = args[1] ?? fail('--dir needs a folder');
+  let files = 0;
+  const walk = (dir) => {
+    for (const name of readdirSync(dir)) {
+      const f = join(dir, name);
+      const st = lstatSync(f);
+      // A link points at a file seen in its own place (an app's Frameworks/Versions/Current).
+      if (st.isSymbolicLink()) continue;
+      if (st.isDirectory()) walk(f);
+      else if (st.isFile()) {
+        const rel = relative(root, f);
+        scan(`path ${rel}`, rel);
+        scan(rel, readFileSync(f).toString('utf8'));
+        files++;
+      }
+    }
+  };
+  walk(root);
+  console.error(`leak-scan: ${files} files under ${basename(root)}`);
 } else {
-  fail('usage: leak-scan.mjs --staged | --message <file> | --push | --tree');
+  fail('usage: leak-scan.mjs --staged | --message <file> | --push | --tree | --dir <folder>');
 }
 
 if (findings.length) {
   console.error(`leak-scan: blocked, ${findings.length} finding(s):`);
-  for (const f of findings.slice(0, 50)) console.error(`  ${f}`);
-  if (findings.length > 50) console.error(`  ... and ${findings.length - 50} more`);
+  // ROYAL_SCAN_ALL=1: every finding, for a log to count from (tools/release-mac.sh).
+  const shown = process.env.ROYAL_SCAN_ALL ? findings : findings.slice(0, 50);
+  for (const f of shown) console.error(`  ${f}`);
+  if (findings.length > shown.length) console.error(`  ... and ${findings.length - shown.length} more`);
   process.exit(1);
 }
 console.error(`leak-scan: ok (${mode})`);

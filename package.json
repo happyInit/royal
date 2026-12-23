@@ -18,10 +18,17 @@
       "packagerConfig": {
         "name": "Royal",
         "executableName": "Royal",
+        "appBundleId": "io.github.happyinit.royal",
+        "icon": "assets/royal-icon",
         "asar": false,
         "ignore": [
           "^/(src|tools|assets|bundles|out)(/|$)",
           "^/(\\.githooks|\\.gitignore|README\\.md|build\\.mjs|tsconfig\\.json|package-lock\\.json)$"
+        ]
+      },
+      "rebuildConfig": {
+        "ignoreModules": [
+          "node-pty"
         ]
       }
     }

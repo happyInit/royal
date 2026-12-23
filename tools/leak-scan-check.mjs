@@ -7,8 +7,8 @@
 // ledger, example.invalid; the secret-shaped values are made of pieces here.
 //   node tools/leak-scan-check.mjs
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -108,6 +108,18 @@ try {
   git('commit', '-q', '-m', 'hits', '--no-verify');
   const head2 = git('rev-parse', 'HEAD').trim();
   same('a push with a finding', bigList, ['--push'], true, `refs/heads/main ${head2} refs/heads/main ${head}\n`);
+
+  // --dir (tools/release-mac.sh): a folder that is no repository, binary files
+  // and this computer's home folder too; a link is not followed.
+  const box = join(root, 'box');
+  mkdirSync(join(box, 'Contents', 'Resources'), { recursive: true });
+  writeFileSync(join(box, 'Contents', 'Resources', 'plain.txt'), 'nothing to find here\n');
+  same('a folder with nothing to find', bigList, ['--dir', box], false);
+  symlinkSync(join(repo, 'hits.txt'), join(box, 'link.txt'));
+  same('a folder whose only find is behind a link', bigList, ['--dir', box], false);
+  writeFileSync(join(box, 'Contents', 'built.mk'), Buffer.concat([Buffer.from([0, 1, 2, 255]), Buffer.from(`\nsrcdir := ${homedir()}/project\n`)]));
+  const homeFound = same("a folder with this computer's home folder in a binary file", bigList, ['--dir', box], true);
+  expect("it is named as this computer's home folder", /this computer's home folder/.test(homeFound.one.out), true);
 
   console.log(`time, whole tree of 20,000 lines with 3,006 rules: by pieces ${tree.one.ms} ms, every rule on every line ${tree.each.ms} ms`);
   expect('by pieces is faster', tree.one.ms < tree.each.ms, true);
