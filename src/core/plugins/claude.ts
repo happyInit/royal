@@ -91,12 +91,15 @@ const isConnector = (name: string): boolean => name.startsWith('claude.ai ');
 // starts it and its instructions to the model stay (checked 12-21). With
 // nothing chosen, --strict-mcp-config starts none of them at all. With no
 // connector chosen, the agent fetches none (ENABLE_CLAUDEAI_MCP_SERVERS,
-// code.claude.com/docs/en/mcp).
-function loadArgs(tools: ChatTools): { args: string[]; env: Record<string, string> } {
+// code.claude.com/docs/en/mcp). Royal's own tools the board has (the map's,
+// read-only, J-108) run without asking, so a map question does not wait for
+// the person in manual mode.
+function loadArgs(tools: ChatTools, royal: string[] = []): { args: string[]; env: Record<string, string> } {
   const chosen = new Set(tools.chosen);
   const anyConnector = tools.chosen.some(isConnector);
   const leftOut = tools.known.filter((n) => !chosen.has(n) && (anyConnector || !isConnector(n)));
   const args = chosen.size ? [] : ['--strict-mcp-config'];
+  if (royal.length) args.push('--allowedTools', royal.join(','));
   args.push('--disallowedTools', [...OUTSIDE_TOOLS, ...leftOut.map((n) => `mcp__${toolServer(n)}`)].join(','), ...ALONE);
   return { args, env: anyConnector ? {} : { ENABLE_CLAUDEAI_MCP_SERVERS: 'false' } };
 }
@@ -104,7 +107,8 @@ function loadArgs(tools: ChatTools): { args: string[]; env: Record<string, strin
 // A front desk (Iris) does no work itself: none of the agent's own tools
 // (--tools "" turns off the built-in set; MCP tools stay), no MCP server but
 // Royal's (--strict-mcp-config), no claude.ai connectors, and Royal's own
-// tools allowed without asking (they open boards and read how they stand).
+// tools allowed without asking (they open boards, read how they stand, and
+// read the map for a short question).
 function frontArgs(royal: string[]): { args: string[]; env: Record<string, string> } {
   const allow = royal.length ? ['--allowedTools', royal.join(',')] : [];
   return { args: ['--tools', '', '--strict-mcp-config', ...allow, '--disallowedTools', OUTSIDE_TOOLS.join(','), ...ALONE], env: { ENABLE_CLAUDEAI_MCP_SERVERS: 'false' } };
@@ -223,9 +227,11 @@ function toolSummary(name: string, input: unknown): string {
   const pick =
     s(i.command) || s(i.file_path) || s(i.notebook_path) || s(i.url) || s(i.pattern) || s(i.description) || s(i.query) || s(i.prompt) || s(i.skill) || s(i.request);
   const where = s(i.path);
-  // Royal's own board tools (Iris): which board.
-  const board = typeof i.id === 'number' && name.startsWith('mcp__royal__') ? `판 ${i.id}` : '';
-  return (pick + (where && pick !== where ? ` (${where})` : '')).replace(/\s+/g, ' ').slice(0, 300) || board || (name.startsWith('mcp__royal__') ? '' : name);
+  // Royal's own tools by their number: which board (Iris's board tool), which
+  // map item (map_item: its number is the map's, not a board's).
+  const royal = name.startsWith('mcp__royal__') ? name.slice('mcp__royal__'.length) : '';
+  const numbered = typeof i.id === 'number' ? (royal === 'board' ? `판 ${i.id}` : royal === 'map_item' ? `항목 #${i.id}` : '') : '';
+  return (pick + (where && pick !== where ? ` (${where})` : '')).replace(/\s+/g, ' ').slice(0, 300) || numbered || (royal ? '' : name);
 }
 
 export class ClaudePlugin extends CliAgent implements AgentPlugin {
@@ -422,9 +428,9 @@ export class ClaudePlugin extends CliAgent implements AgentPlugin {
     // (a -p run with no mode starts in Manual).
     if (opts.permissionMode === 'auto' && (await this.takesAutoMode(opts.modelArgs))) args.push('--permission-mode', 'auto');
     if (opts.ask) args.push('--mcp-config', opts.ask.mcpConfig, '--permission-prompt-tool', opts.ask.tool);
-    // A board's conversation has the browser tools (CHROME_SERVER).
-    if (!opts.royalOnly) args.push('--chrome');
-    const load = opts.royalOnly ? frontArgs(opts.royalOnly) : loadArgs(opts.tools);
+    // A board's conversation has the browser tools (CHROME_SERVER); the front desk does not.
+    if (!opts.front) args.push('--chrome');
+    const load = opts.front ? frontArgs(opts.royalTools ?? []) : loadArgs(opts.tools, opts.royalTools ?? []);
     return { file: inst.path, args: [...args, ...load.args, '--append-system-prompt', [sessionNote(opts.name), opts.instructions].filter(Boolean).join('\n\n'), ...opts.modelArgs], cwd: opts.cwd, env: { ...(await userEnv()), ...load.env } };
   }
 

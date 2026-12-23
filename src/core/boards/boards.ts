@@ -9,6 +9,8 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { ChatPick, WorkModels } from '../models';
 import { AgentChat, type Ask, type IrisState } from '../iris/chat';
+import { mapToolsNoting } from '../iris/maptools';
+import type { MapReader } from '../map/agent';
 import type { AgentPlugin, BgTask, ChatEvent, FoundTool, ModelPick } from '../types';
 import { boardInstructions, type Card, type Flow, readCard, readHeader, type Stage, STAGES } from './flow';
 
@@ -81,6 +83,8 @@ export interface BoardView extends Board {
   log: IrisState['log'];
   // The board's record: the request, each report, each button and Raise.
   records: { at: string; kind: string; text: string }[];
+  // Its agent's questions to the map, and how many answers held nothing (J-108).
+  mapAsked: { asked: number; empty: number };
 }
 
 type Row = { id: number; title: string; task: string; state: BoardState; stage: string | null; importance: string | null; created_at: string; updated_at: string; ended_at: string | null; archived_at: string | null };
@@ -111,6 +115,8 @@ export class Boards {
     private readonly flow: () => Flow,
     // A board's news for Iris's screen (the live board): a report waiting, an approval waiting.
     private readonly news: (n: { id: number; title: string; text: string }) => void = () => undefined,
+    // Royal's map, which a board's agent reads with two read-only tools (J-108).
+    private readonly map?: () => MapReader,
   ) {
     // A board that was working when the app closed waits for the person: the
     // stage stays as it was, and the next button goes on with the same conversation.
@@ -122,10 +128,21 @@ export class Boards {
     return rows.map((r) => this.board(r));
   }
 
+  // The board on its card. The map lines of its record (one per map question)
+  // are counted, not drawn: the card shows the record's other lines as the
+  // person's words.
   view(id: number): BoardView {
     const b = this.board(this.row(id));
-    const records = this.db.prepare('SELECT at, kind, text FROM board_log WHERE board_id = ? ORDER BY id').all(id) as unknown as BoardView['records'];
-    return { ...b, log: this.chats.get(id)?.state().log ?? [], records };
+    const records = this.db.prepare("SELECT at, kind, text FROM board_log WHERE board_id = ? AND kind != 'map' ORDER BY id").all(id) as unknown as BoardView['records'];
+    return { ...b, log: this.chats.get(id)?.state().log ?? [], records, mapAsked: this.mapAsked(id) };
+  }
+
+  // How often the board's agent asked the map, and how many answers held nothing.
+  mapAsked(id: number): { asked: number; empty: number } {
+    const r = this.db
+      .prepare("SELECT count(*) AS asked, coalesce(sum(json_extract(text, '$.empty')), 0) AS empty FROM board_log WHERE board_id = ? AND kind = 'map'")
+      .get(id) as unknown as { asked: number; empty: number };
+    return { asked: Number(r.asked), empty: Number(r.empty) };
   }
 
   // A new board for a request: its conversation starts with the request.
@@ -439,6 +456,10 @@ export class Boards {
       key: `board.${id}`,
       events: 'board',
       instructions: () => boardInstructions(this.flow()),
+      // The map's tools, each question kept as one line of the board's record
+      // (what was asked, whether the answer held nothing), so it can be counted
+      // whether the agent reads the map (map record 6, 12-23).
+      ...(this.map ? { tools: mapToolsNoting(this.map, (a) => this.record(id, 'map', JSON.stringify(a))) } : {}),
     });
     this.chats.set(id, c);
     return c;

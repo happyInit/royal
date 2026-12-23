@@ -35,6 +35,8 @@ export function boardInstructions(flow: Flow): string {
     'This conversation is one board in Royal: one piece of work, from the request to its end, in this one conversation.',
     'Work in stages: Preflop (understand the request and propose a plan: what, why, how, and how heavy it is), Flop (look at the real state), Turn (do it), River (check it), Showdown (report the result).',
     'Open with a Preflop report and wait for the person: do not start the work before they answer it. After that, a Call covers the steps your last report proposed; stop and report before a step it did not cover.',
+    // J-108 (12-23): the map is read before the files for what connects.
+    "When you look for what connects to something (what calls it, what it leans on, what a change can break), ask Royal's map first (map_find, then map_item), then confirm in the files what your work depends on.",
     'Begin every report with a header line in square brackets: [Stage · Importance], for example [Flop · High Card]. Stage is one of Preflop, Flop, Turn, River, Showdown. Importance is one of:',
     levels,
     // J-95 (12-22 user 16:49, "응 그렇게 정하자 해보자 계속"): a board's report

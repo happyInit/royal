@@ -188,9 +188,12 @@ export interface ChatOptions {
   // Royal's instructions added to the agent's own (a board's way of working).
   instructions?: string;
   // A front desk (Iris), which does no work itself: none of the agent's own
-  // tools and none of its MCP servers, only Royal's tools named here (full
-  // names), which run without asking.
-  royalOnly?: string[];
+  // tools and none of its MCP servers, only Royal's.
+  front?: boolean;
+  // Royal's own tools the conversation has (full names), which run without
+  // asking: a front desk's board tools, and the map's two read-only tools on
+  // a board and on Iris (J-108).
+  royalTools?: string[];
   // How calls are approved: 'auto' lets the agent's own safety check decide
   // (risky calls blocked, the rest run without asking), 'manual' asks the
   // person each time a rule does not allow the call.

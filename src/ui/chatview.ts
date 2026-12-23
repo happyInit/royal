@@ -113,8 +113,8 @@ export function markdown(text: string): HTMLDivElement {
   return box;
 }
 
-// Royal's own tools (Iris's), by what they do.
-const ROYAL_TOOLS: Record<string, string> = { mcp__royal__open_board: '판 열기', mcp__royal__boards: '판 현황', mcp__royal__board: '판 보기' };
+// Royal's own tools (Iris's board tools, and the map's on a board and Iris), by what they do.
+const ROYAL_TOOLS: Record<string, string> = { mcp__royal__open_board: '판 열기', mcp__royal__boards: '판 현황', mcp__royal__board: '판 보기', mcp__royal__map_find: '지도 찾기', mcp__royal__map_item: '지도 항목' };
 
 export function itemEl(it: Item): HTMLElement {
   switch (it.kind) {

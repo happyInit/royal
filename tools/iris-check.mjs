@@ -154,7 +154,7 @@ try {
   expect('Iris has none of the agent’s own tools', toolsAt !== -1 && first.args[toolsAt + 1] === '', true);
   expect('Iris loads no MCP server but Royal’s, and no connector', `${first.args.includes('--strict-mcp-config')} ${first.connectors}`, 'true false');
   expect('Iris goes without the browser tools (Claude in Chrome)', first.args.includes('--chrome'), false);
-  expect('Royal’s board tools run without asking', first.args[first.args.indexOf('--allowedTools') + 1], 'mcp__royal__open_board,mcp__royal__boards,mcp__royal__board');
+  expect('Royal’s board tools and the map’s run without asking', first.args[first.args.indexOf('--allowedTools') + 1], 'mcp__royal__open_board,mcp__royal__boards,mcp__royal__board,mcp__royal__map_find,mcp__royal__map_item');
   expect('so the agent’s servers are not listed for Iris', existsSync(join(rec, 'mcp-lists')), false);
   const deny = denied(first.args);
   expect('tools that reach past the session are left out', OUTSIDE.every((t) => deny.includes(t)), true);
@@ -163,7 +163,7 @@ try {
   const note = first.args[first.args.indexOf('--append-system-prompt') + 1] ?? '';
   expect('the session is told its name and that other-session tools are left out', `${note.includes('calls it "Iris"')} ${note.includes('left out on purpose')}`, 'true true');
   expect('and that it is the front desk: requests for work open a board', `${note.includes('front desk of Royal')} ${note.includes('open_board')}`, 'true true');
-  expect('its approval tool also serves the board tools', JSON.parse(readFileSync(join(data, 'iris-mcp.json'), 'utf8')).mcpServers.royal.env.ROYAL_TOOLS, 'open_board,boards,board');
+  expect('its approval tool also serves the board tools and the map’s', JSON.parse(readFileSync(join(data, 'iris-mcp.json'), 'utf8')).mcpServers.royal.env.ROYAL_TOOLS, 'open_board,boards,board,map_find,map_item');
   expect('the conversation is asked for its servers, and the window never gets that', events.some((e) => e.type === 'tools'), false);
 
   // A picture.
@@ -230,7 +230,7 @@ try {
   expect('the report read: stage and importance, waiting for the person', `${b.state} ${b.stage} ${b.importance}`, 'mine Preflop High Card');
   await until('the board’s news on Iris’s screen', () => news().some((n) => n.id === bid && n.text.includes('Preflop')));
   expect('the news: which board, what it waits for', JSON.stringify(news().find((n) => n.id === bid && n.text.includes('Preflop'))), JSON.stringify({ type: 'board', id: bid, title: 'BOARD 디스크 경보 보기', text: 'Preflop 보고 · 답을 기다립니다' }));
-  expect('Royal’s server lists the board tools for Iris only', readFileSync(join(rec, 'tools'), 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((t) => t.front).at(-1)?.tools.join(','), 'ask,open_board,boards,board');
+  expect('Royal’s server lists the board tools for Iris only, and the map’s', readFileSync(join(rec, 'tools'), 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((t) => t.front).at(-1)?.tools.join(','), 'ask,open_board,boards,board,map_find,map_item');
   const bs = starts().slice(startsBefore).find((x) => !x.args.includes('--tools'));
   const bnote = bs.args[bs.args.indexOf('--append-system-prompt') + 1] ?? '';
   expect('its own conversation in the work folder, named, told the way of working', `${bs.cwd === realpathSync(work)} ${bnote.includes(`calls it "판 ${bid} · BOARD 디스크 경보 보기"`)} ${bnote.includes('[Stage · Importance]')} ${bnote.includes('One Pair')}`, 'true true true true');
@@ -247,6 +247,11 @@ try {
   // the agent's own server, not the folder's, so never left out.
   expect('a board has the browser tools, never left out', `${bs.args.includes('--chrome')} ${bdeny.some((t) => t.includes('chrome'))}`, 'true false');
   expect('the browser is not taken for a server that turned up unchosen', boardEvents.some((e) => e.id === bid && e.ev.type === 'notice' && e.ev.text.includes('chrome')), false);
+  // The map (J-108): a board has Royal's two read-only map tools, allowed without
+  // asking, and still the agent's own tools (it is no front desk).
+  const bmcp = JSON.parse(readFileSync(bs.args[bs.args.indexOf('--mcp-config') + 1], 'utf8')).mcpServers.royal.env.ROYAL_TOOLS;
+  expect('a board has the map’s tools, allowed without asking, and its own tools', `${bmcp} ${bs.args[bs.args.indexOf('--allowedTools') + 1]} ${bs.args.includes('--tools')}`, 'map_find,map_item mcp__royal__map_find,mcp__royal__map_item false');
+  expect('a board is told to ask the map first for what connects', bnote.includes("ask Royal's map first (map_find, then map_item)"), true);
   expect('the agent’s servers listed once for the folder', readFileSync(join(rec, 'mcp-lists'), 'utf8').trim().split('\n').join(), realpathSync(work));
   const after = await call('logins.state');
   expect('the login list reads the servers as the board reported them', after.filter((r) => r.group === 'mcp').map((r) => `${r.name}:${r.state}`).join(' '), 'alpha:ok');
@@ -263,6 +268,13 @@ try {
   await call('iris.send', { text: 'DETAIL 999' });
   await until('a board that is not there', () => texts().at(-1)?.includes('no board 999'));
   expect('a board that is not there: said so, nothing opened', (await call('boards.list')).length, 1);
+  // Iris answers a short question from the map itself (J-108) and opens a board for more;
+  // its map questions are counted.
+  await call('iris.send', { text: 'MAPFIND ledger' });
+  await until('Iris’s answer from the map', () => texts().at(-1)?.startsWith('map: '));
+  expect('Iris’s map questions counted', JSON.stringify((await call('iris.state')).mapAsked), '{"asked":1,"empty":1}');
+  const inote = first.args[first.args.indexOf('--append-system-prompt') + 1] ?? '';
+  expect('Iris is told the map answers a short question, a board the rest', `${inote.includes("Royal's map (map_find, then map_item)")} ${inote.includes('open a board for it')}`, 'true true');
 
   // The card a report closes with (the mockup's analysis and options), its words without the header and the block.
   let v = await call('boards.view', { id: bid });
@@ -299,7 +311,7 @@ try {
   expect('what is asked', `${boardAsks[0].id} ${boardAsks[0].ask.kind} ${boardAsks[0].ask.tool} ${boardAsks[0].ask.summary}`, `${t.id} permission Bash touch x`);
   expect('the request waits on the board', (await call('boards.view', { id: t.id })).asks.length, 1);
   await until('Iris says the board waits for an approval', () => news().some((n) => n.id === t.id && n.text === '허락을 기다립니다 · Bash'));
-  expect('a board’s server serves the approval tool only', readFileSync(join(rec, 'tools'), 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((x) => !x.front).at(-1)?.tools.join(','), 'ask');
+  expect('a board’s server serves the approval tool and the map’s, no board tools', readFileSync(join(rec, 'tools'), 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((x) => !x.front).at(-1)?.tools.join(','), 'ask,map_find,map_item');
   await call('boards.answer', { id: t.id, ask: boardAsks[0].ask.id, allow: true });
   await until('the reply after allowing', () => reports(t.id) === 1);
   expect('allowed: the call ran as asked', btext(t.id), 'done');
@@ -346,6 +358,21 @@ try {
   await until('the picture on the board', () => btext(g.id) === `image image/png ${Buffer.from(png, 'base64').length}`);
   expect('a Raise with a picture: on record with how many', (await call('boards.view', { id: g.id })).raised?.text, '사진 1장');
   await refused('a Raise with no words and no picture', 'boards.raise', { id: g.id, text: ' ' }, 'empty message');
+  // The board's agent asks the map (J-108; this map is not made yet, so its answers hold
+  // nothing): the answer as the map words it, each question one line of the board's
+  // record, counted, and not drawn on the card as the person's words.
+  await untilAsync('the board to wait for the map question', async () => (await call('boards.view', { id: g.id })).state === 'mine');
+  await call('boards.raise', { id: g.id, text: 'MAPFIND payments' });
+  await until('the map’s answer on the board', () => (btext(g.id) ?? '').startsWith('map: '));
+  await untilAsync('the board to wait again after the map', async () => (await call('boards.view', { id: g.id })).state === 'mine');
+  await call('boards.raise', { id: g.id, text: 'MAPITEM 999' });
+  await until('the map’s answer for an item it does not hold', () => /^map: No item #999/.test(btext(g.id) ?? ''));
+  const mv = await call('boards.view', { id: g.id });
+  expect('the board’s map questions counted, both answers empty, none drawn as the person’s words', `${JSON.stringify(mv.mapAsked)} ${mv.records.some((r) => r.kind === 'map')}`, '{"asked":2,"empty":2} false');
+  const mapRow = bevents(g.id).find((e) => e.type === 'tool' && e.name === 'mcp__royal__map_find');
+  const itemRow = bevents(g.id).find((e) => e.type === 'tool' && e.name === 'mcp__royal__map_item');
+  expect('the tool lines say what was asked: the name, the map item (not a board)', `${mapRow?.summary} / ${itemRow?.summary}`, 'payments / 항목 #999');
+  expect('a board’s server lists the map’s tools only', readFileSync(join(rec, 'tools'), 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((t) => !t.front).at(-1)?.tools.join(','), 'ask,map_find,map_item');
   rmSync(join(rec, 'gamma'));
   await call('boards.press', { id: g.id, button: 'fold' });
 

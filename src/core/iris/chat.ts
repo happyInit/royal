@@ -62,8 +62,10 @@ const STOP_WAIT = Number(process.env.ROYAL_STOP_WAIT_MS) || 10_000;
 // socket and MCP config file (tag), the name it is told (name), where its
 // conversation id is kept (key), the prefix of its events (events), and
 // Royal's instructions added to its own (a board's way of working).
-// A front desk (Iris) has Royal's own tools (tools) and none of the agent's:
-// it opens boards and reads how they stand; the boards do the work.
+// Royal's own tools it has (tools): the map's on a board and on Iris (J-108),
+// and the board tools on Iris. A front desk (front, Iris) has none of the
+// agent's own tools and none of its servers: it opens boards, reads how they
+// stand and answers a short question from the map; the boards do the work.
 export interface ChatWho {
   tag: string;
   name: string;
@@ -71,6 +73,7 @@ export interface ChatWho {
   events: string;
   instructions?: () => string;
   tools?: Record<string, (args: Record<string, unknown>) => Promise<string> | string>;
+  front?: boolean;
 }
 
 const IRIS: ChatWho = { tag: 'iris', name: 'Iris', key: 'iris', events: 'iris' };
@@ -216,7 +219,8 @@ export class AgentChat {
     const agent = this.agents().find((a) => a.id === launch.agent);
     if (!agent?.chatCommand || !agent.chatInput || !agent.readChat) throw new Error('this agent cannot hold a conversation without its own screen');
     // A front desk loads none of the agent's MCP servers, so they are not listed for it.
-    const front = this.who.tools ? Object.keys(this.who.tools).map((n) => `mcp__${OWN_SERVER}__${n}`) : undefined;
+    const front = !!this.who.front;
+    const royalTools = Object.keys(this.who.tools ?? {}).map((n) => `mcp__${OWN_SERVER}__${n}`);
     const chosen = front ? [] : this.chosenTools();
     const known = front ? [] : await this.knownTools(agent, folder);
     const cmd = await agent.chatCommand({
@@ -227,7 +231,8 @@ export class AgentChat {
       tools: { chosen, known },
       name: this.who.name,
       instructions: this.who.instructions?.(),
-      royalOnly: front,
+      front,
+      royalTools,
       permissionMode: this.models.permissionMode(),
     });
     const p = spawn(cmd.file, cmd.args, { cwd: cmd.cwd, env: cmd.env, stdio: ['pipe', 'pipe', 'pipe'] });
@@ -540,7 +545,7 @@ export class AgentChat {
   // process ends after the reply under way, and the next message goes on with
   // the same conversation with that server named.
   private onTools(folder: string, tools: FoundTool[]): void {
-    if (this.who.tools) return; // a front desk has Royal's server only
+    if (this.who.front) return; // a front desk has Royal's server only
     this.seen = tools.filter((t) => t.name !== OWN_SERVER);
     const names = this.folderServers(this.agent, this.seen.map((t) => t.name));
     let known: string[] = [];
@@ -626,7 +631,7 @@ export class AgentChat {
     c.on('error', () => undefined);
   }
 
-  // One of Royal's own tools (a front desk's), called by the agent: the answer is text for it.
+  // One of Royal's own tools (a board's or Iris's), called by the agent: the answer is text for it.
   private onCall(c: net.Socket, call: { name?: unknown; arguments?: unknown }): void {
     const run = typeof call.name === 'string' ? this.who.tools?.[call.name] : undefined;
     const args = call.arguments && typeof call.arguments === 'object' ? (call.arguments as Record<string, unknown>) : {};

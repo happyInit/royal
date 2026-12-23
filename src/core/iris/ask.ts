@@ -5,10 +5,13 @@
 // the person gave on Royal's screen. It holds no keys and reads nothing else.
 // Answer shape: code.claude.com/docs/en/errors ("Permission prompt tool
 // returned an invalid result"): one text block with {"behavior": ...}.
-// The front desk (Iris) also gets Royal's board tools here (ROYAL_TOOLS):
-// open a board, and read how the boards stand. The core does the work.
+// A conversation also gets the Royal tools named in ROYAL_TOOLS: the front
+// desk (Iris) its board tools (open a board, read how the boards stand), and
+// the boards and Iris the map's two read-only tools (J-108). The core answers
+// each call.
 import * as net from 'node:net';
 import * as readline from 'node:readline';
+import { MAP_TOOLS } from '../map/tooldefs';
 
 const SOCKET = process.env.ROYAL_ASK_SOCKET ?? '';
 const TOKEN = process.env.ROYAL_ASK_TOKEN ?? '';
@@ -55,8 +58,9 @@ const TOOL = {
   },
 };
 
-// Royal's board tools, for the front desk only.
-const BOARD_TOOLS = [
+// Royal's own tools, those the conversation was given: the board tools (the
+// front desk's) and the map's.
+const ROYAL_TOOLS = [
   {
     name: 'open_board',
     description:
@@ -80,6 +84,7 @@ const BOARD_TOOLS = [
     description: 'One board in full: its request, its last reports, the buttons the person pressed and what it waits for.',
     inputSchema: { type: 'object', properties: { id: { type: 'number', description: "The board's number." } }, required: ['id'] },
   },
+  ...MAP_TOOLS,
 ].filter((t) => EXTRA.includes(t.name));
 
 readline.createInterface({ input: process.stdin }).on('line', async (line) => {
@@ -97,14 +102,14 @@ readline.createInterface({ input: process.stdin }).on('line', async (line) => {
     case 'ping':
       return reply({});
     case 'tools/list':
-      return reply({ tools: [TOOL, ...BOARD_TOOLS] });
+      return reply({ tools: [TOOL, ...ROYAL_TOOLS] });
     case 'tools/call': {
       const name = m.params?.name;
       if (name === 'ask') {
         const answer = await ask(m.params?.arguments ?? {});
         return reply({ content: [{ type: 'text', text: JSON.stringify(answer) }] });
       }
-      if (!BOARD_TOOLS.some((t) => t.name === name)) return send({ jsonrpc: '2.0', id: m.id, error: { code: -32602, message: 'unknown tool' } });
+      if (!ROYAL_TOOLS.some((t) => t.name === name)) return send({ jsonrpc: '2.0', id: m.id, error: { code: -32602, message: 'unknown tool' } });
       const r = (await talk({ call: { name, arguments: m.params?.arguments ?? {} } }, (why) => ({ error: why }))) as { text?: string; error?: string };
       return reply({ content: [{ type: 'text', text: r.error ?? r.text ?? '' }], ...(r.error ? { isError: true } : {}) });
     }

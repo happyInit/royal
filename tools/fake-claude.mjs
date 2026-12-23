@@ -7,7 +7,8 @@
 //   BOARD: a board's Preflop report with its card (rows and two options) ·
 //   Call or 'Call: …': a Showdown report whose card repeats what came. Started as a
 //   front desk (Iris, --tools ""): OPEN <request> opens a board with Royal's
-//   tool, STATUS and DETAIL <n> read the live board.
+//   tool, STATUS and DETAIL <n> read the live board. A board or Iris asks
+//   Royal's map with MAPFIND <name> or MAPITEM <number> (J-108).
 // Asked for its models (initialize), it gives a made-up list.
 // It also answers the background work: `/usage` (10% of the week) and a repo
 // card (a made-up description).
@@ -213,6 +214,15 @@ rl.createInterface({ input: process.stdin }).on('line', async (line) => {
   } else if (front && (text === 'STATUS' || text.startsWith('DETAIL '))) {
     const r = text === 'STATUS' ? await mcpCall('boards', {}) : await mcpCall('board', { id: Number(text.slice(7)) });
     reply = r.text || r.error;
+  } else if (/(?:^|: )MAP(FIND|ITEM) (.+)$/.test(text)) {
+    // Royal's map, asked by a board or by Iris (J-108): MAPFIND <name>, MAPITEM <number>.
+    const [, kind, arg] = /(?:^|: )MAP(FIND|ITEM) (.+)$/.exec(text);
+    const name = kind === 'FIND' ? 'map_find' : 'map_item';
+    const input = kind === 'FIND' ? { query: arg } : { id: Number(arg) };
+    out({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 't8', name: 'mcp__royal__' + name, input } ] } });
+    const r = await mcpCall(name, input);
+    out({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 't8', is_error: !!r.isError, content: r.text || r.error }] } });
+    reply = 'map: ' + String(r.text || r.error).split('\\n')[0];
   } else if (text.includes('TOUCH')) {
     out({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'touch x' } }] } });
     const r = await ask('Bash', { command: 'touch x' });

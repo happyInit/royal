@@ -11,6 +11,7 @@ import { loadFlow } from './boards/flow';
 import { IrisChat } from './iris/chat';
 import { MapWork, type MapState } from './map/map';
 import { IRIS_INSTRUCTIONS, irisTools } from './iris/front';
+import { mapToolsNoting, type MapAsked } from './iris/maptools';
 import { chosenLogins } from './logins';
 import { resetUserEnv, userEnv } from './env';
 import { shellCommand } from './loginshell';
@@ -256,8 +257,24 @@ const refresh = new Refresh(
 );
 // The Iris conversation: the agent's own, drawn by Royal, in the work folder
 // the person set. Iris is the front desk: it opens boards and reads how they
-// stand, with Royal's tools only; the boards do the work.
+// stand, with Royal's tools only; the boards do the work. It reads the map
+// too, for a short question (J-108; PLAN 3, Iris's role: "짧은 것은 직접
+// 답하며, 무거운 일은 판 세션에 시키는"); each of its map questions is counted.
 const irisData = dataDir ?? fs.mkdtempSync(path.join(os.tmpdir(), 'royal-data-'));
+const irisMapAsked = (): { asked: number; empty: number } => {
+  const r = db.prepare("SELECT value FROM settings WHERE key = 'iris.map'").get() as unknown as { value: string } | undefined;
+  try {
+    const v = JSON.parse(r?.value ?? '{}') as { asked?: unknown; empty?: unknown };
+    return { asked: Number(v.asked) || 0, empty: Number(v.empty) || 0 };
+  } catch {
+    return { asked: 0, empty: 0 };
+  }
+};
+const irisMapNote = (a: MapAsked): void => {
+  const was = irisMapAsked();
+  const now = { asked: was.asked + 1, empty: was.empty + (a.empty ? 1 : 0) };
+  db.prepare("INSERT INTO settings (key, value) VALUES ('iris.map', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value").run(JSON.stringify(now));
+};
 const iris = new IrisChat(
   db,
   models,
@@ -265,7 +282,7 @@ const iris = new IrisChat(
   irisData,
   (event, params) => send({ event, params }),
   () => catalog.chosen('mcp'),
-  { tag: 'iris', name: 'Iris', key: 'iris', events: 'iris', instructions: () => IRIS_INSTRUCTIONS, tools: irisTools(() => boards) },
+  { tag: 'iris', name: 'Iris', key: 'iris', events: 'iris', instructions: () => IRIS_INSTRUCTIONS, front: true, tools: { ...irisTools(() => boards), ...mapToolsNoting(() => mapWork, irisMapNote) } },
 );
 // A conversation from before Iris became the front desk (12-21), where it did
 // the work itself, is not gone on with: Iris starts a new one. The old one
@@ -288,6 +305,8 @@ const boards = new Boards(
   () => flow,
   // A board's news on Iris's screen: the live board.
   (n) => iris.notice({ type: 'board', ...n }),
+  // The map, read by each board's agent (J-108).
+  () => mapWork,
 );
 const BUTTONS = ['call', 'check', 'fold'] as const;
 const button = (v: unknown): (typeof BUTTONS)[number] => {
@@ -509,7 +528,7 @@ const handlers: Record<string, (p: Params) => unknown> = {
   'map.find': (p) => mapWork.find(typeof p.q === 'string' ? p.q.slice(0, 200) : ''),
   'map.item': (p) => mapWork.item(rowId(p.id)),
   // The Iris conversation.
-  'iris.state': () => iris.state(),
+  'iris.state': () => ({ ...iris.state(), mapAsked: irisMapAsked() }),
   'iris.folder': (p) => iris.setFolder(folder(p.folder)),
   'iris.send': (p) => iris.send({ text: typeof p.text === 'string' ? p.text.slice(0, 200_000) : '', images: images(p.images) }),
   'iris.stop': () => iris.stop(),
