@@ -1,13 +1,14 @@
 // Royal shell: the Electron window. It starts the core as a child process and
 // passes messages between the page and the core. Swapping the shell (for
 // example to Tauri) should only touch this folder.
-import { app, BrowserWindow, dialog, ipcMain, nativeTheme } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, nativeTheme, powerMonitor, shell } from 'electron';
 import { execFileSync, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { mkdtemp, writeFile } from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import * as readline from 'node:readline';
 import { pathToFileURL } from 'node:url';
+import { keychain, standIn, Vault } from './vault';
 
 const CORE_METHODS = new Set([
   'plugins.list', 'plugins.attach', 'plugins.detach', 'agent.detect', 'agent.authStatus', 'agent.listMcp',
@@ -23,6 +24,9 @@ const CORE_METHODS = new Set([
   'iris.state', 'iris.folder', 'iris.send', 'iris.stop', 'iris.reset', 'iris.answer', 'iris.pick', 'logins.state',
   // The map in the SSOT window (src/ui/map.ts): its line, finding an item, an item's card.
   'map.state', 'map.find', 'map.item',
+  // Slack (J-112): how it stands, the person's setup, and a material's text.
+  // Not the tokens: those go through the shell's vault (vault.slack.*).
+  'slack.state', 'slack.setup', 'materials.view',
   'terminal.open', 'terminal.write', 'terminal.resize', 'terminal.close', 'terminal.folder', 'terminal.busy',
 ]);
 
@@ -1074,6 +1078,46 @@ function createWindow(): void {
           const bgStopOk = /뒤에서 도는 일/.test(stopTitle) && bsv.state === 'mine' && bsv.bg.length === 0 && !bsv.words.includes('OWN-AFTER-STOP') && bsv.records.filter((r) => r.kind === 'report').length === 1 && bsLine === 'false';
           console.log(`smoke: 멈춤 on a card with background work: the person's turn at once, the work gone, no report from the session's own turn after it=${bgStopOk}: ${JSON.stringify({ stopTitle, state: bsv.state, bg: bsv.bg.length, reports: bsv.records.filter((r) => r.kind === 'report').length, line: bsLine })}`);
           await run('delete document.hasFocus; true');
+          // Slack (J-112): tools/iris-shot.mjs runs a stand-in Slack on this
+          // computer (ROYAL_SLACK_API) that tags Iris once the app connects. The
+          // person sets it up from the login list; the tag reaches Iris, Iris
+          // opens a board with the thread as its material, and the material shows.
+          const slackSmoke = process.env.ROYAL_SMOKE_SLACK ? (JSON.parse(process.env.ROYAL_SMOKE_SLACK) as { app: string; bot: string; user: string; channel: string }) : null;
+          if (slackSmoke) {
+            await click('#loginbtn');
+            const row = await until(`!!document.getElementById('lt-slack')`, 5_000);
+            await shot('slack-0-login');
+            console.log(`smoke: the login list has the Slack row=${row}`);
+            await click('#lt-slack');
+            await until(`!document.getElementById('slack-scrim').hidden`, 5_000);
+            await run(`(() => { const v = ${JSON.stringify(slackSmoke)}; const set = (id, x) => { document.getElementById(id).value = x; }; set('sk-app', v.app); set('sk-bot', v.bot); set('sk-user', v.user); set('sk-ch', v.channel); set('sk-chn', 'help'); return true; })()`);
+            await click('#sk-save');
+            const connected = await until(`/연결됨/.test(document.querySelector('#slack-modal .skh')?.textContent ?? '')`, 15_000);
+            const emptied = (await run(`document.getElementById('sk-app').value === '' && document.getElementById('sk-bot').value === ''`)) === true;
+            await shot('slack-1-setup');
+            console.log(`smoke: set up from the login list, connected, the token boxes emptied=${connected && emptied}`);
+            await click('#sk-close');
+            await click('#loginbtn');
+            if (await run(`document.getElementById('iris-main').hidden`)) await click('#newhand');
+            const tagged = await until(`!!document.querySelector('#im-msgs .imslack')`, 20_000);
+            const bubble = String(await run(`(document.querySelector('#im-msgs .imslack')?.innerText ?? '').replace(/\\n+/g, ' / ')`));
+            await shot('slack-2-iris');
+            console.log(`smoke: the tag shows in the Iris window as from Slack, with its material=${tagged && /슬랙 · #help/.test(bubble) && /자료 m-\d+ · 글 2개/.test(bubble)}: ${bubble.slice(0, 160)}`);
+            const carded = await until(`!!document.querySelector('#board-main .prompt.mat')`, 20_000);
+            const matLine = String(await run(`document.querySelector('#board-main .prompt.mat')?.textContent ?? ''`));
+            // The card with its material line in sight: the Iris window closed, the card brought in.
+            await click('#im-close');
+            await run(`(document.querySelector('#board-main .prompt.mat')?.scrollIntoView({ block: 'center', inline: 'end' }), true)`);
+            await shot('slack-3-board');
+            console.log(`smoke: the board Iris opened names its material, others' text=${carded && /남이 쓴 글/.test(matLine)}: ${matLine.slice(0, 120)}`);
+            await click('#board-main .prompt.mat .x');
+            const shownMat = await until(`!document.getElementById('mat-scrim').hidden && /사람1/.test(document.querySelector('#mat-modal .mattext')?.textContent ?? '')`, 5_000);
+            await shot('slack-4-material');
+            console.log(`smoke: 보기 shows the thread as Royal handed it on=${shownMat}`);
+            const screen = String(await run(`document.body.innerText + [...document.querySelectorAll('input')].map((i) => i.value).join(' ')`));
+            console.log(`smoke: no token on the screen=${!screen.includes(slackSmoke.app) && !screen.includes(slackSmoke.bot)}`);
+            await click('#mat-close');
+          }
           // One app per data folder (12-23): a second start on this check's own
           // folder ends at once, and the window comes forward (made small
           // first, so coming forward shows).
@@ -1292,10 +1336,51 @@ function createWindow(): void {
 
 const uiUrl = (): string => pathToFileURL(path.join(__dirname, '..', 'ui', 'index.html')).href;
 
+// The vault: secrets by name, encrypted with the OS keychain (a check's run: a stand-in).
+let vault: Vault;
+// Slack's token shapes (src/core/slack.ts checks the same).
+const APP_TOKEN = /^xapp-[A-Za-z0-9-]{10,}$/;
+const BOT_TOKEN = /^xoxb-[A-Za-z0-9-]{10,}$/;
+
+// The Slack tokens from the vault to the core, over the pipe and in memory
+// only (J-112). A failure says what failed, never a value.
+async function slackToCore(): Promise<void> {
+  try {
+    const v = await vault.get('slack');
+    if (!v) return;
+    const t = JSON.parse(v) as { app?: unknown; bot?: unknown };
+    if (typeof t.app === 'string' && typeof t.bot === 'string') await core.call('slack.tokens', { app: t.app, bot: t.bot });
+  } catch (e) {
+    console.error(`[vault] slack: ${(e as Error).message.replace(/\bx(?:ox[abposr]|app)-[A-Za-z0-9-]+/g, 'x…').slice(0, 120)}`);
+  }
+}
+
 ipcMain.handle('royal:call', async (event, method: unknown, params: unknown) => {
   // Only our own page may call in.
   const from = event.senderFrame?.url ?? '';
   if (from.split('?')[0] !== uiUrl()) throw new Error('caller not allowed');
+  // The Slack tokens (J-112): the screen hands them to the shell, which keeps
+  // them in the vault and gives them to the core. The screen never gets them
+  // back, and the core has no method the screen can reach for them.
+  if (method === 'vault.slack.save') {
+    const p = (params ?? {}) as { app?: unknown; bot?: unknown };
+    const t = { app: typeof p.app === 'string' ? p.app.trim() : '', bot: typeof p.bot === 'string' ? p.bot.trim() : '' };
+    if (!APP_TOKEN.test(t.app) || !BOT_TOKEN.test(t.bot)) throw new Error('앱 수준 토큰은 xapp-로, 봇 토큰은 xoxb-로 시작합니다');
+    await vault.put('slack', JSON.stringify(t));
+    return core.call('slack.tokens', t);
+  }
+  if (method === 'vault.slack.clear') {
+    vault.remove('slack');
+    return core.call('slack.tokens', {});
+  }
+  // A Slack thread's address (a material's link) in the browser: the app opens
+  // no other page (setWindowOpenHandler denies, will-navigate is stopped).
+  if (method === 'shell.openSlack') {
+    const url = String((params as { url?: unknown } | null)?.url ?? '');
+    if (!/^https:\/\/[a-z0-9-]+\.slack\.com\/archives\/[A-Z0-9]+\/p\d+(\?thread_ts=\d+\.\d+&cid=[A-Z0-9]+)?$/.test(url)) throw new Error('not a Slack thread address');
+    await shell.openExternal(url);
+    return null;
+  }
   // Not the folder the app started in: an app the Mac opens starts in /. The
   // terminal asks the core for the work folder (terminal.folder).
   if (method === 'app.info') return { home: os.homedir() };
@@ -1352,6 +1437,10 @@ app.whenReady().then(() => {
   core = new CoreClient(path.join(__dirname, '..', 'core', 'main.js'), (name, params) => {
     win?.webContents.send('royal:event', name, params);
   });
+  vault = new Vault(path.join(app.getPath('userData'), 'vault'), smokeShot ? standIn : keychain);
+  void slackToCore();
+  // A connection to Slack may have died while the computer slept.
+  powerMonitor.on('resume', () => void core.call('slack.wake', {}).catch(() => undefined));
   createWindow();
 });
 app.on('before-quit', (e) => {

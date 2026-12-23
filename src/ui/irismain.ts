@@ -432,6 +432,12 @@ export function initIrisMain(): void {
       changed();
       // A finished reply or a board's news: the chatbot counts it while it is out of sight.
       if (ev.type === 'text' || ev.type === 'board') news();
+    } else if (name === 'iris.inbound') {
+      // A message the person did not type here (their tag in a Slack thread, J-112).
+      const e = params as { text: string; from?: Extract<Item, { kind: 'slack' }>['from'] };
+      if (e.from) items.push({ kind: 'slack', text: e.text, from: e.from });
+      changed();
+      news();
     } else if (name === 'iris.state') {
       const s = params as Omit<IrisState, 'log'>;
       st = { ...s, log: st?.log ?? [] };

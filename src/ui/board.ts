@@ -837,6 +837,16 @@ function cardEl(b: Board, items: Item[]): HTMLElement {
   };
   const ps = section('ps', '내 프롬프트', prompt);
   if (b.raised) ps.append(el('div', 'prompt raised', `${clock(b.raised.at)} · Raise: ${b.raised.text}`));
+  // The material it opened with (a Slack thread others wrote, J-112): PLAN 3's
+  // mark on a board, and the thread one press away.
+  const mat = b.others ? open.get(b.id)?.view.material : null;
+  if (mat) {
+    const line = el('div', 'prompt mat', `자료 m-${mat.id} · 슬랙 #${mat.channel} · 글 ${mat.messages}개 · 남이 쓴 글`);
+    const look = el('button', 'x', '보기');
+    look.onclick = () => window.dispatchEvent(new CustomEvent('royal:open-material', { detail: mat.id }));
+    line.append(look);
+    ps.append(line);
+  }
   pane.append(ps);
 
   // While the session works: what it says it is doing now, and how long it has

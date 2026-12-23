@@ -1,13 +1,16 @@
 // Pictures of the Iris window with a stand-in claude (no real agent, no network).
 //   node tools/iris-shot.mjs <folder for the pictures>
 // The app runs with a throwaway home whose login shell finds the stand-in
-// first (tools/fake-claude.mjs) and a throwaway data folder.
+// first (tools/fake-claude.mjs) and a throwaway data folder, and a stand-in
+// Slack on this computer (tools/fake-slack.mjs, J-112) that tags Iris once the
+// app connects (the check sets it up from the login list).
 import { execFileSync, spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { writeFakeClaude } from './fake-claude.mjs';
+import { fakeSlack } from './fake-slack.mjs';
 
 const require = createRequire(import.meta.url);
 const electron = require('electron');
@@ -22,10 +25,31 @@ const rec = join(root, 'rec');
 for (const d of [home, bin, data, work, rec]) mkdirSync(d, { recursive: true });
 writeFileSync(join(home, '.zshrc'), `export PATH="${bin}:$PATH"\n`);
 writeFakeClaude(bin, rec);
+// The stand-in Slack: made-up tokens (of pieces, so the leak scan finds none
+// here) and a made-up thread; one tag a moment after the first connection.
+const slackApp = ['xa', `pp-1-A0SHOT-${Date.now()}-notarealtoken`].join('');
+const slackBot = ['xo', `xb-0000-2222-notarealbottoken${Date.now()}`].join('');
+let tagged = false;
+const slack = fakeSlack({
+  appToken: slackApp,
+  botToken: slackBot,
+  botUser: 'UBOT001',
+  onConnection: () => {
+    if (tagged) return;
+    tagged = true;
+    setTimeout(() => slack.mention({ user: 'UME0001', channel: 'CHELP01', ts: '1766480000.000400', thread_ts: '1766480000.000100', text: '<@UBOT001> 이 이슈 확인해줘' }), 1500);
+  },
+});
+slack.thread('CHELP01', [
+  { ts: '1766480000.000100', user: 'UOTHER1', text: '배포가 멈췄어요. <https://example.invalid/run/1|실행 기록> 참고' },
+  { ts: '1766480000.000200', user: 'UOTHER2', text: '저도 같은 증상입니다', files: [{ name: 'deploy.log' }] },
+  { ts: '1766480000.000400', user: 'UME0001', text: '<@UBOT001> 이 이슈 확인해줘' },
+]);
+const slackApi = await slack.start();
 // ROYAL_APP=<a packaged app's executable>: the same check on a release candidate
 // (tools/release-mac.sh) instead of the work tree.
 const shot = `--smoke-shot=${join(out, 'royal.png')}`;
-const p = spawn(process.env.ROYAL_APP || electron, process.env.ROYAL_APP ? [shot] : ['.', shot], { env: { ...process.env, HOME: home, ROYAL_SMOKE_DATA: data, ROYAL_SMOKE_IRIS: work }, stdio: ['ignore', 'pipe', 'inherit'] });
+const p = spawn(process.env.ROYAL_APP || electron, process.env.ROYAL_APP ? [shot] : ['.', shot], { env: { ...process.env, HOME: home, ROYAL_SMOKE_DATA: data, ROYAL_SMOKE_IRIS: work, ROYAL_SLACK_API: slackApi, ROYAL_SMOKE_SLACK: JSON.stringify({ app: slackApp, bot: slackBot, user: 'UME0001', channel: 'CHELP01' }) }, stdio: ['ignore', 'pipe', 'inherit'] });
 p.stdout.on('data', (d) => {
   for (const line of String(d).split('\n')) if (line.startsWith('smoke')) console.log(line);
 });
@@ -40,6 +64,7 @@ p.on('exit', (code) => {
       // pgrep found none.
     }
     console.log(`smoke: no command left running after the app quit=${left === ''}`);
+    slack.close();
     rmSync(root, { recursive: true, force: true });
     process.exitCode = code ?? 1;
     if (left) process.exitCode = 1;

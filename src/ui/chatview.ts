@@ -2,11 +2,13 @@
 // the agent's replies (a little Markdown, safely), tool calls folded, the
 // /usage card, and approval or question cards.
 import type { Ask, IrisState } from '../core/iris/chat';
-import type { ChatEvent, UsageRow } from '../core/types';
+import type { ChatEvent, ChatFrom, UsageRow } from '../core/types';
 import { el } from './dom';
 
 export type Item =
   | { kind: 'me'; text: string; images: number }
+  // The person's words from elsewhere (their tag in a Slack thread, J-112).
+  | { kind: 'slack'; text: string; from: ChatFrom }
   | { kind: 'text'; text: string; live?: boolean }
   | { kind: 'thinking'; text: string }
   | { kind: 'tool'; id: string; name: string; summary: string; result?: { error: boolean; text: string } }
@@ -63,7 +65,7 @@ export function applyEvent(items: Item[], ev: ChatEvent): void {
 export function itemsFromLog(log: IrisState['log']): Item[] {
   const items: Item[] = [];
   for (const e of log) {
-    if (e.me) items.push({ kind: 'me', text: e.text, images: e.images });
+    if (e.me) items.push(e.from ? { kind: 'slack', text: e.text, from: e.from } : { kind: 'me', text: e.text, images: e.images });
     else applyEvent(items, e.ev);
   }
   return items;
@@ -122,6 +124,21 @@ export function itemEl(it: Item): HTMLElement {
       const b = el('div', 'imme');
       b.append(el('div', 'imbub', it.text || ''));
       if (it.images) b.append(el('div', 'imsub', `사진 ${it.images}장`));
+      return b;
+    }
+    case 'slack': {
+      // From Slack: the person's words with their tag, and the thread others
+      // wrote (a material; 보기 shows it, app's slack.ts listens).
+      const b = el('div', 'imme imslack');
+      b.append(el('div', 'imsrc', `슬랙 · #${it.from.channel}`), el('div', 'imbub', it.text));
+      const line = el('div', 'imsub', it.from.material ? `자료 m-${it.from.material} · 글 ${it.from.messages}개 · 남이 쓴 글` : it.from.error ? `글타래를 읽지 못했습니다(${it.from.error})` : '글타래에 다른 글이 없습니다');
+      if (it.from.material) {
+        const look = el('button', 'x', '보기');
+        const id = it.from.material;
+        look.onclick = () => window.dispatchEvent(new CustomEvent('royal:open-material', { detail: id }));
+        line.append(look);
+      }
+      b.append(line);
       return b;
     }
     case 'text': {

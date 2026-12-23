@@ -14,6 +14,7 @@ import { initBattery, renderBattery } from './battery';
 import { icon, named } from './icons';
 import { initRefresh, pressRefresh, refreshRunning, renderRefresh } from './refresh';
 import { initScan, renderScan, scanShown } from './scan';
+import { closeSlackModals, initSlack, onSlack, slackDown, slackModalOpen, slackRows } from './slack';
 import { initSound } from './sound';
 import { initSsot, loadSsot, renderSsot, ssotShown } from './ssot';
 import { busy, down, loadPlugins, onChange, plugins, refreshAll, registered, setRegistered, statusOf, usable, type PluginView } from './state';
@@ -35,7 +36,8 @@ let loginRows: LoginRow[] = [];
 let loginRowsBusy = false;
 const toolsDown = (): LoginRow[] => loginRows.filter((r) => r.state === 'out');
 // Signed out, agents and chosen tools together: the top button is green with none, red with any.
-const signedOut = (): number => down().length + toolsDown().length;
+// A Slack connection that is set up and down counts too (J-112).
+const signedOut = (): number => down().length + toolsDown().length + slackDown();
 
 async function refreshLogins(): Promise<void> {
   if (loginRowsBusy) return;
@@ -155,6 +157,8 @@ function renderLoginList(): void {
     row.append(name, el('span', st.cls, st.text), acts);
     box.append(row);
   }
+  // Slack: the person's tag in a thread goes to Iris (J-112).
+  box.append(...slackRows());
   patch($('loginlist'), [...box.childNodes]);
 }
 
@@ -374,6 +378,8 @@ async function init(): Promise<void> {
   initBoards(morningDue());
   initBrief({ logins: briefLogins });
   initIris();
+  initSlack();
+  onSlack(render);
   onChange(render);
 
   // 최신화: a press starts it (or goes on where it stopped); while it runs, its steps and 멈춤.
@@ -421,6 +427,7 @@ async function init(): Promise<void> {
       if (e.defaultPrevented) return;
       if (pickerOpen()) closePicker();
       else if (pop) setPop(null);
+      else if (slackModalOpen()) closeSlackModals();
       else if (morningOpen()) finishMorning('start');
       else if (irisEsc()) return;
       else if (irisWindowFloating() && anyOpen()) closeIrisWindow();
