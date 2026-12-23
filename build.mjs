@@ -14,8 +14,13 @@ const common = { bundle: true, sourcemap: true, logLevel: 'warning', target: 'es
 
 await rm('dist', { recursive: true, force: true });
 await Promise.all([
-  // Core: plain Node program, no Electron imports. Native modules stay external.
-  build({ ...common, entryPoints: ['src/core/main.ts'], outfile: 'dist/core/main.js', platform: 'node', format: 'cjs', external: ['node-pty'] }),
+  // Core: plain Node program, no Electron imports. Native modules stay
+  // external, and so does Slack's client: bundled in, its words sat in the
+  // core's own file, which the release check reads as Royal's own and stops
+  // on (tools/release-mac.sh; 12-23, 22 finds in the bundled library's code
+  // and its source map). It loads from node_modules, which the packaged app
+  // has; the undici it leaves to its user (a peer dependency) is Royal's own.
+  build({ ...common, entryPoints: ['src/core/main.ts'], outfile: 'dist/core/main.js', platform: 'node', format: 'cjs', external: ['node-pty', '@slack/socket-mode', '@slack/web-api'] }),
   // Royal's approval tool, started by an agent conversation (an MCP server on stdio).
   build({ ...common, entryPoints: ['src/core/iris/ask.ts'], outfile: 'dist/core/ask.js', platform: 'node', format: 'cjs' }),
   // Shell: Electron main process and preload.

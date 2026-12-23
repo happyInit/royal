@@ -194,7 +194,8 @@ const home = homedir();
 const HERE =
   mode === '--dir' && home
     ? [
-        ["this computer's home folder", new RegExp(escapeRe(home))],
+        // The whole folder name: '/Users/ab' is not found in '/Users/abc/…' (someone else's).
+        ["this computer's home folder", new RegExp(`${escapeRe(home)}(?![A-Za-z0-9_.-])`)],
         ["this computer's user name in a path", new RegExp(`[\\\\/](?:Users|home)[\\\\/]${escapeRe(basename(home))}(?:[\\\\/]|$)`, 'i')],
       ]
     : [];

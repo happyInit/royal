@@ -122,6 +122,9 @@ try {
   same('a folder with nothing to find', bigList, ['--dir', box], false);
   symlinkSync(join(repo, 'hits.txt'), join(box, 'link.txt'));
   same('a folder whose only find is behind a link', bigList, ['--dir', box], false);
+  // A longer folder name that only starts like this computer's home folder is someone else's.
+  writeFileSync(join(box, 'Contents', 'Resources', 'other.d.ts'), ` * 1: ${homedir()}r/work/node/process-args.js\n`);
+  same('a folder with a longer home folder name that starts like this one', bigList, ['--dir', box], false);
   writeFileSync(join(box, 'Contents', 'built.mk'), Buffer.concat([Buffer.from([0, 1, 2, 255]), Buffer.from(`\nsrcdir := ${homedir()}/project\n`)]));
   const homeFound = same("a folder with this computer's home folder in a binary file", bigList, ['--dir', box], true);
   expect("it is named as this computer's home folder", /this computer's home folder/.test(homeFound.one.out), true);
