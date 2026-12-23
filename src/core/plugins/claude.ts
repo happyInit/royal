@@ -39,6 +39,10 @@ const OUTSIDE_TOOLS = ['SendMessage', 'ListAgents', 'RemoteTrigger', 'Workflow',
 // the permission mode, else on Royal's screen. Iris, the front desk, goes
 // without. Not chosen on the SSOT screen: it is the agent's, not the folder's.
 const CHROME_SERVER = 'claude-in-chrome';
+// Claude Code's own tools that change files: a board counts their uses that
+// went through, to see a board that changed files without naming what may be
+// affected (12-23).
+const EDIT_TOOLS = new Set(['Edit', 'MultiEdit', 'Write', 'NotebookEdit']);
 
 // The agent's file tools that only read: open a file, search inside files,
 // list files by name. A reading run (readCommand) gets these and no others.
@@ -504,7 +508,10 @@ export class ClaudePlugin extends CliAgent implements AgentPlugin {
         return blocks(o.message).flatMap((b): ChatEvent[] => {
           if (b.type === 'text' && typeof b.text === 'string') return [{ type: 'text', text: b.text }];
           if (b.type === 'thinking' && typeof b.thinking === 'string' && b.thinking) return [{ type: 'thinking', text: b.thinking }];
-          if (b.type === 'tool_use') return [{ type: 'tool', id: String(b.id ?? ''), name: String(b.name ?? ''), summary: toolSummary(String(b.name ?? ''), b.input) }];
+          if (b.type === 'tool_use') {
+            const name = String(b.name ?? '');
+            return [{ type: 'tool', id: String(b.id ?? ''), name, summary: toolSummary(name, b.input), ...(EDIT_TOOLS.has(name) ? { edits: true } : {}) }];
+          }
           return [];
         });
       }

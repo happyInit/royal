@@ -29,6 +29,12 @@ export function loadFlow(files: string[]): Flow {
 
 // What a board's session is told, after its name: how a board goes and how
 // the person answers. The header it is asked for is what Royal reads.
+// The analysis row a report that proposes a change gives to what may be
+// affected (12-23, user 17:16 via planning: "응 그렇게 써보고 계속 트래킹해보자
+// 성능을"): the board's instructions name it, and the board's count
+// (Boards.track) finds it by this same name.
+export const IMPACT_ROW = '영향받을 수 있는 곳';
+
 export function boardInstructions(flow: Flow): string {
   const levels = flow.importance.length ? flow.importance.map((l) => `- ${l.name}: ${l.meaning}`).join('\n') : '- (no levels set: write how heavy the work is in a word)';
   return [
@@ -37,6 +43,10 @@ export function boardInstructions(flow: Flow): string {
     'Open with a Preflop report and wait for the person: do not start the work before they answer it. After that, a Call covers the steps your last report proposed; stop and report before a step it did not cover.',
     // J-108 (12-23): the map is read before the files for what connects.
     "When you look for what connects to something (what calls it, what it leans on, what a change can break), ask Royal's map first (map_find, then map_item), then confirm in the files what your work depends on.",
+    // 12-23 (user 17:06: the map was made to see a change's side effects, so a
+    // change reads it every time; before, a board read it only when it chose to
+    // look, and board 13 asked it 0 times in 30 reports).
+    `When the work changes something (code, settings, infrastructure or other resources), look up in Royal's map each thing it will change and read what leans on it (map_find, then map_item), before the report that proposes the change: the Preflop report, or a later one when what changes becomes clear only then. Reading the map is not starting the work. Give that report an analysis row labelled "${IMPACT_ROW}": the places the map shows reaching what you will change, said as what the map holds, and which of them you confirmed in the files. Where the map holds nothing for one, say so: that does not mean nothing is affected, so look in the files for it. The map is the first list of places to look, not the whole of it.`,
     'Begin every report with a header line in square brackets: [Stage · Importance], for example [Flop · High Card]. Stage is one of Preflop, Flop, Turn, River, Showdown. Importance is one of:',
     levels,
     // J-95 (12-22 user 16:49, "응 그렇게 정하자 해보자 계속"): a board's report

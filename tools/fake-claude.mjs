@@ -8,7 +8,9 @@
 //   Call or 'Call: …': a Showdown report whose card repeats what came. Started as a
 //   front desk (Iris, --tools ""): OPEN <request> opens a board with Royal's
 //   tool, STATUS and DETAIL <n> read the live board. A board or Iris asks
-//   Royal's map with MAPFIND <name> or MAPITEM <number> (J-108).
+//   Royal's map with MAPFIND <name> or MAPITEM <number> (J-108). IMPACT: asks
+//   the map, then a change report that names what may be affected; EDIT <path>
+//   and EDITFAIL <path>: a file change that goes through or does not (12-23).
 // Asked for its models (initialize), it gives a made-up list.
 // It also answers the background work: `/usage` (10% of the week) and a repo
 // card (a made-up description).
@@ -223,6 +225,18 @@ rl.createInterface({ input: process.stdin }).on('line', async (line) => {
     const r = await mcpCall(name, input);
     out({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 't8', is_error: !!r.isError, content: r.text || r.error }] } });
     reply = 'map: ' + String(r.text || r.error).split('\\n')[0];
+  } else if (/(?:^|: )EDIT(FAIL)? ([^ ]+)$/.test(text)) {
+    // A file the board changes (12-23): EDIT <path> goes through, EDITFAIL <path> does not.
+    const [, fail, file] = /(?:^|: )EDIT(FAIL)? ([^ ]+)$/.exec(text);
+    out({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 't7', name: 'Edit', input: { file_path: file, old_string: 'a', new_string: 'b' } }] } });
+    out({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 't7', is_error: !!fail, content: fail ? 'String to replace not found in file.' : 'The file has been updated.' }] } });
+    reply = fail ? 'edit failed' : 'edited';
+  } else if (text.includes('IMPACT')) {
+    // A change proposed with what may be affected (12-23): the map first, then the report's row.
+    out({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 't6', name: 'mcp__royal__map_find', input: { query: 'payments' } }] } });
+    const r = await mcpCall('map_find', { query: 'payments' });
+    out({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 't6', is_error: !!r.isError, content: r.text || r.error }] } });
+    reply = '[Preflop · High Card] 바꾸는 일 시험입니다(IMPACT).\\n\\n\`\`\`royal\\n' + JSON.stringify({ analysis: [['이해한 일', '바꾸는 일 시험'], ['영향받을 수 있는 곳', '지도: payments에 닿는 곳 없음(지도가 가진 것) · 파일로 확인한 것 없음']], options: [['그대로 간다', '시험']] }) + '\\n\`\`\`';
   } else if (text.includes('TOUCH')) {
     out({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'touch x' } }] } });
     const r = await ask('Bash', { command: 'touch x' });

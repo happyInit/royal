@@ -14,7 +14,7 @@ import { AgentChat, type Ask, chatConfigFile, type IrisState } from '../iris/cha
 import { mapToolsNoting } from '../iris/maptools';
 import type { MapReader } from '../map/agent';
 import type { AgentPlugin, BgTask, ChatEvent, FoundTool, ModelPick } from '../types';
-import { boardInstructions, type Card, type Flow, readCard, readHeader, type Stage, STAGES } from './flow';
+import { boardInstructions, type Card, type Flow, IMPACT_ROW, readCard, readHeader, type Stage, STAGES } from './flow';
 
 // going: the session is working · mine: a report waits for the person ·
 // later: Check · done: ended after Showdown · folded: Fold.
@@ -90,6 +90,10 @@ export interface BoardView extends Board {
   records: { at: string; kind: string; text: string }[];
   // Its agent's questions to the map, and how many answers held nothing (J-108).
   mapAsked: { asked: number; empty: number };
+  // How it reads the map around a change (12-23): its reports that name what
+  // may be affected (the IMPACT_ROW row), the map questions asked before the
+  // first of them (null: none yet), and the files it changed.
+  track: { impactReports: number; mapBeforeImpact: number | null; edits: number };
 }
 
 type Row = { id: number; title: string; task: string; state: BoardState; stage: string | null; importance: string | null; created_at: string; updated_at: string; ended_at: string | null; archived_at: string | null };
@@ -109,6 +113,9 @@ export class Boards {
   private kept = new Set<number>();
   // A board's background work ended with no turn after it yet (QUIET_AFTER_TASKS).
   private quiet = new Map<number, NodeJS.Timeout>();
+  // A board's file changes under way: the tool's id to its name and what it
+  // changes, kept until its result says whether it went through.
+  private editing = new Map<number, Map<string, { tool: string; what: string }>>();
 
   constructor(
     private readonly db: DatabaseSync,
@@ -163,8 +170,21 @@ export class Boards {
   // person's words.
   view(id: number): BoardView {
     const b = this.board(this.row(id));
-    const records = this.db.prepare("SELECT at, kind, text FROM board_log WHERE board_id = ? AND kind != 'map' ORDER BY id").all(id) as unknown as BoardView['records'];
-    return { ...b, log: this.chats.get(id)?.state().log ?? [], records, mapAsked: this.mapAsked(id) };
+    const records = this.db.prepare("SELECT at, kind, text FROM board_log WHERE board_id = ? AND kind NOT IN ('map', 'edit') ORDER BY id").all(id) as unknown as BoardView['records'];
+    return { ...b, log: this.chats.get(id)?.state().log ?? [], records, mapAsked: this.mapAsked(id), track: this.track(id) };
+  }
+
+  // How the board's agent reads the map around a change, from its record: a
+  // report names what may be affected when its card has the IMPACT_ROW row.
+  track(id: number): BoardView['track'] {
+    const rows = this.db.prepare("SELECT id, kind, text FROM board_log WHERE board_id = ? AND kind IN ('report', 'map', 'edit') ORDER BY id").all(id) as { id: number; kind: string; text: string }[];
+    const impact = rows.filter((r) => r.kind === 'report' && readCard(r.text).card?.analysis.some(([label]) => label === IMPACT_ROW));
+    const first = impact[0]?.id;
+    return {
+      impactReports: impact.length,
+      mapBeforeImpact: first === undefined ? null : rows.filter((r) => r.kind === 'map' && r.id < first).length,
+      edits: rows.filter((r) => r.kind === 'edit').length,
+    };
   }
 
   // How often the board's agent asked the map, and how many answers held nothing.
@@ -402,6 +422,7 @@ export class Boards {
     this.chats.get(id)?.close();
     this.chats.delete(id);
     this.dropChatFile(id);
+    this.editing.delete(id);
     this.db.prepare('DELETE FROM boards WHERE id = ?').run(id);
     this.db.prepare('DELETE FROM settings WHERE key LIKE ?').run(`board.${id}.%`);
     this.said.delete(id);
@@ -462,6 +483,7 @@ export class Boards {
     this.chats.delete(id);
     c?.close();
     this.dropChatFile(id);
+    this.editing.delete(id);
     this.say(id, state === 'done' ? '끝났습니다' : '접었습니다');
     this.changed(id);
   }
@@ -562,6 +584,20 @@ export class Boards {
     if (event === 'board.event') {
       const ev = params as ChatEvent;
       // The work the session has running in the background (J-93): the card shows it.
+      // A file the agent changed (12-23): one line of the board's record when the
+      // change went through, counted (track) and not drawn on the card.
+      if (ev.type === 'tool' && ev.edits) {
+        let m = this.editing.get(id);
+        if (!m) this.editing.set(id, (m = new Map()));
+        m.set(ev.id, { tool: ev.name, what: ev.summary.slice(0, 300) });
+      }
+      if (ev.type === 'toolResult') {
+        const e = this.editing.get(id)?.get(ev.id);
+        if (e) {
+          this.editing.get(id)?.delete(ev.id);
+          if (!ev.error) this.record(id, 'edit', JSON.stringify(e));
+        }
+      }
       if (ev.type === 'tasks') {
         this.onTasks(id, ev.tasks);
         return;

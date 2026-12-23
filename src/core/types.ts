@@ -214,7 +214,9 @@ export type ChatEvent =
   | { type: 'delta'; text: string }
   | { type: 'text'; text: string }
   | { type: 'thinking'; text: string }
-  | { type: 'tool'; id: string; name: string; summary: string }
+  // edits: the tool changes files (the agent's own file tools, as its plugin
+  // knows them); a board counts the ones that went through.
+  | { type: 'tool'; id: string; name: string; summary: string; edits?: boolean }
   | { type: 'toolResult'; id: string; error: boolean; text: string }
   | { type: 'done'; ok: boolean; costUsd: number | null; error?: string }
   // The work the session has running in the background now, the whole list

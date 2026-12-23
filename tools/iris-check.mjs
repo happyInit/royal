@@ -257,6 +257,11 @@ try {
   const bmcp = JSON.parse(readFileSync(bs.args[bs.args.indexOf('--mcp-config') + 1], 'utf8')).mcpServers.royal.env.ROYAL_TOOLS;
   expect('a board has the map’s tools, allowed without asking, and its own tools', `${bmcp} ${bs.args[bs.args.indexOf('--allowedTools') + 1]} ${bs.args.includes('--tools')}`, 'map_find,map_item mcp__royal__map_find,mcp__royal__map_item false');
   expect('a board is told to ask the map first for what connects', bnote.includes("ask Royal's map first (map_find, then map_item)"), true);
+  expect(
+    'a board is told, for a change, to read the map before the plan and name what may be affected',
+    `${bnote.includes('When the work changes something (code, settings, infrastructure or other resources)')} ${bnote.includes('Reading the map is not starting the work.')} ${bnote.includes('Give that report an analysis row labelled "영향받을 수 있는 곳"')} ${bnote.includes('that does not mean nothing is affected')}`,
+    'true true true true',
+  );
   expect('the agent’s servers listed once for the folder', readFileSync(join(rec, 'mcp-lists'), 'utf8').trim().split('\n').join(), realpathSync(work));
   const after = await call('logins.state');
   expect('the login list reads the servers as the board reported them', after.filter((r) => r.group === 'mcp').map((r) => `${r.name}:${r.state}`).join(' '), 'alpha:ok');
@@ -378,6 +383,26 @@ try {
   const itemRow = bevents(g.id).find((e) => e.type === 'tool' && e.name === 'mcp__royal__map_item');
   expect('the tool lines say what was asked: the name, the map item (not a board)', `${mapRow?.summary} / ${itemRow?.summary}`, 'payments / 항목 #999');
   expect('a board’s server lists the map’s tools only', readFileSync(join(rec, 'tools'), 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((t) => !t.front).at(-1)?.tools.join(','), 'ask,map_find,map_item');
+  // A change proposed with what may be affected (12-23): the map first, then the
+  // report's row; a file change is counted when it went through; none of it is
+  // drawn on the card as the person's words.
+  await untilAsync('the board to wait before the change', async () => (await call('boards.view', { id: g.id })).state === 'mine');
+  await call('boards.raise', { id: g.id, text: 'IMPACT' });
+  await until('the report that names what may be affected', () => (btext(g.id) ?? '').includes('(IMPACT)'));
+  await untilAsync('the board to wait after the change report', async () => (await call('boards.view', { id: g.id })).state === 'mine');
+  await call('boards.raise', { id: g.id, text: 'EDITFAIL a.txt' });
+  await until('the change that did not go through', () => btext(g.id) === 'edit failed');
+  await untilAsync('the board to wait after the failed change', async () => (await call('boards.view', { id: g.id })).state === 'mine');
+  await call('boards.raise', { id: g.id, text: 'EDIT notes.txt' });
+  await until('the change that went through', () => btext(g.id) === 'edited');
+  const tv = await call('boards.view', { id: g.id });
+  expect(
+    'counted: one report names what may be affected, after three map questions; one file changed (the failed one not), none drawn on the card',
+    `${JSON.stringify(tv.track)} ${tv.records.some((r) => r.kind === 'edit' || r.kind === 'map')}`,
+    '{"impactReports":1,"mapBeforeImpact":3,"edits":1} false',
+  );
+  const editRow = bevents(g.id).find((e) => e.type === 'tool' && e.name === 'Edit');
+  expect('the agent’s plugin marks its file tools, not the map’s', `${editRow?.edits} ${mapRow?.edits ?? false}`, 'true false');
   rmSync(join(rec, 'gamma'));
   await call('boards.press', { id: g.id, button: 'fold' });
 
