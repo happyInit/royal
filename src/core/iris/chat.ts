@@ -61,6 +61,14 @@ const STOP_WAIT = Number(process.env.ROYAL_STOP_WAIT_MS) || 10_000;
 // Who a conversation is: Iris, or one board (판) of work. Its own approval
 // socket and MCP config file (tag), the name it is told (name), where its
 // conversation id is kept (key), the prefix of its events (events), and
+// The MCP config a conversation hands its agent (Royal's approval tool and its
+// own tools), one per conversation in the data folder. A conversation removes
+// its own when it closes; a board that ends with none open has it removed by
+// name (Boards).
+export function chatConfigFile(dataDir: string, tag: string): string {
+  return path.join(dataDir, `${tag}-mcp.json`);
+}
+
 // Royal's instructions added to its own (a board's way of working).
 // Royal's own tools it has (tools): the map's on a board and on Iris (J-108),
 // and the board tools on Iris. A front desk (front, Iris) has none of the
@@ -136,7 +144,7 @@ export class AgentChat {
       .listen(this.socket, () => fs.chmodSync(this.socket, 0o600))
       .on('error', (e) => console.error(`[${who.tag}] approval socket: ${e.message}`));
     process.on('exit', () => fs.rmSync(this.socket, { force: true }));
-    this.mcpConfig = path.join(dataDir, `${who.tag}-mcp.json`);
+    this.mcpConfig = chatConfigFile(dataDir, who.tag);
     const askJs = path.join(__dirname, 'ask.js');
     fs.writeFileSync(
       this.mcpConfig,

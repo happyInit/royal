@@ -6,9 +6,11 @@
 // The person answers a report with buttons (PLAN 7): Call goes on, Check is
 // later, Fold ends the board, and anything they write is a Raise. Royal does
 // not judge what words mean; it reads only the header a report begins with.
+import * as fs from 'node:fs';
+import * as path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import type { ChatPick, WorkModels } from '../models';
-import { AgentChat, type Ask, type IrisState } from '../iris/chat';
+import { AgentChat, type Ask, chatConfigFile, type IrisState } from '../iris/chat';
 import { mapToolsNoting } from '../iris/maptools';
 import type { MapReader } from '../map/agent';
 import type { AgentPlugin, BgTask, ChatEvent, FoundTool, ModelPick } from '../types';
@@ -17,6 +19,9 @@ import { boardInstructions, type Card, type Flow, readCard, readHeader, type Sta
 // going: the session is working · mine: a report waits for the person ·
 // later: Check · done: ended after Showdown · folded: Fold.
 export type BoardState = 'going' | 'mine' | 'later' | 'done' | 'folded';
+
+// A board's conversation by its tag: its config file and its approval socket.
+const boardTag = (id: number): string => `b${id}`;
 
 export interface Board {
   id: number;
@@ -121,6 +126,31 @@ export class Boards {
     // A board that was working when the app closed waits for the person: the
     // stage stays as it was, and the next button goes on with the same conversation.
     db.prepare("UPDATE boards SET state = 'mine' WHERE state = 'going'").run();
+    this.sweepChatFiles();
+  }
+
+  // The conversation config files of boards that have ended or are gone (data
+  // folder plan ③, 12-23): one that ended or was deleted while its conversation
+  // was not open (after a restart) left its file behind (b2, b8 and b11 in the
+  // data folder). A board that has not ended keeps its own, and Iris's is not a board's.
+  private sweepChatFiles(): void {
+    let names: string[];
+    try {
+      names = fs.readdirSync(this.dataDir);
+    } catch {
+      return;
+    }
+    const open = new Set((this.db.prepare("SELECT id FROM boards WHERE state NOT IN ('done', 'folded')").all() as { id: number }[]).map((r) => r.id));
+    for (const name of names) {
+      const id = Number(/^b(\d+)-mcp\.json$/.exec(name)?.[1]);
+      if (!id || open.has(id) || name !== path.basename(chatConfigFile(this.dataDir, boardTag(id)))) continue;
+      fs.rmSync(path.join(this.dataDir, name), { force: true });
+    }
+  }
+
+  // A board's conversation config goes with the board's end, whether or not its conversation is open.
+  private dropChatFile(id: number): void {
+    fs.rmSync(chatConfigFile(this.dataDir, boardTag(id)), { force: true });
   }
 
   list(): Board[] {
@@ -371,6 +401,7 @@ export class Boards {
     if (!this.row(id).archived_at) throw new Error('only an archived board is deleted');
     this.chats.get(id)?.close();
     this.chats.delete(id);
+    this.dropChatFile(id);
     this.db.prepare('DELETE FROM boards WHERE id = ?').run(id);
     this.db.prepare('DELETE FROM settings WHERE key LIKE ?').run(`board.${id}.%`);
     this.said.delete(id);
@@ -430,6 +461,7 @@ export class Boards {
     const c = this.chats.get(id);
     this.chats.delete(id);
     c?.close();
+    this.dropChatFile(id);
     this.say(id, state === 'done' ? '끝났습니다' : '접었습니다');
     this.changed(id);
   }
@@ -451,7 +483,7 @@ export class Boards {
     if (c) return c;
     const r = this.row(id);
     c = new AgentChat(this.db, this.models, this.agents, this.dataDir, (event, params) => this.onChat(id, event, params), this.chosenTools, {
-      tag: `b${id}`,
+      tag: boardTag(id),
       name: `판 ${id} · ${r.title}`,
       key: `board.${id}`,
       events: 'board',

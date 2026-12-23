@@ -22,6 +22,10 @@ const work = join(root, 'work');
 const rec = join(root, 'rec');
 for (const d of [home, bin, data, work, rec]) mkdirSync(d, { recursive: true });
 writeFileSync(join(home, '.zshrc'), `export PATH="${bin}:$PATH"\n`);
+// Left in the data folder from before (data folder plan ③): a board that is
+// gone left its conversation config; a file that is no board's is not touched.
+writeFileSync(join(data, 'b77-mcp.json'), '{}');
+writeFileSync(join(data, 'notes-mcp.json'), '{}');
 
 // The stand-in agent.
 writeFakeClaude(bin, rec);
@@ -103,6 +107,7 @@ const denied = (args) => {
 
 try {
   await call('plugins.attach', { plugin: 'claude' });
+  expect('at start, a gone board’s conversation config is removed, a file that is no board’s stays', `${existsSync(join(data, 'b77-mcp.json'))} ${existsSync(join(data, 'notes-mcp.json'))}`, 'false true');
   await call('models.set', { work: 'important', agent: 'claude', model: 'opus', effort: 'high' });
   // Chosen on the first-run screen: alpha. The agent also has beta and a connector.
   await call('ssot.choose', { kind: 'mcp', name: 'alpha', on: true });
@@ -569,7 +574,10 @@ try {
   expect('taken out: back on the lists', av.archivedAt, null);
   await refused('only a board in the archive is deleted', 'boards.remove', { id: a1.id }, 'only an archived board is deleted');
   await call('boards.archive', { id: a1.id });
+  // Its conversation closed when it was folded; a config left by name (as after a restart) goes with the board too.
+  writeFileSync(join(data, `b${a1.id}-mcp.json`), '{}');
   await call('boards.remove', { id: a1.id });
+  expect('deleted with no conversation open: its conversation config goes by name', existsSync(join(data, `b${a1.id}-mcp.json`)), false);
   expect('deleted: gone from the boards, said so', `${(await call('boards.list')).some((x) => x.id === a1.id)} ${boardRemoved.some((x) => x.id === a1.id)}`, 'false true');
   await refused('a deleted board has no view', 'boards.view', { id: a1.id }, `no board ${a1.id}`);
 
