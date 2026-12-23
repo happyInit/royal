@@ -68,7 +68,7 @@ process.stdin.on('end', () => {
     fs.appendFileSync(rec + '/folders', JSON.stringify({ cwd: process.cwd(), files, text: files.map((f) => fs.readFileSync(f, 'utf8')).join('\\n') }) + '\\n');
     const links = [];
     for (const f of files) fs.readFileSync(f, 'utf8').split('\\n').forEach((l, i) => {
-      if (links.length < 3 && ((f.endsWith('.md') && l.includes('payments-api')) || l.includes('image:'))) links.push({ from: f, to: '상대', name: l.includes('payments-api') ? 'payments-api' : '', rel: '부름', file: './' + f, line: i + 1, quote: l.trim(), origin: f.endsWith('.md') ? '문서가 말함' : '파일에서 확인' });
+      if (links.length < 3 && ((f.endsWith('.md') && (l.includes('payments-api') || l.includes('seed-api'))) || l.includes('image:'))) links.push({ from: f, to: '상대', name: l.includes('payments-api') ? 'payments-api' : l.includes('seed-api') ? 'seed-api' : '', rel: '부름', file: './' + f, line: i + 1, quote: l.trim(), origin: f.endsWith('.md') ? '문서가 말함' : '파일에서 확인' });
       // An address made at run time from what a function is given, as a reading agent writes it down.
       if (l.includes('svc-\${')) links.push({ from: f, to: 'svc-\${ms}', name: 'svc-\${ms}', rel: '부름', file: './' + f, line: i + 1, quote: l.trim(), origin: '파일에서 확인' });
     });
@@ -96,7 +96,15 @@ process.stdin.on('end', () => {
       fs.writeFileSync(once, '1');
       n.push(String(n.length + 1));
     }
-    done(Object.fromEntries(n.map((k) => [k, { v: '가리킨다', to: 1, ex: '가', rel: '가리킴', at: '설정', why: '시험' }])));
+    // Once a second place holds the same names (rec/many), svc-a's and svc-b's cards are
+    // answered '여럿' (the name is in several places), and a unit whose first
+    // example is in scripts/ is put in a helper script.
+    const many = fs.existsSync(rec + '/many') && /^# 가려낼 것: svc-[ab]\\n/.test(input);
+    const first = (k) => (input.split('## 묶음 ' + k + ' · ')[1] || '').match(/보기 가: (\\S+?):\\d+/);
+    done(Object.fromEntries(n.map((k) => {
+      const f = first(k);
+      return [k, { v: '가리킨다', to: many ? '여럿' : 1, ex: '가', rel: '가리킴', at: many && f && f[1].startsWith('scripts/') ? '시험이나 보조 스크립트' : '설정', why: '시험' }];
+    })));
   } else done({ what: '시험용', where: '모름' });
 });
 `,
@@ -352,6 +360,104 @@ try {
   expect('its path lines are made again', sb.out.filter((l) => l.origin === 'path').map((l) => `${l.other?.kind} ${l.other?.name}`).sort(), ['Service audit-api', 'Service fx-api', 'Service ledger-api']);
   expect('path lines are counted apart', (await call('map.state')).lines.path >= 2, true);
   expect('the routes are read by the program: the core says only counts', /\[map\] routes read: \d+ rules in \d+ files, \d+ paths used, \d+ shared, \d+ places with their own services/.test(log), true);
+
+  // ---- The map for a board's agent (J-73, 12-23): what map_find and
+  // map_item answer, worded by the core's agent.ts (bundled here as it is) from
+  // what the core gives. A second place with services of the same names (one
+  // per environment, say): the lines that write those names keep no end, and
+  // each service lists them as lines that only name it. A helper script line
+  // is marked, and so is a line read from an older commit of its repo.
+  const bundle = (from, to) => execFileSync(join('node_modules', '.bin', 'esbuild'), [from, '--bundle', '--platform=node', '--format=cjs', `--outfile=${to}`, '--log-level=warning']);
+  bundle('src/core/map/agent.ts', join(root, 'agent.cjs'));
+  bundle('src/core/map/tooldefs.ts', join(root, 'tooldefs.cjs'));
+  const A = require(join(root, 'agent.cjs'));
+  const { MAP_TOOLS } = require(join(root, 'tooldefs.cjs'));
+  expect('two map tools, find by name and read one item', MAP_TOOLS.map((t) => `${t.name}:${t.inputSchema.required.join(',')}`), ['map_find:query', 'map_item:id']);
+  expect('find says it searches names only', MAP_TOOLS[0].description.includes('Only names are searched, not descriptions or file text'), true);
+  expect('item says what each of the six origins means, and the marks', ['file (', 'doc (', 'ai (', 'shape (', 'path (', 'program (', "'test or helper script'", "'repo changed since'", "'Lines that only name it'", 'through shared packages'].every((w) => MAP_TOOLS[1].description.includes(w)), true);
+  const svcDoc = (name) => `apiVersion: v1\nkind: Service\nmetadata:\n  name: ${name}\nspec:\n  ports:\n    - port: 8080\n`;
+  writeFileSync(join(ops, 'apps/seed.yaml'), svcDoc('seed-api'));
+  git(ops, 'add', '-A');
+  git(ops, 'commit', '-q', '-m', 'seed service');
+  const staging = repo('gitops-staging', { 'apps/payments.yaml': svcDoc('payments-api'), 'apps/seed.yaml': svcDoc('seed-api') });
+  await call('ssot.add', { kind: 'repo', location: staging });
+  writeFileSync(join(rec, 'many'), '1');
+  mkdirSync(join(svc, 'scripts'), { recursive: true });
+  writeFileSync(join(svc, 'scripts/seed.ts'), "await fetch('http://seed-api:8080/seed');\n");
+  writeFileSync(join(svc, 'README.md'), '# svc-a\nCalls payments-api to charge.\nSeeds the store through seed-api.\n');
+  git(svc, 'add', '-A');
+  git(svc, 'commit', '-q', '-m', 'a seed script');
+  await call('ssot.readAll');
+  expect('the run with the second place ends done', (await call('map.run', { press: true })).ended, 'done');
+  // A second code repo names seed-api in running code, drawn after svc-a's script line.
+  const svcB = repo('svc-b', { 'src/seed-client.ts': "export const seed = 'http://seed-api:8080';\n" });
+  await call('ssot.add', { kind: 'repo', location: svcB });
+  await call('ssot.readAll');
+  expect('the run with the second code repo ends done', (await call('map.run', { press: true })).ended, 'done');
+  const built2 = await call('map.built');
+  const services = async (q) => (await call('map.find', { q })).filter((f) => f.kind === 'Service' && f.name === q);
+  const payFound = await services('payments-api');
+  expect('a service of that name in each place', payFound.map((f) => f.where).sort(), ['gitops', 'gitops-staging']);
+  const payCards = [];
+  for (const f of payFound) payCards.push(await call('map.item', { id: f.id }));
+  const namedOf = (c) => c.named.lines.map((l) => `${l.other?.where} ${l.evidence.part}:${l.evidence.line} ${l.name} ${l.count}`).sort();
+  const svcLines = payCards.map((c) => namedOf(c).filter((s) => s.startsWith('svc-a ')));
+  expect("svc-a's lines that write the name are listed by both services as only naming them, the same lines", `${svcLines[0].length > 0} ${JSON.stringify(svcLines[0]) === JSON.stringify(svcLines[1])}`, 'true true');
+  expect('they include its README (a document) and its code', ['README.md', 'src/'].map((p) => svcLines[0].some((s) => s.includes(` ${p}`))), [true, true]);
+  expect("the README's is a document's line", payCards[0].named.lines.some((l) => l.other?.where === 'svc-a' && l.evidence.part === 'README.md' && l.origin === 'doc'), true);
+  expect('and are no line that leans on either service', payCards.every((c) => !c.in.some((l) => l.other?.where === 'svc-a')), true);
+  const seedFound = await services('seed-api');
+  const seedCard = await call('map.item', { id: seedFound[0].id });
+  expect('a helper script line that only names a service is marked, and comes after the running lines (svc-b\'s line, drawn after it, comes first)', seedCard.named.lines.map((l) => `${l.other?.where}:${l.evidence.part}:${!!l.test}`), ['svc-a:README.md:false', 'svc-b:src/seed-client.ts:false', 'svc-a:scripts/seed.ts:true']);
+  const fresh = A.describeItem(payCards[0], built2);
+  expect("map_item's answer has the lines that only name it, with how many items have the name", /Lines that only name it[^\n]*\n(- ← [^\n]*\n)*- ← #\d+ Repository svc-a \[svc-a: \(the repo itself\)\] writes 'payments-api' \(2 items have that name; the map did not choose which\)/.test(fresh), true);
+  expect('and says when the map was made and what each origin it shows means', `${/^Map: last made \d{4}-\d\d-\d\d \d\d:\d\d UTC, every repo read at the version Royal holds now\.$/m.test(fresh)} ${/Where the lines came from: [^\n]*doc = a document says so/.test(fresh)}`, 'true true');
+  expect('a test or helper script line says so', A.describeItem(seedCard, built2).includes('marks: test or helper script'), true);
+  // svc-a moves on after the map read it: its lines say so until the map reads it again.
+  writeFileSync(join(svc, 'README.md'), '# svc-a\nCalls payments-api to charge, now and then.\n');
+  git(svc, 'add', '-A');
+  git(svc, 'commit', '-q', '-m', 'readme');
+  await call('ssot.readAll');
+  const later = await call('map.item', { id: payFound[0].id });
+  const fromSvc = later.named.lines.filter((l) => l.other?.where === 'svc-a');
+  expect("a line read from an older commit of its repo than Royal holds now is marked; the service's own place is not", `${fromSvc.length > 0} ${fromSvc.every((l) => l.stale)} ${later.in.some((l) => l.stale)}`, 'true true false');
+  expect('and the map says one repo waits to be read, not that every repo is read', A.stateLine(await call('map.built')).includes('1 repo not read yet at the version Royal holds now'), true);
+  expect('the answer says so', A.describeItem(later, built2).includes('marks: repo changed since'), true);
+  const svcPlace = await call('map.item', { id: place.id });
+  const placeText = A.describeItem(svcPlace, built2);
+  expect("a place's answer: its layout, its lines, those through shared packages apart", ['Its layout', 'What it leans on', 'What it may call through shared packages', 'from path', '⇢ '].map((w) => placeText.includes(w)), [true, true, true, true, true]);
+  expect("a line tied to no item though one item has the name says so (not that no item has it)", `${placeText.includes("'ledger-api' (one item has that name; the map did not tie the line to it)")} ${placeText.includes('no item in Royal')}`, 'true false');
+  const ledgerText = A.describeItem(await call('map.item', { id: (await services('ledger-api'))[0].id }), built2);
+  expect('and its service lists it as writing a path a route sends to it', /- ← #\d+ Repository svc-a \[svc-a: \(the repo itself\)\] writes a path a route sends to 'ledger-api' \(one item has that name; the map did not tie the line to it\)/.test(ledgerText), true);
+  const reader = { built: () => built2, find: (q, n) => (q === 'payments-api' ? payFound.slice(0, n) : []), item: (id) => { if (id === payFound[0].id) return later; throw new Error(`no item ${id}`); } };
+  const tools = A.mapTools(() => reader);
+  expect('map_find lists what it found, and says when there is more', `${tools.map_find({ query: 'payments-api' }).includes(`#${payFound[0].id} Service payments-api [gitops: apps/payments.yaml]`)} ${tools.map_find({ query: 'payments-api', limit: 1 }).includes('More items hold it than the 1 shown')}`, 'true true');
+  expect('an empty find says only names are searched', tools.map_find({ query: 'nothing-like-it' }).includes("No item's name holds \"nothing-like-it\". Only names are searched"), true);
+  expect('a find of one letter asks for more', tools.map_find({ query: 'p' }), 'Give at least two characters of a name, as {"query": "ledger"}.');
+  expect('an item that is gone says to find it again', tools.map_item({ id: 999999 }).startsWith('No item #999999: Royal has read its records again since, and that number is gone. Find it again with map_find.'), true);
+  let thrown = '';
+  try {
+    A.mapTools(() => ({ ...reader, item: () => { throw new Error('database is locked'); } })).map_item({ id: 5 });
+  } catch (e) {
+    thrown = e.message;
+  }
+  expect('another failure than a gone item is not called gone', thrown, 'database is locked');
+  bundle('src/core/map/prep.ts', join(root, 'prep.cjs'));
+  const { lineCandidates } = require(join(root, 'prep.cjs'));
+  const T = (id, kind, name) => ({ id, source: id, where: 'w', part: 'p', kind, name, generated: false });
+  const four = [T(1, 'Deployment', 'svc-x'), T(2, 'Service', 'svc-x'), T(3, 'Service', 'svc-x'), T(4, 'Repository', 'svc-x')];
+  const ids = (c) => (c ? c.map((t) => t.id) : null);
+  expect('a line drawn among all a name finds: all of them', ids(lineCandidates(four, 4)), [1, 2, 3, 4]);
+  expect('a sorting that chose a kind left fewer: those of that kind', ids(lineCandidates(four, 2)), [2, 3]);
+  expect('two namespaces each with one: cannot be told', ids(lineCandidates([T(5, 'Service', 'shop/ledger'), T(6, 'Service', 'audit/ledger')], 1)), null);
+  expect('a count no group fits: cannot be told', ids(lineCandidates(four, 3)), null);
+  // Lines past the limit, a long quote and a long reason are cut.
+  const prog = (n) => ({ id: 0, other: { id: 90 + n, kind: 'Deployment', name: 'web', where: 'gitops', part: `apps/web-${n}.yaml` }, name: 'web', count: 0, rel: '배포함', origin: 'program', at: '', why: '배포 문서의 이미지 이름', evidence: null, checkedAt: null, version: null });
+  const long = { ...later, in: [prog(1), prog(2), ...Array.from({ length: 45 }, (_, k) => ({ id: k + 1, other: { id: 7, kind: 'Repository', name: 'web', where: 'web', part: '' }, name: 'payments-api', count: 0, rel: '부름', origin: 'ai', at: '도는 코드', why: 'w'.repeat(400), evidence: { where: 'web', part: 'src/made-up.ts', line: k + 1, quote: 'q'.repeat(500) }, checkedAt: '2026-01-02T03:04:05.000Z', version: 'v1' }))], inTotal: 45 };
+  const longText = A.describeItem(long, built2);
+  const firstIn = longText.split('\n').find((l) => l.includes('src/made-up.ts:1 '));
+  expect('thirty lines a part by default, with how many there are (the deploy documents counted)', `${/What leans on it \(30 of 47\):/.test(longText)} ${longText.split('\n').filter((l) => l.includes('src/made-up.ts:')).length}`, 'true 28');
+  expect('a quote is cut at 200 characters and a reason at 300', `${firstIn?.match(/"(q+…)"/)?.[1].length} ${firstIn?.match(/why: (w+…)/)?.[1].length}`, '200 300');
   void opsId;
   void svcId;
 } catch (e) {

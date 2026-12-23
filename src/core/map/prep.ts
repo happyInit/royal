@@ -298,29 +298,52 @@ function tfAddress(kind: string, name: string): string | null {
 // name and its name's last part. Short names and numbers are left out.
 const BUILT_IN_NAMESPACES = new Set(['default', 'kube-system', 'kube-public', 'kube-node-lease']);
 
+// The names one item is filed under (none for a namespace every cluster has).
+export function indexKeys(r: IndexRow): string[] {
+  // Every cluster starts with these namespaces (kubernetes.io/docs/concepts/overview/working-with-objects/namespaces,
+  // "Initial namespaces"), so a manifest naming one says nothing of which file made it.
+  if (r.kind === 'Namespace' && BUILT_IN_NAMESPACES.has(r.name.split('/').pop()!)) return [];
+  const keys: string[] = [];
+  if (r.part === '') keys.push(r.name);
+  else if (r.part.toLowerCase().endsWith('.tf')) {
+    const a = tfAddress(r.kind, r.name);
+    if (a) keys.push(a);
+  } else if (r.skind === 'aws') {
+    keys.push(r.name);
+    if (r.name.includes('/')) keys.push(r.name.slice(r.name.indexOf('/') + 1));
+  } else keys.push(r.name.includes('/') ? r.name.split('/').pop()! : r.name);
+  return keys.filter((k) => k.length >= 4 && !/^\d+$/.test(k));
+}
+
 export function buildIndex(rows: IndexRow[]): NameIndex {
   const index: NameIndex = new Map();
-  const add = (key: string, t: Target): void => {
-    if (key.length < 4 || /^\d+$/.test(key)) return;
-    const l = index.get(key);
-    if (l) l.push(t);
-    else index.set(key, [t]);
-  };
   for (const r of rows) {
-    // Every cluster starts with these namespaces (kubernetes.io/docs/concepts/overview/working-with-objects/namespaces,
-    // "Initial namespaces"), so a manifest naming one says nothing of which file made it.
-    if (r.kind === 'Namespace' && BUILT_IN_NAMESPACES.has(r.name.split('/').pop()!)) continue;
+    const keys = indexKeys(r);
+    if (!keys.length) continue;
     const t: Target = { id: r.id, source: r.source_id, where: r.sname, part: r.part, kind: r.kind, name: r.name, generated: r.generated === 1 };
-    if (r.part === '') add(r.name, t);
-    else if (r.part.toLowerCase().endsWith('.tf')) {
-      const a = tfAddress(r.kind, r.name);
-      if (a) add(a, t);
-    } else if (r.skind === 'aws') {
-      add(r.name, t);
-      if (r.name.includes('/')) add(r.name.slice(r.name.indexOf('/') + 1), t);
-    } else add(r.name.includes('/') ? r.name.split('/').pop()! : r.name, t);
+    for (const key of keys) {
+      const l = index.get(key);
+      if (l) l.push(t);
+      else index.set(key, [t]);
+    }
   }
   return index;
+}
+
+// Which items a line with no end was drawn among, told again from what its
+// name finds now (c: as relink finds them) and how many the line counted
+// when it was drawn. A sorting that chose a kind, or a route's namespace,
+// left fewer than the name finds: those of one kind, one namespace or both.
+// Only one way to have counted that many is an answer; none, or ways that
+// differ, cannot be told (null), and the line is not said to be any one's.
+const nsOf = (name: string): string => (name.includes('/') ? name.slice(0, name.indexOf('/')) : '');
+export function lineCandidates(c: Target[], count: number): Target[] | null {
+  if (count < 1) return null;
+  if (c.length === count) return c;
+  const groups = new Map<string, Target[]>();
+  for (const t of c) for (const k of [`kind ${t.kind}`, `ns ${nsOf(t.name)}`, `both ${t.kind} ${nsOf(t.name)}`]) groups.set(k, [...(groups.get(k) ?? []), t]);
+  const fit = [...groups.values()].filter((g) => g.length === count);
+  return new Set(fit.map((g) => g.map((t) => t.id).sort((a, b) => a - b).join(','))).size === 1 ? fit[0]! : null;
 }
 
 // The items a name an agent wrote may be. Besides the name as written: the
@@ -479,7 +502,7 @@ function destKey(dest: string, ns: string): string {
 
 // The kinds a route sends to: a Service (Istio destination.host, Gateway API
 // backendRef, Ingress backend.service) or an Istio ServiceEntry.
-const DEST_KINDS = new Set(['Service', 'ServiceEntry']);
+export const DEST_KINDS = new Set(['Service', 'ServiceEntry']);
 
 // The paths of the routes as names. Left out: a path that goes to more than
 // one destination (a shared path names no one), paths written with a

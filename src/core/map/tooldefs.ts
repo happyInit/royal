@@ -1,0 +1,34 @@
+// Royal's map tools as an agent is shown them (MCP tools/list). Plain data
+// with no import: Royal's MCP server (iris/ask.ts) is a small program of its
+// own and lists them as they are. The answers are worded in agent.ts.
+export const MAP_FIND_LIMIT = { default: 20, max: 50 };
+export const MAP_ITEM_LIMIT = { default: 30, max: 100 };
+
+export const MAP_TOOLS = [
+  {
+    name: 'map_find',
+    description:
+      "Royal's map of the repos and what they lean on: finds items whose name holds the given text. Items are repos, the objects their files define (Kubernetes objects, Terraform blocks and the like) and cloud resources. Only names are searched, not descriptions or file text. Each item comes with its number, kind, name, where it is (repo and file) and how many map lines leave it and reach it; read one with map_item. The answer starts with when the map was made and whether every repo is read at the version Royal holds now: while one is not, an empty answer does not mean the thing is not there.",
+    inputSchema: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: 'Part of a name: a service, repo, object or resource name. At least two characters.' },
+        limit: { type: 'number', description: `At most this many items (default ${MAP_FIND_LIMIT.default}, up to ${MAP_FIND_LIMIT.max}).` },
+      },
+      required: ['query'],
+    },
+  },
+  {
+    name: 'map_item',
+    description:
+      "One item of Royal's map: what it leans on and what leans on it. Each line gives the other end, where the map got the line, its evidence (repo, file, line number and the line itself) and when it was checked. Ask it before searching files for what connects to something, then confirm in the files what your work depends on, above all a line with a mark. Where a line came from: file (the map's reading agent quoted that line), doc (a document such as a README says so; not checked against the code), ai (a worker read the code around a name and decided it points there), shape (decided once for config lines of the same shape and applied to the rest; the weakest: in one sample, 17% of a shape's lines were decided otherwise when asked one by one), path (a route sends the path written on the line to that service, and a worker decided the line sends to it), program (a deploy document names the repo or its image). Marks: 'test or helper script' and 'comment or text' (may be no real dependency), 'repo changed since' (read from an older version of the repo than Royal holds now: check the file). 'Lines that only name it' write this item's name (or a path a route sends to it) and were tied to no item, because other items have the same name (one per environment, say): the map did not choose which, so check where the line runs. Lines 'through shared packages' are in package files a repo imports, not in the repo itself.",
+    inputSchema: {
+      type: 'object',
+      properties: {
+        id: { type: 'number', description: "The item's number, as map_find gives it." },
+        limit: { type: 'number', description: `Lines shown in each part (default ${MAP_ITEM_LIMIT.default}, up to ${MAP_ITEM_LIMIT.max}).` },
+      },
+      required: ['id'],
+    },
+  },
+];
