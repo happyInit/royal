@@ -4,6 +4,9 @@
 // first (tools/fake-claude.mjs) and a throwaway data folder, and a stand-in
 // Slack on this computer (tools/fake-slack.mjs, J-112) that tags Iris once the
 // app connects (the check sets it up from the login list).
+// At the end, what the app printed is held against tools/iris-shot.lines
+// (tools/smoke-lines.mjs): a false, a line missing or a line not in the list
+// fails the check. A new scene adds its lines and pictures to the list.
 import { execFileSync, spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -11,6 +14,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { writeFakeClaude } from './fake-claude.mjs';
 import { fakeSlack } from './fake-slack.mjs';
+import { compare, report } from './smoke-lines.mjs';
 
 const require = createRequire(import.meta.url);
 const electron = require('electron');
@@ -23,7 +27,10 @@ const data = join(root, 'data');
 const work = join(root, 'work');
 const rec = join(root, 'rec');
 for (const d of [home, bin, data, work, rec]) mkdirSync(d, { recursive: true });
-writeFileSync(join(home, '.zshrc'), `export PATH="${bin}:$PATH"\n`);
+// Claude Code's temp folder for the stand-in, where a watch's output goes (12-24).
+const cctmp = join(root, 'cctmp');
+mkdirSync(cctmp, { recursive: true });
+writeFileSync(join(home, '.zshrc'), `export PATH="${bin}:$PATH"\nexport CLAUDE_CODE_TMPDIR="${cctmp}"\n`);
 writeFakeClaude(bin, rec);
 // The stand-in Slack: made-up tokens (of pieces, so the leak scan finds none
 // here) and a made-up thread; one tag a moment after the first connection.
@@ -49,11 +56,23 @@ const slackApi = await slack.start();
 // ROYAL_APP=<a packaged app's executable>: the same check on a release candidate
 // (tools/release-mac.sh) instead of the work tree.
 const shot = `--smoke-shot=${join(out, 'royal.png')}`;
-const p = spawn(process.env.ROYAL_APP || electron, process.env.ROYAL_APP ? [shot] : ['.', shot], { env: { ...process.env, HOME: home, ROYAL_SMOKE_DATA: data, ROYAL_SMOKE_IRIS: work, ROYAL_SLACK_API: slackApi, ROYAL_SMOKE_SLACK: JSON.stringify({ app: slackApp, bot: slackBot, user: 'UME0001', channel: 'CHELP01' }) }, stdio: ['ignore', 'pipe', 'inherit'] });
+const p = spawn(process.env.ROYAL_APP || electron, process.env.ROYAL_APP ? [shot] : ['.', shot], { env: { ...process.env, HOME: home, ROYAL_TAIL_MS: '500', ROYAL_SMOKE_DATA: data, ROYAL_SMOKE_IRIS: work, ROYAL_SLACK_API: slackApi, ROYAL_SMOKE_SLACK: JSON.stringify({ app: slackApp, bot: slackBot, user: 'UME0001', channel: 'CHELP01' }) }, stdio: ['ignore', 'pipe', 'inherit'] });
+// Whole lines only: a line the pipe hands over in two pieces is kept until
+// its end comes.
+const printed = [];
+let piece = '';
+const take = (line) => {
+  if (!line.startsWith('smoke')) return;
+  console.log(line);
+  printed.push(line);
+};
 p.stdout.on('data', (d) => {
-  for (const line of String(d).split('\n')) if (line.startsWith('smoke')) console.log(line);
+  const lines = (piece + String(d)).split('\n');
+  piece = lines.pop() ?? '';
+  for (const line of lines) take(line);
 });
 p.on('exit', (code) => {
+  take(piece);
   // K-84: the commands the check left running in shell tabs (sleep 31 · 32) end
   // with the app. Its core closes the terminals as it goes, a moment after.
   setTimeout(() => {
@@ -63,10 +82,12 @@ p.on('exit', (code) => {
     } catch {
       // pgrep found none.
     }
-    console.log(`smoke: no command left running after the app quit=${left === ''}`);
+    take(`smoke: no command left running after the app quit=${left === ''}`);
+    const r = compare(printed);
+    console.log(report(r));
     slack.close();
     rmSync(root, { recursive: true, force: true });
     process.exitCode = code ?? 1;
-    if (left) process.exitCode = 1;
+    if (left || !r.ok) process.exitCode = 1;
   }, 1500);
 });

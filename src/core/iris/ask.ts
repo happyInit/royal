@@ -73,9 +73,15 @@ const ROYAL_TOOLS = [
         name: { type: 'string', description: `The board's name, what the person calls it by. ${NAME}` },
         title: { type: 'string', description: "One line on what the work is, under 60 characters, shown under the name. Left out: the request's first line." },
         material: { type: 'string', description: 'A material Royal holds (m-<number>) that the request goes with: Royal attaches it to the board, marked as written by others. A request from a Slack tag gets its thread without naming it.' },
+        handoff: { type: 'number', description: "The number of a side task a board handed on (a [Board] message's hand-off), when the person answered yes to opening a board for it: Royal ties the new board to it and gives it what that board wrote, marked. Only in a turn the person typed." },
       },
       required: ['request', 'name'],
     },
+  },
+  {
+    name: 'decline_handoff',
+    description: "Closes a side task a board handed on (a [Board] message's hand-off) when the person says not to open a board for it. Only in a turn the person typed.",
+    inputSchema: { type: 'object', properties: { handoff: { type: 'number', description: "The hand-off's number, as the [Board] message gives it." } }, required: ['handoff'] },
   },
   {
     name: 'boards',
@@ -100,6 +106,19 @@ const ROYAL_TOOLS = [
     name: 'name_board',
     description: "Names this board, once, while it has no name: what Royal and the person call it from then on. Once it has a name only the person renames it, and this refuses.",
     inputSchema: { type: 'object', properties: { name: { type: 'string', description: NAME } }, required: ['name'] },
+  },
+  {
+    name: 'hand_to_iris',
+    description:
+      "Hands Iris a side task this board found that has grown into work of its own, not this board's: Iris asks the person whether to open a new board for it, and only their answer opens one. This board's card shows it. Three at most may wait for the person's answer. Use it instead of asking the person to open a board.",
+    inputSchema: {
+      type: 'object',
+      properties: {
+        request: { type: 'string', description: "What the new board would do, in the person's language: one paragraph, at most 2000 characters, enough for a board that knows nothing of this one." },
+        why: { type: 'string', description: "Why it is not this board's work: one line, at most 200 characters." },
+      },
+      required: ['request', 'why'],
+    },
   },
   ...MAP_TOOLS,
 ].filter((t) => EXTRA.includes(t.name));

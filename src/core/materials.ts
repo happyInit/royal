@@ -80,6 +80,12 @@ function fromRow(r: Row): Material {
 // can end it. (Slack keeps '<' and '>' escaped in a message, and Royal writes
 // none of its own inside: slack.ts plain.)
 export function materialBlock(m: Material): string {
+  return markedBlock(`id="${materialName(m.id)}" source="${m.source}" written-by="others"`, m.text);
+}
+
+// The same block for any text Royal hands on that the person did not write: a
+// side task one board's agent handed on (12-24, boards.ts), as well as others'.
+export function markedBlock(attrs: string, text: string): string {
   const b = randomBytes(6).toString('hex');
-  return [`<royal-material id="${materialName(m.id)}" source="${m.source}" written-by="others" boundary="${b}">`, m.text, `</royal-material boundary="${b}">`].join('\n');
+  return [`<royal-material ${attrs} boundary="${b}">`, text, `</royal-material boundary="${b}">`].join('\n');
 }

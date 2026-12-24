@@ -262,6 +262,29 @@ const MIGRATIONS: string[] = [
   //     until then: the boards from before show their title. The number stays
   //     the key, off the screen.
   `ALTER TABLE boards ADD COLUMN name TEXT;`,
+  // 17. A side task a board handed to Iris (12-24, user 12:24 via planning:
+  //     "곁가지로 나온것들 … 바로 iris에게 전달하고 iris가 나에게 물어보고
+  //     진행할지 말지 결정하면 좋겠어"): what the new board would do and why it
+  //     is not the board's work, as the board's session wrote it, and what the
+  //     person said (asking · opened · declined). The board it came from is
+  //     kept by name too, for a board deleted later. Its own table, not lines
+  //     of board_log: an app from before draws a record line it does not know
+  //     as the person's words.
+  `CREATE TABLE handoffs (
+     id INTEGER PRIMARY KEY,
+     board_id INTEGER NOT NULL,
+     board_name TEXT,
+     board_title TEXT NOT NULL,
+     request TEXT NOT NULL,
+     why TEXT NOT NULL,
+     others INTEGER NOT NULL DEFAULT 0,
+     state TEXT NOT NULL DEFAULT 'asking',
+     at TEXT NOT NULL,
+     answered_at TEXT,
+     new_board INTEGER
+   );
+   CREATE INDEX handoffs_board ON handoffs (board_id, state);
+   CREATE INDEX handoffs_new ON handoffs (new_board);`,
 ];
 
 export function openDb(file: string | null): DatabaseSync {

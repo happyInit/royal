@@ -1,15 +1,18 @@
 // How a conversation is drawn, for the Iris window and each board's card:
 // the agent's replies (a little Markdown, safely), tool calls folded, the
 // /usage card, and approval or question cards.
+import type { Handoff } from '../core/boards/boards';
 import type { Ask, IrisState } from '../core/iris/chat';
-import type { ChatEvent, ChatFrom, UsageRow } from '../core/types';
+import type { BoardFrom, ChatEvent, SlackFrom, UsageRow } from '../core/types';
 import { aboutBy, calledBy } from '../core/boards/names';
 import { el } from './dom';
 
 export type Item =
   | { kind: 'me'; text: string; images: number }
   // The person's words from elsewhere (their tag in a Slack thread, J-112).
-  | { kind: 'slack'; text: string; from: ChatFrom }
+  | { kind: 'slack'; text: string; from: SlackFrom }
+  // A side task a board handed on (12-24): what the new board would do, as the board wrote it.
+  | { kind: 'handoff'; text: string; from: BoardFrom }
   | { kind: 'text'; text: string; live?: boolean }
   | { kind: 'thinking'; text: string }
   | { kind: 'tool'; id: string; name: string; summary: string; result?: { error: boolean; text: string } }
@@ -69,10 +72,26 @@ export function applyEvent(items: Item[], ev: ChatEvent): void {
   }
 }
 
+// A message the person did not type in the window, by where it came from.
+export function fromItem(text: string, from: SlackFrom | BoardFrom): Item {
+  return from.kind === 'board' ? { kind: 'handoff', text, from } : { kind: 'slack', text, from };
+}
+
+// The side tasks boards handed on, as they stand (12-24, the Iris window loads
+// them): a line shows the person's two buttons until they answer. One not
+// loaded yet has just come, and waits for them.
+const handoffs = new Map<number, Pick<Handoff, 'id' | 'state' | 'opened'>>();
+export function setHandoffs(list: Pick<Handoff, 'id' | 'state' | 'opened'>[]): void {
+  handoffs.clear();
+  for (const h of list) handoffs.set(h.id, h);
+}
+// What the hand-off lines show, for a window's key: it draws again when one changes.
+export const handoffKey = (): string => JSON.stringify([...handoffs.values()]);
+
 export function itemsFromLog(log: IrisState['log']): Item[] {
   const items: Item[] = [];
   for (const e of log) {
-    if (e.me) items.push(e.from ? { kind: 'slack', text: e.text, from: e.from } : { kind: 'me', text: e.text, images: e.images });
+    if (e.me) items.push(e.from ? fromItem(e.text, e.from) : { kind: 'me', text: e.text, images: e.images });
     else applyEvent(items, e.ev);
   }
   return items;
@@ -119,7 +138,42 @@ export function markdown(text: string): HTMLDivElement {
   }
   if (inCode) html += `<pre><code>${esc(code.join('\n'))}</code></pre>`;
   box.innerHTML = html;
+  // Each code block copies whole (12-24, user 14:47 via planning: "직접
+  // 수정해야할 부분이나 아니면 cli 명령어 쳐야하는 것들은 전부 다 복사할 수 있는
+  // 형태로"): what a board left in its words, not in its card's 손으로 할 것, too.
+  for (const pre of [...box.querySelectorAll('pre')]) {
+    const wrap = el('div', 'codebox');
+    const copy = el('button', 'x copyb', '복사');
+    copy.dataset.act = 'copy-code';
+    copy.title = '통째로 복사';
+    copy.onclick = (e) => {
+      e.stopPropagation();
+      void copyText(pre.textContent ?? '').then((ok) => {
+        copy.textContent = ok ? '복사함' : '복사 못 함';
+        setTimeout(() => (copy.textContent = '복사'), 1500);
+      });
+    };
+    pre.replaceWith(wrap);
+    wrap.append(copy, pre);
+  }
   return box;
+}
+
+// Text onto the clipboard, whole.
+export async function copyText(text: string): Promise<boolean> {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    const t = el('textarea');
+    t.value = text;
+    t.style.cssText = 'position:fixed;opacity:0';
+    document.body.append(t);
+    t.select();
+    const ok = document.execCommand('copy');
+    t.remove();
+    return ok;
+  }
 }
 
 // Royal's own tools (Iris's board tools, and the map's on a board and Iris), by what they do.
@@ -146,6 +200,36 @@ export function itemEl(it: Item): HTMLElement {
         line.append(look);
       }
       b.append(line);
+      return b;
+    }
+    case 'handoff': {
+      // A side task a board handed on (12-24): what the new board would do, as
+      // the board wrote it, why it is not that board's work, and the person's
+      // answer: 새 판 열기 asks Iris to open it (a turn they typed), 열지 않기
+      // closes it (irismain.ts listens).
+      const f = it.from;
+      const b = el('div', 'imme imslack imhand');
+      b.dataset.handoff = String(f.handoff);
+      b.append(el('div', 'imsrc', `곁가지 · ${calledBy(f)} 판에서 넘김`), el('div', 'imbub', it.text), el('div', 'imsub', `따로 하는 까닭: ${f.why}`));
+      const h = handoffs.get(f.handoff);
+      const row = el('div', 'imsub hand');
+      if (!h || h.state === 'asking') {
+        const yes = el('button', 'sb pri', '새 판 열기');
+        yes.dataset.act = 'handoff-open';
+        yes.onclick = () => window.dispatchEvent(new CustomEvent('royal:handoff', { detail: { id: f.handoff, open: true } }));
+        const no = el('button', 'sb', '열지 않기');
+        no.dataset.act = 'handoff-no';
+        no.onclick = () => window.dispatchEvent(new CustomEvent('royal:handoff', { detail: { id: f.handoff, open: false } }));
+        row.append(yes, no);
+      } else if (h.state === 'declined') row.append('열지 않았습니다');
+      else if (h.opened) {
+        const opened = h.opened;
+        row.append(`새 판을 열었습니다: ${calledBy(opened)}`);
+        const look = el('button', 'x', '보기');
+        look.onclick = () => window.dispatchEvent(new CustomEvent('royal:open-board', { detail: opened.id }));
+        row.append(look);
+      } else row.append('새 판을 열었습니다(지금은 지운 판)');
+      b.append(row);
       return b;
     }
     case 'text': {

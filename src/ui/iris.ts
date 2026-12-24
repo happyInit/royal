@@ -8,7 +8,7 @@
 // to talk to her. A number on the circle counts what Iris said while the
 // window was closed and nothing else of hers was on the screen.
 import { briefEl, loadNews } from './brief';
-import { askEl, type Item, itemEl, workingEl } from './chatview';
+import { askEl, handoffKey, type Item, itemEl, workingEl } from './chatview';
 import { $, avatar, el, hm, load, onDrag, save } from './dom';
 import { icon } from './icons';
 import { irisAnswer, irisAsks, irisBusy, irisItems, irisMainSend, irisMainShown, irisMainStop, onIrisNews } from './irismain';
@@ -153,7 +153,7 @@ export function renderChat(): void {
   const last = items[items.length - 1];
   const working = irisBusy() && !asks.length && !(last?.kind === 'text' && last.live);
   const brief = briefEl('side', briefOpen, toggleBrief);
-  const key = JSON.stringify([brief.textContent, lines, items, asks.map((a) => a.id), working]);
+  const key = JSON.stringify([brief.textContent, lines, items, asks.map((a) => a.id), working, handoffKey()]);
   if (key === drawn) return;
   drawn = key;
   const box = $('msgs');

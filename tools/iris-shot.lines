@@ -1,0 +1,147 @@
+# The lines tools/iris-shot.mjs expects, in the order the check prints them
+# (tools/smoke-lines.mjs reads this). A line goes by its text before the first
+# =true or =false, a picture by "shot <file name>". A new scene adds its own.
+first screen ready
+today's greeting
+shot royal-iris-0-morning.png
+하루 시작 closes it
+Iris window
+shot royal-iris-1-empty.png
+shot royal-iris-1b-model.png
+the model chip opens its own menu, not the first-run steps, with ✕
+the menu's keys: opens on the level in use
+Iris's box grows with three lines and comes back to one
+a reply drawn from Markdown
+a code block in a reply has a copy button that copies it whole
+shot royal-iris-2-reply.png
+the command menu
+shot royal-iris-3-commands.png
+/usage as a card
+shot royal-iris-4-usage.png
+Iris opens a board as a card
+a board by its name on its head, what it is under it, its number only in the hover, none on the cards or lists
+the stage now, in the stages' purple
+the card's model chip, Iris's pick kept by the board
+shot royal-board-1-preflop.png
+보류 and the keys on the buttons
+the empty box takes 1 as a digit
+the command to run is on the card whole
+Call with the recommended option goes on
+shot royal-board-2-call.png
+the circle opens the chatbot, not the Iris window
+shot royal-board-3-chatbot.png
+the briefing unfolds
+the briefing's reports and the chatbot's rows by the boards' names
+shot royal-board-3b-brief.png
+shot royal-board-3c-chatbot-stop.png
+while Iris answers the chatbot has ■ 멈춤 (none before)
+the chatbot moves by its head
+키우기 = a big window, the circle steps aside
+새 작업 opens the Iris window over the cards
+shot royal-board-3c-new-task.png
+that window moves by its head
+✕ closes it, the cards stay
+a second card beside the first, its approval on it
+shot royal-board-4-two-cards.png
+shot royal-board-4n-name-refused.png
+shot royal-board-4n-renamed.png
+a board the person opened named by its session; a press on the name changes it in place, refused names said under the box as typed, the approval by the new name, Iris's row changed in place
+in the narrowest window the cards keep 480 and scroll sideways
+a narrow card keeps its head in shape (the buttons on the title line, 기록 and 터미널 folded into ⋯, the title in two lines at most, the line of the board under both as wide as the card, importance by name, model chip one line, stages by the one now and none cut)
+shot royal-board-4b-narrow.png
+shot royal-board-4c-narrow-more.png
+in a narrow card ⋯ holds 기록 and 터미널, its 기록 opens and closes the record as the button does, Escape closes it
+a card between 400 and 480 keeps 기록 and 터미널 on the title line
+narrow, a small card's bar follows its column, one line, without 펼치기
+shot royal-board-4d-narrow-small.png
+narrower still, the stages go and the stage now stays as a word by the state
+shot royal-board-4c-tiny.png
+allowed and answered
+typing in a card while both boards' events draw the screen again keeps the box, the focus and every key
+a question on the card
+the card's box takes a picture (pasted, shown, ✕ takes it off)
+shot royal-board-5-question.png
+shot royal-board-5b-small-question.png
+the answer came back
+a quiet think shows its seconds
+shot royal-board-6-thinking.png
+shot royal-board-icons-dark.png
+shot royal-board-icons-light.png
+the top line's 터미널 · 소리 · 알림 are pictures named in title and aria-label, without words
+an effort level picked while the board answers closes the menu and says the answer goes on
+shot royal-board-6b-small-busy.png
+shot royal-board-6c-small-turn.png
+줄이기 makes a working card a bar one line high that says it works, its column of small cards narrowed to 320
+tools not on the card
+shot royal-board-7-record.png
+＋ 셸 opens the login shell in the work folder, a typed line runs, nothing of the app's own environment in it
+shot royal-terminal-1-shell.png
+the card's 터미널 opens that board's shell tab
+shot royal-terminal-2-ask.png
+closing a shell tab with a command in front asks first (그대로 두기 has the keys)
+shot royal-terminal-3-empty.png
+✕ on the last tab closes the terminal with it
+dragged under another card, stacked there
+shot royal-board-8-stacked.png
+shot royal-board-8b-small-bar.png
+shot royal-board-8c-small-both.png
+the cards come back in their places
+in a column the card under a small one comes up
+own-words boxes drawn while their cards were small have their whole height when opened
+shot royal-iris-5-news.png
+closing the card goes back to Iris, the circle stays
+the battery first, then 최신화 · 로그인 · 터미널 · 소리 · 알림, and no 설명 line
+shot royal-refresh-0-battery.png
+the week's usage as a battery by 최신화: hidden before a value
+while it runs the button says the step and how far, a press opens its steps with 멈춤
+shot royal-refresh-1-running.png
+a stopped run says 이어 하기 and where, its steps close
+shot royal-refresh-2-stopped.png
+이어 하기 goes on and ends as the core says
+shot royal-board-archive.png
+dragged onto 보관함, it lights up
+shot royal-board-archive-fold.png
+a board not ended dropped there asks to fold and put away
+shot royal-board-preview.png
+an ended board from the list opens as the preview, the chosen card stays
+shot royal-board-list-end.png
+a board not ended opens at the end and every card there stays, from the list
+past the window each new board takes a column of its own on the right
+shot royal-board-sideways.png
+a press on the row of a card off the screen slides to it
+shot royal-board-sound-off.png
+a board's turn makes one short sound
+shot royal-board-sound.png
+shot royal-board-heads-summary.png
+shot royal-board-heads-dark.png
+shot royal-board-heads-light.png
+a line's bold head ending in a colon takes the head colour, bold inside a line does not, the 추천 line stands out, the summary names too
+shot royal-board-titles-dark.png
+shot royal-board-titles-light.png
+a line all in bold is a title (numbered or not, a numbered item all in bold, a Markdown heading), one ending in a colon stays a head, a bold sentence stays bold, bigger, heavier, brightest, over a coral rule
+shot royal-board-bgwork.png
+work left in the background keeps the card working (the work and its start, no thinking clock, no sound), the session's own turn after it reports and then it is the person's turn, one sound
+shot royal-board-bgwork-stopped.png
+멈춤 on a card with background work: the person's turn at once, the work gone, no report from the session's own turn after it
+shot royal-board-bgwatch.png
+a watch on the card says what ends it, since when and how long, and what it saw last; a press shows its last lines; when it ends the board goes on
+shot royal-slack-0-login.png
+the login list has the Slack row
+shot royal-slack-1-setup.png
+set up from the login list, connected, the token boxes emptied
+shot royal-slack-2-iris.png
+the tag shows in the Iris window as from Slack, with its material
+shot royal-slack-3-board.png
+the board Iris opened names its material, others' text
+shot royal-slack-4-material.png
+보기 shows the thread as Royal handed it on
+no token on the screen
+shot royal-iris-6-handoff.png
+a board's side task shows in the Iris window as the board's, with 새 판 열기 · 열지 않기
+shot royal-iris-6b-handoff-answered.png
+새 판 열기 opens it as the person's word, 열지 않기 closes the other, and each line says so
+shot royal-board-9-handoff.png
+the cards say it, the board that handed them on (opened · not opened) and the new one (where it came from)
+a second start on the same data folder ends at once and the window comes forward
+quitting while a shell tab runs a command asks first, 그대로 두기 keeps the app
+no command left running after the app quit

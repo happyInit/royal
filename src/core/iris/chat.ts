@@ -54,8 +54,8 @@ export interface IrisState {
   log: ({ at: string; me: true; text: string; images: number; from?: ChatFrom } | { at: string; me: false; ev: ChatEvent })[];
 }
 
-// A message from elsewhere (a Slack tag): what the agent reads, where it came
-// from, and the words the window shows for it.
+// A message from elsewhere (a Slack tag, or a side task a board handed on):
+// what the agent reads, where it came from, and the words the window shows for it.
 export interface Inbound {
   msg: ChatMessage;
   from: ChatFrom;
@@ -66,6 +66,9 @@ const LOG_MAX = 2000;
 // How long a stopped reply has to end on its own before its process ends
 // (a check gives a shorter wait from the shell: ROYAL_STOP_WAIT_MS).
 const STOP_WAIT = Number(process.env.ROYAL_STOP_WAIT_MS) || 10_000;
+// How often a watch's last lines are read for the card (12-24; a check gives
+// a shorter time from the shell: ROYAL_TAIL_MS).
+const TAIL_EVERY = Number(process.env.ROYAL_TAIL_MS) || 3000;
 
 // Who a conversation is: Iris, or one board (판) of work. Its own approval
 // socket and MCP config file (tag), the name it is told (name), where its
@@ -138,8 +141,22 @@ export class AgentChat {
   private hushing = false;
   // Messages from elsewhere (a Slack tag, J-112) waiting for the reply under
   // way to end, one handed in at a time (delivering).
-  private inbox: Inbound[] = [];
+  // A message the person sent while a turn was under way waits here too, in
+  // order (from: null): it goes as theirs once the turn is over.
+  private inbox: { msg: ChatMessage; from: ChatFrom | null; shown: string }[] = [];
   private delivering = false;
+  // The conversation's process is starting for a message (deliver): another waits.
+  private starting = false;
+  // A watch the session left in the background (12-24): the file its output
+  // goes to, by task, and its last lines as read now and then (TAIL_EVERY),
+  // for the card. The conversation's id and environment say where that file
+  // may be (the agent's taskTail).
+  private outFiles = new Map<string, string>();
+  private tails = new Map<string, string[]>();
+  private seenTasks = new Set<string>();
+  private tailTimer: NodeJS.Timeout | null = null;
+  private sessionNow: string | null = null;
+  private agentEnv: Record<string, string | undefined> = {};
   // Where the turn under way came from (null: the person, here) and how many
   // boards it opened: a turn from a Slack tag opens one at most (front.ts).
   private turn: { from: ChatFrom | null; boards: number } = { from: null, boards: 0 };
@@ -242,18 +259,37 @@ export class AgentChat {
   // Sends a message, starting the conversation's process when none runs. One
   // from elsewhere (origin) goes on the log with where it came from and the
   // words the window shows, and the window is told (it did not send it).
+  // While a turn is under way, or one is being handed in or starting, the
+  // message waits for it and goes in order after (12-24): a turn's origin is
+  // never changed under it. Else the person's word in the middle of a board's
+  // hand-off turn would let that turn open a board (front.ts).
   async send(msg: ChatMessage, origin?: Omit<Inbound, 'msg'>): Promise<IrisState> {
     if (!msg.text.trim() && !msg.images.length) throw new Error('empty message');
+    if (this.busy || this.delivering || this.starting) {
+      this.inbox.push({ msg, from: origin?.from ?? null, shown: origin?.shown ?? msg.text });
+      return this.state();
+    }
+    return this.deliver(msg, origin?.from ?? null, origin?.shown ?? msg.text);
+  }
+
+  private async deliver(msg: ChatMessage, from: ChatFrom | null, shown: string): Promise<IrisState> {
     const folder = this.get('workFolder');
     if (!folder) throw new Error('no work folder');
-    if (!this.proc) await this.startProcess(folder);
+    if (!this.proc) {
+      this.starting = true;
+      try {
+        await this.startProcess(folder);
+      } finally {
+        this.starting = false;
+      }
+    }
     const agent = this.agent!;
     this.busy = true;
     this.hushed = false;
-    this.turn = { from: origin?.from ?? null, boards: 0 };
+    this.turn = { from, boards: 0 };
     const at = new Date().toISOString();
-    if (origin) {
-      const entry = { at, me: true as const, text: origin.shown, images: 0, from: origin.from };
+    if (from) {
+      const entry = { at, me: true as const, text: shown, images: 0, from };
       this.log.push(entry);
       this.emit(`${this.who.events}.inbound`, entry);
     } else this.log.push({ at, me: true, text: msg.text, images: msg.images.length });
@@ -262,8 +298,9 @@ export class AgentChat {
     return this.state();
   }
 
-  // A message from elsewhere (a Slack tag): handed in when no reply is under
-  // way (12-23 plan: after the reply under way ends), in the order it came.
+  // A message from elsewhere (a Slack tag, a board's side task): handed in when
+  // no reply is under way (12-23 plan: after the reply under way ends), in the
+  // order it came.
   receive(m: Inbound): void {
     this.inbox.push(m);
     this.drain();
@@ -272,11 +309,11 @@ export class AgentChat {
   // A start again waiting for the reply to end (restartAfterTurn) goes first:
   // the message then goes to the new process.
   private drain(): void {
-    if (this.delivering || this.busy || this.stopping || this.restartAfterTurn || !this.inbox.length) return;
+    if (this.delivering || this.busy || this.starting || this.stopping || this.restartAfterTurn || !this.inbox.length) return;
     const next = this.inbox.shift()!;
     this.delivering = true;
-    this.send(next.msg, next)
-      .catch((e: unknown) => this.notice({ type: 'notice', text: `슬랙에서 온 요청을 넣지 못했습니다(${(e as Error).message}).` }))
+    this.deliver(next.msg, next.from, next.shown)
+      .catch((e: unknown) => this.notice({ type: 'notice', text: `${next.from?.kind === 'board' ? '판이 넘긴 곁가지를' : next.from ? '슬랙에서 온 요청을' : '보낸 글을'} 넣지 못했습니다(${(e as Error).message}).` }))
       .finally(() => {
         this.delivering = false;
         this.drain();
@@ -312,6 +349,7 @@ export class AgentChat {
     const p = spawn(cmd.file, cmd.args, { cwd: cmd.cwd, env: cmd.env, stdio: ['pipe', 'pipe', 'pipe'] });
     this.proc = p;
     this.agent = agent;
+    this.agentEnv = { ...(cmd.env ?? {}) };
     this.loaded = { chosen: new Set(chosen), leftOut: new Set(known.filter((n) => !chosen.includes(n))) };
     this.restartAfterTurn = false;
     p.stdin!.on('error', () => undefined);
@@ -346,12 +384,19 @@ export class AgentChat {
         if (ev.type === 'tasks') {
           if (this.proc !== p) continue;
           this.tasks = ev.tasks;
+          this.keepTails();
           this.emit(`${this.who.events}.event`, ev);
           this.changed();
           continue;
         }
+        // A command the session leaves running in the background, and where it writes (12-24).
+        if (ev.type === 'toolResult' && ev.bg && this.proc === p) {
+          this.outFiles.set(ev.bg.task, ev.bg.file);
+          this.tailSoon(0);
+        }
         if (ev.type === 'started') {
           if (ev.session) this.set(`${this.who.key}.session`, ev.session);
+          if (ev.session) this.sessionNow = ev.session;
           if (ev.commands.length) this.set(`${this.who.key}.commands`, JSON.stringify(ev.commands));
           this.model = ev.model;
           // A turn the session started itself (its background work ended): it
@@ -451,9 +496,49 @@ export class AgentChat {
     return !!this.stopping;
   }
 
-  // The work the session has running in the background now.
+  // The work the session has running in the background now, each with what it
+  // wrote last when the agent said where (a watch's last line, 12-24).
   liveTasks(): BgTask[] {
-    return this.tasks;
+    return this.tasks.map((t) => (this.tails.has(t.id) ? { ...t, tail: this.tails.get(t.id)! } : t));
+  }
+
+  // The files of tasks that ended are let go; reading goes on while one with a file runs.
+  private keepTails(): void {
+    const live = new Set(this.tasks.map((t) => t.id));
+    for (const id of live) this.seenTasks.add(id);
+    for (const id of [...this.outFiles.keys()]) {
+      if (this.seenTasks.has(id) && !live.has(id)) {
+        this.outFiles.delete(id);
+        this.tails.delete(id);
+        this.seenTasks.delete(id);
+      }
+    }
+    this.tailSoon(0);
+  }
+
+  // Reads each running task's last lines now and then, while one has a file;
+  // the screen is told when one changes.
+  private tailSoon(ms = TAIL_EVERY): void {
+    if (this.tailTimer) return;
+    const agent = this.agent;
+    if (!agent?.taskTail || !this.tasks.some((t) => this.outFiles.has(t.id))) return;
+    this.tailTimer = setTimeout(() => {
+      this.tailTimer = null;
+      let moved = false;
+      for (const t of this.tasks) {
+        const file = this.outFiles.get(t.id);
+        if (!file) continue;
+        const lines = agent.taskTail!({ task: t.id, file, session: this.sessionNow, env: this.agentEnv });
+        if (!lines) continue;
+        const before = this.tails.get(t.id);
+        if (before && before.length === lines.length && before.every((l, i) => l === lines[i])) continue;
+        this.tails.set(t.id, lines);
+        moved = true;
+      }
+      if (moved) this.changed();
+      this.tailSoon();
+    }, ms);
+    this.tailTimer.unref();
   }
 
   // A turn the session started itself after a stop: ended at once, without a
@@ -666,6 +751,11 @@ export class AgentChat {
       this.tasks = [];
       this.emit(`${this.who.events}.event`, { type: 'tasks', tasks: [] } satisfies ChatEvent);
     }
+    if (this.tailTimer) clearTimeout(this.tailTimer);
+    this.tailTimer = null;
+    this.outFiles.clear();
+    this.tails.clear();
+    this.seenTasks.clear();
     this.dropAsks('the conversation was stopped');
     p.stdin?.end();
     p.kill('SIGINT');

@@ -148,6 +148,12 @@ export interface AgentPlugin {
   // through readChat as a 'control' event with the same id. No such line for
   // a change the agent cannot make while it runs (null).
   chatControl?(change: ChatControl, id: string): string | null;
+  // The last lines a background task of the conversation has written (12-24,
+  // user: "vscode 여기서 일할때도 머지기다리면 watch 돌려놓고 있다가 머지되면 이제
+  // 알아서 그 뒤에 확인할거하고"): the card shows what a watch sees now. Only
+  // the file the agent itself writes for that task of that conversation is
+  // read (null for any other); the lines go to the screen, never the record.
+  taskTail?(t: { task: string; file: string; session: string | null; env: Record<string, string | undefined> }): string[] | null;
 }
 
 export type ChatControl = { kind: 'stop' } | { kind: 'stopTask'; task: string } | { kind: 'model'; model: string | null } | { kind: 'effort'; effort: string | null };
@@ -160,6 +166,8 @@ export interface BgTask {
   kind: string;
   what: string;
   since: number | null;
+  // What it has written last, its last lines (taskTail), when the agent tells where.
+  tail?: string[];
 }
 
 // What a conversation loads. Everything the person chose on the first-run
@@ -208,15 +216,29 @@ export interface ChatMessage {
 }
 
 // Where a message to a conversation came from when the person did not type it
-// there (J-112, 12-23): their tag in a Slack thread. The window shows the
-// person's own words with it; the thread is a material Royal keeps (its id).
-export interface ChatFrom {
+// there: their tag in a Slack thread (J-112, 12-23), whose window line shows
+// the person's own words with it, the thread being a material Royal keeps (its
+// id); or a side task a board handed to Iris (12-24), whose line shows what the
+// new board would do, as the board wrote it, with the person's two buttons.
+export type ChatFrom = SlackFrom | BoardFrom;
+
+export interface SlackFrom {
   kind: 'slack';
   channel: string;
   link: string | null;
   material: number | null;
   messages: number;
   error: string | null;
+}
+
+export interface BoardFrom {
+  kind: 'board';
+  // The board that handed it, as it was called then, and the hand-off's number.
+  board: number;
+  name: string | null;
+  title: string;
+  handoff: number;
+  why: string;
 }
 
 // What Royal draws of a conversation. Text stays on this computer: it is shown,
@@ -231,7 +253,9 @@ export type ChatEvent =
   // board: the board a call of Royal's names by its number, which the core
   // turns into the board's name for the screen (12-24: no numbers there).
   | { type: 'tool'; id: string; name: string; summary: string; edits?: boolean; board?: number }
-  | { type: 'toolResult'; id: string; error: boolean; text: string }
+  // bg: a command the call left running in the background, and the file the
+  // agent writes its output to (12-24: the card shows its last line).
+  | { type: 'toolResult'; id: string; error: boolean; text: string; bg?: { task: string; file: string } }
   | { type: 'done'; ok: boolean; costUsd: number | null; error?: string }
   // The work the session has running in the background now, the whole list
   // each time. For the core only; the window never gets it.

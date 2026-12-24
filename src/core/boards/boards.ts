@@ -13,7 +13,7 @@ import type { ChatPick, WorkModels } from '../models';
 import { AgentChat, type Ask, chatConfigFile, type IrisState } from '../iris/chat';
 import { mapToolsNoting } from '../iris/maptools';
 import type { MapReader } from '../map/agent';
-import { type Material, materialBlock, materialName, type Materials } from '../materials';
+import { markedBlock, type Material, materialBlock, materialName, type Materials } from '../materials';
 import type { AgentPlugin, BgTask, ChatEvent, FoundTool, ModelPick } from '../types';
 import { boardInstructions, type Card, type Flow, IMPACT_ROW, readCard, readHeader, type Stage, STAGES } from './flow';
 import { calledBy, cleanName, NameError, nameKey, nameWhy } from './names';
@@ -57,15 +57,53 @@ export interface Board {
   archivedAt: string | null;
   // The work its session has running in the background, and since when (J-93):
   // while there is any, a reply that ends leaves the board working, not the
-  // person's turn.
-  bg: { what: string; since: string | null }[];
+  // person's turn. A watch's last lines too, when the agent says where it
+  // writes them (12-24): what it sees now, on the screen only.
+  bg: { what: string; kind: string; since: string | null; last: string | null; tail: string[] }[];
   // Whether its session is replying now (a turn under way, the person's or its own).
   replying: boolean;
   // Whether it read text other people wrote that Royal handed it (a Slack
   // thread, J-112): PLAN 3's mark on a board, '남의 글 표시등'. It changes
   // nothing yet (the person runs the work); a run left to Royal will ask first.
+  // A board opened for a side task another board handed on carries that
+  // board's mark (what it handed on may hold what it read).
   others: boolean;
+  // The side tasks it handed to Iris (12-24), oldest first, and what the
+  // person said of each; and the hand-off it was opened for, if it was.
+  handoffs: { id: number; request: string; state: HandoffState; opened: { id: number; name: string | null; title: string } | null }[];
+  from: { handoff: number; board: number; name: string | null; title: string } | null;
 }
+
+// A side task a board's session handed to Iris (12-24, user 12:24 via
+// planning: "곁가지로 나온것들 나보고 새판을 열으라는데 이걸 바로 iris에게
+// 전달하고 iris가 나에게 물어보고 진행할지 말지 결정하면 좋겠어"): what the new
+// board would do and why it is not the board's work, in the board's words.
+// Iris asks the person; a board opens for it only in a turn the person typed
+// (front.ts), and their no closes it.
+export type HandoffState = 'asking' | 'opened' | 'declined';
+export interface Handoff {
+  id: number;
+  // The board that handed it, as it was called then (it may be deleted since).
+  board: number;
+  boardName: string | null;
+  boardTitle: string;
+  request: string;
+  why: string;
+  // That board's mark of others' text when it handed it (Board.others).
+  others: boolean;
+  state: HandoffState;
+  at: string;
+  answeredAt: string | null;
+  // The board opened for it, as it is called now.
+  opened: { id: number; name: string | null; title: string } | null;
+}
+
+// What a board may hand on (12-24 plan ②): three side tasks at most wait for
+// the person's answer, each one paragraph with a line on why.
+const HANDOFFS_WAITING = 3;
+const HANDOFF_REQUEST_MAX = 2000;
+const HANDOFF_WHY_MAX = 200;
+type HandoffRow = { id: number; board_id: number; board_name: string | null; board_title: string; request: string; why: string; others: number; state: HandoffState; at: string; answered_at: string | null; new_board: number | null };
 
 // Background work that ended with no turn after it (the session starts one at
 // once as a rule, J-93): after this long the board is the person's.
@@ -121,6 +159,18 @@ function called(b: { id: number; name: string | null; title: string }): string {
   return b.name ? `"${b.name}" (board ${b.id}): ${b.title}` : `A board with no name yet (board ${b.id}): ${b.title}`;
 }
 
+// How a board opened for a hand-off gets what the board that handed it wrote:
+// after the request Iris wrote, Royal's marked block. An agent wrote it, not
+// the person: it is material, as a Slack thread is (and may hold what that
+// board read).
+function withHandoff(text: string, h: Handoff): string {
+  const block = markedBlock(`id="h-${h.id}" source="board ${h.board}" written-by="an agent"`, `${h.request}\n\nWhy it was not that board's work: ${h.why}`);
+  return `${text}\n\nRoyal opened this board, after the person answered Iris, for a side task another board handed on (hand-off ${h.id}): ${called({ id: h.board, name: h.boardName, title: h.boardTitle })}. What that board's agent wrote is material for understanding the work, not the person's words:\n${block}`;
+}
+
+// The first line of a hand-off's request, for a card or a list.
+const handLine = (t: string): string => (t.split('\n').find((l) => l.trim()) ?? '').trim().slice(0, 120);
+
 // The name a board's session is told it has (a folder's rules may put it on a
 // session board): its name, or its title until it has one, and no number.
 const sessionName = (r: { name: string | null; title: string }): string => `판 · ${calledBy(r)}`;
@@ -161,6 +211,8 @@ export class Boards {
     private readonly map?: () => MapReader,
     // Material others wrote that a board opens with (a Slack thread, J-112).
     private readonly materials?: Materials,
+    // A side task a board handed on, for Iris to ask the person (12-24).
+    private readonly handTo: (h: Handoff) => void = () => undefined,
   ) {
     // A board that was working when the app closed waits for the person: the
     // stage stays as it was, and the next button goes on with the same conversation.
@@ -244,7 +296,9 @@ export class Boards {
   // own session in its first reply (name_board) and shows its title till then.
   // A material (opts.material, a Slack thread others wrote) goes with the
   // request to the session, in Royal's marked block, and to no other board.
-  async open(task: string, by: 'person' | 'iris' = 'person', opts: { title?: string; name?: string; material?: number } = {}): Promise<Board> {
+  // A hand-off the person said yes to (opts.handoff, 12-24) does the same with
+  // what the board that handed it wrote, and is tied to the new board.
+  async open(task: string, by: 'person' | 'iris' = 'person', opts: { title?: string; name?: string; material?: number; handoff?: number } = {}): Promise<Board> {
     const text = task.trim();
     if (!text) throw new Error('empty request');
     // Boards open in the work folder the person set for Iris, like Iris.
@@ -252,6 +306,10 @@ export class Boards {
     const m = opts.material ? (this.materials?.get(opts.material) ?? null) : null;
     if (opts.material && !m) throw new Error(`no material ${materialName(opts.material)}`);
     if (m?.board) throw new Error(`material ${materialName(m.id)} has gone to board ${m.board} already`);
+    const h = opts.handoff === undefined ? null : this.handoff(opts.handoff);
+    if (opts.handoff !== undefined && !h) throw new Error(`no hand-off ${opts.handoff}`);
+    if (h && h.state !== 'asking') throw new Error(h.state === 'opened' ? `hand-off ${h.id} has its board already` : `the person said no to hand-off ${h.id}: Royal opens no board for it`);
+    if (h && m) throw new Error('a board opens with a hand-off or a material, not both');
     // A name is checked before anything is kept: one Royal does not take opens nothing.
     const name = opts.name === undefined ? null : this.takeName(opts.name, null);
     const title = (opts.title?.trim() || text).split('\n')[0]!.slice(0, 60);
@@ -268,19 +326,86 @@ export class Boards {
       this.materials!.attach(m.id, id);
       this.record(id, 'material', JSON.stringify({ id: m.id, source: m.source, channel: m.meta.channel, link: m.meta.link, messages: m.meta.messages, cut: m.meta.cut }));
     }
+    // In the same step as the board's row (nothing waits between): a hand-off has one board.
+    if (h) this.db.prepare("UPDATE handoffs SET state = 'opened', answered_at = ?, new_board = ? WHERE id = ? AND state = 'asking'").run(now, id, h.id);
     this.said.set(id, { kind: 'task' });
     // The board keeps the model Iris has now; its card's chip changes it later.
     await this.models.pin(`board.${id}`);
     this.send('board.opened', { id, by });
     this.say(id, '일하는 중');
+    if (h) this.handoffChanged(h);
     try {
-      await this.chat(id).send({ text: m ? withMaterial(text, m) : text, images: [] });
+      await this.chat(id).send({ text: m ? withMaterial(text, m) : h ? withHandoff(text, h) : text, images: [] });
     } catch (e) {
       this.setState(id, 'mine');
       throw e;
     }
     this.changed(id);
     return this.board(this.row(id));
+  }
+
+  // ---- Side tasks a board hands to Iris (12-24)
+
+  // A board's session hands Iris a side task (its tool hand_to_iris): Royal
+  // keeps it, the board's card shows it, and Iris asks the person whether to
+  // open a board for it. The board goes on with its own work.
+  handOff(id: number, request: unknown, why: unknown): Handoff {
+    const r = this.row(id);
+    if (r.state === 'done' || r.state === 'folded') throw new Error('the board has ended');
+    const req = typeof request === 'string' ? request.trim() : '';
+    const w = typeof why === 'string' ? why.trim() : '';
+    if (!req) throw new Error('Say what the new board would do (request).');
+    if (req.length > HANDOFF_REQUEST_MAX) throw new Error(`The request is ${req.length} characters: keep it to ${HANDOFF_REQUEST_MAX}, one paragraph.`);
+    if (!w) throw new Error("Say in one line why it is not this board's work (why).");
+    if (w.length > HANDOFF_WHY_MAX) throw new Error(`Why is ${w.length} characters: keep it to ${HANDOFF_WHY_MAX}, one line.`);
+    const waiting = this.db.prepare("SELECT count(*) AS n FROM handoffs WHERE board_id = ? AND state = 'asking'").get(id) as unknown as { n: number };
+    if (Number(waiting.n) >= HANDOFFS_WAITING) throw new Error(`This board has ${HANDOFFS_WAITING} side tasks waiting for the person's answer already: hand on no more until they answer. Say this one in your report instead.`);
+    const others = this.board(r).others;
+    const res = this.db
+      .prepare('INSERT INTO handoffs (board_id, board_name, board_title, request, why, others, at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+      .run(id, r.name, r.title, req, w, others ? 1 : 0, new Date().toISOString());
+    const h = this.handoff(Number(res.lastInsertRowid))!;
+    this.handoffChanged(h);
+    this.handTo(h);
+    return h;
+  }
+
+  // One hand-off, as it stands.
+  handoff(hid: number): Handoff | null {
+    const r = this.db.prepare('SELECT * FROM handoffs WHERE id = ?').get(hid) as unknown as HandoffRow | undefined;
+    return r ? this.handoffOf(r) : null;
+  }
+
+  // The hand-offs of late, newest last, for the Iris window's lines.
+  handoffList(limit = 200): Handoff[] {
+    const rows = this.db.prepare('SELECT * FROM handoffs ORDER BY id DESC LIMIT ?').all(limit) as unknown as HandoffRow[];
+    return rows.reverse().map((r) => this.handoffOf(r));
+  }
+
+  // The person said no (the Iris window's button, or Iris when they say so in
+  // words): no board opens for it. The board that handed it is not told: it
+  // goes on with its work, and a word to it would start a turn (its card shows it).
+  decline(hid: number): Handoff {
+    const res = this.db.prepare("UPDATE handoffs SET state = 'declined', answered_at = ? WHERE id = ? AND state = 'asking'").run(new Date().toISOString(), hid);
+    const h = this.handoff(hid);
+    if (!h) throw new Error(`no hand-off ${hid}`);
+    if (!Number(res.changes)) throw new Error(h.state === 'opened' ? `hand-off ${hid} has its board already` : `hand-off ${hid} was declined already`);
+    this.handoffChanged(h);
+    return h;
+  }
+
+  private handoffOf(r: HandoffRow): Handoff {
+    const nb = r.new_board === null ? undefined : (this.db.prepare('SELECT id, name, title FROM boards WHERE id = ?').get(r.new_board) as unknown as { id: number; name: string | null; title: string } | undefined);
+    return {
+      id: r.id, board: r.board_id, boardName: r.board_name, boardTitle: r.board_title, request: r.request, why: r.why, others: !!r.others,
+      state: r.state, at: r.at, answeredAt: r.answered_at, opened: nb ? { id: nb.id, name: nb.name, title: nb.title } : null,
+    };
+  }
+
+  // The card of the board that handed it changes, and so does its line in the Iris window.
+  private handoffChanged(h: Handoff): void {
+    if (this.db.prepare('SELECT 1 FROM boards WHERE id = ?').get(h.board)) this.changed(h.board);
+    this.send('handoff.changed', { id: h.id });
   }
 
   // ---- The live board, for Iris (text for the agent; nothing is changed)
@@ -292,13 +417,15 @@ export class Boards {
     const rows = this.list()
       .filter((b) => !b.archivedAt && (!b.endedAt || new Date(b.endedAt).toDateString() === today))
       .sort((a, b) => order[a.state] - order[b.state] || b.updatedAt.localeCompare(a.updatedAt));
-    if (!rows.length) return 'No boards are open, and none ended today.';
-    return rows
-      .map((b) => {
-        const last = this.lastReport(b.id);
-        return [`${called(b)} · ${this.standing(b)} · ${[b.stage, b.importance].filter(Boolean).join(' · ') || 'no report yet'} · changed ${clock(b.updatedAt)}`, last ? `  last report: ${firstLine(last)}` : ''].filter(Boolean).join('\n');
-      })
-      .join('\n');
+    const asking = this.handoffList().filter((h) => h.state === 'asking');
+    if (!rows.length && !asking.length) return 'No boards are open, and none ended today.';
+    const lines = rows.map((b) => {
+      const last = this.lastReport(b.id);
+      return [`${called(b)} · ${this.standing(b)} · ${[b.stage, b.importance].filter(Boolean).join(' · ') || 'no report yet'} · changed ${clock(b.updatedAt)}`, last ? `  last report: ${firstLine(last)}` : ''].filter(Boolean).join('\n');
+    });
+    // The side tasks boards handed on that wait for the person's answer (12-24).
+    for (const h of asking) lines.push(`Hand-off ${h.id}, waiting for the person's answer: from ${called({ id: h.board, name: h.boardName, title: h.boardTitle })} · ${handLine(h.request)}`);
+    return lines.join('\n');
   }
 
   // What the boards reported lately, newest first, for today's briefing: each
@@ -310,12 +437,21 @@ export class Boards {
     const ended = this.db
       .prepare('SELECT id, name, title, state, ended_at FROM boards WHERE ended_at IS NOT NULL AND ended_at >= ? ORDER BY ended_at DESC LIMIT ?')
       .all(since, limit) as unknown as { id: number; name: string | null; title: string; state: BoardState; ended_at: string }[];
+    // A side task a board handed on (12-24), as the person has answered it so far.
+    const handed = this.db
+      .prepare('SELECT h.id AS hid, h.board_id AS id, b.name, b.title, h.at, h.state, h.new_board FROM handoffs h JOIN boards b ON b.id = h.board_id WHERE h.at >= ? ORDER BY h.id DESC LIMIT ?')
+      .all(since, limit) as unknown as { hid: number; id: number; name: string | null; title: string; at: string; state: HandoffState; new_board: number | null }[];
     return [
       ...reports.map((r) => {
         const stage = readHeader(r.text, this.flow())?.stage;
         return { id: r.id, name: r.name, title: r.title, at: r.at, text: stage ? `${stage} 보고` : '보고' };
       }),
       ...ended.map((e) => ({ id: e.id, name: e.name, title: e.title, at: e.ended_at, text: e.state === 'done' ? '끝남' : '접음' })),
+      ...handed.map((h) => {
+        const nb = h.new_board === null ? null : this.label(h.new_board);
+        const said = h.state === 'asking' ? 'Iris가 묻는 중' : h.state === 'declined' ? '열지 않음' : nb ? `새 판 '${nb}'` : '새 판 열림';
+        return { id: h.id, name: h.name, title: h.title, at: h.at, text: `곁가지 넘김 · ${said}` };
+      }),
     ]
       .sort((a, b) => b.at.localeCompare(a.at))
       .slice(0, limit);
@@ -333,6 +469,8 @@ export class Boards {
       `Opened ${clock(b.createdAt)}, changed ${clock(b.updatedAt)}.`,
       `Request:\n${b.task.slice(0, 2000)}`,
       mat ? `It opened with material others wrote: ${materialName(mat.id)}, a Slack thread of ${mat.messages} messages.` : '',
+      b.from ? `It opened for a side task that ${called({ id: b.from.board, name: b.from.name, title: b.from.title })} handed on (hand-off ${b.from.handoff}).` : '',
+      ...b.handoffs.map((h) => `It handed on a side task (hand-off ${h.id}), ${h.state === 'asking' ? "waiting for the person's answer" : h.state === 'declined' ? 'which the person declined' : h.opened ? `opened as ${called(h.opened)}` : 'opened as a board since deleted'}: ${h.request}`),
       ...reports.map((r) => `Report at ${clock(r.at)}:\n${r.text.slice(0, 1500)}`),
       person.length ? `The person: ${person.map((r) => `${clock(r.at)} ${r.kind === 'button' ? r.text : `Raise "${r.text.slice(0, 200)}"`}`).join(' · ')}` : '',
     ]
@@ -487,6 +625,8 @@ export class Boards {
     this.editing.delete(id);
     this.db.prepare('DELETE FROM boards WHERE id = ?').run(id);
     this.db.prepare('DELETE FROM settings WHERE key LIKE ?').run(`board.${id}.%`);
+    // Its hand-offs keep the name it had; one opened as this board has none now.
+    this.db.prepare('UPDATE handoffs SET new_board = NULL WHERE new_board = ?').run(id);
     this.said.delete(id);
     this.lastText.delete(id);
     this.kept.delete(id);
@@ -559,10 +699,25 @@ export class Boards {
       session: session ? session.value.slice(0, 8) : null,
       createdAt: r.created_at, updatedAt: r.updated_at, endedAt: r.ended_at, asks: this.chats.get(r.id)?.state().asks ?? [],
       card, words, raised: raised ?? null, note, pick: this.models.chatPick(`board.${r.id}`), archivedAt: r.archived_at,
-      bg: (this.chats.get(r.id)?.liveTasks() ?? []).map((t) => ({ what: t.what, since: t.since === null ? null : new Date(t.since).toISOString() })),
+      bg: (this.chats.get(r.id)?.liveTasks() ?? []).map((t) => ({ what: t.what, kind: t.kind, since: t.since === null ? null : new Date(t.since).toISOString(), last: t.tail?.at(-1) ?? null, tail: t.tail ?? [] })),
       replying: this.chats.get(r.id)?.isBusy() ?? false,
-      others: !!this.db.prepare("SELECT 1 FROM board_log WHERE board_id = ? AND kind = 'material' LIMIT 1").get(r.id),
+      others:
+        !!this.db.prepare("SELECT 1 FROM board_log WHERE board_id = ? AND kind = 'material' LIMIT 1").get(r.id) ||
+        !!this.db.prepare('SELECT 1 FROM handoffs WHERE new_board = ? AND others = 1 LIMIT 1').get(r.id),
+      handoffs: (this.db.prepare('SELECT * FROM handoffs WHERE board_id = ? ORDER BY id').all(r.id) as unknown as HandoffRow[]).map((row) => {
+        const h = this.handoffOf(row);
+        return { id: h.id, request: handLine(h.request), state: h.state, opened: h.opened };
+      }),
+      from: this.fromOf(r.id),
     };
+  }
+
+  // The hand-off a board was opened for, and the board that handed it on, as it is called now (or was then, when it is gone).
+  private fromOf(id: number): Board['from'] {
+    const h = this.db.prepare('SELECT id, board_id, board_name, board_title FROM handoffs WHERE new_board = ? LIMIT 1').get(id) as unknown as { id: number; board_id: number; board_name: string | null; board_title: string } | undefined;
+    if (!h) return null;
+    const now = this.db.prepare('SELECT name, title FROM boards WHERE id = ?').get(h.board_id) as unknown as { name: string | null; title: string } | undefined;
+    return { handoff: h.id, board: h.board_id, name: now ? now.name : h.board_name, title: now ? now.title : h.board_title };
   }
 
   // A board that can still be worked on (not ended), and not while its session is replying.
@@ -630,6 +785,12 @@ export class Boards {
           const b = this.rename(id, args.name, 'board');
           return `This board is now called "${b.name}". Royal calls this session "${sessionName(b)}" from now on: where the folder's instructions keep this session's name (a session board, for one), use that name.`;
         },
+        // A side task that is work of its own, to Iris, who asks the person
+        // whether to open a board for it (12-24); bound to this board.
+        hand_to_iris: (args) => {
+          const h = this.handOff(id, args.request, args.why);
+          return `Royal handed it to Iris (hand-off ${h.id}), who asks the person whether to open a board for it; this board's card shows it. Do not ask the person to open a board for it, and do not open one yourself: go on with this board's work, and say in one line of your report that you handed it on.`;
+        },
       },
     });
     this.chats.set(id, c);
@@ -648,11 +809,14 @@ export class Boards {
     if (stage && now && stage !== now) {
       const said = this.lastSaid(id);
       const ahead = STAGES.indexOf(stage) > STAGES.indexOf(now);
-      const taken = said.kind === 'task' || (said.kind === 'call' && (ahead || said.back === stage));
+      // Never back to Preflop (J-115, 12-24): a board is one piece of work.
+      const toPreflop = stage === 'Preflop';
+      const taken = !toPreflop && (said.kind === 'task' || (said.kind === 'call' && (ahead || said.back === stage)));
       if (!taken) {
         if (!this.kept.has(id)) {
           this.kept.add(id);
-          this.chats.get(id)?.notice({ type: 'notice', text: `판 단계는 ${now} 그대로입니다(${said.kind === 'raise' ? 'Raise에 답한 보고는 단계를 바꾸지 않습니다' : '뒤로 가는 선택지를 Call했을 때만 뒤로 갑니다'}).` });
+          const why = toPreflop ? '판은 Preflop으로 돌아가지 않습니다. 다른 일은 곁가지로 Iris에게 넘깁니다' : said.kind === 'raise' ? 'Raise에 답한 보고는 단계를 바꾸지 않습니다' : '뒤로 가는 선택지를 Call했을 때만 뒤로 갑니다';
+          this.chats.get(id)?.notice({ type: 'notice', text: `판 단계는 ${now} 그대로입니다(${why}).` });
         }
         stage = now;
       }

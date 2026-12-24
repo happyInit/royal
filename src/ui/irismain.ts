@@ -12,7 +12,8 @@
 import type { Ask, IrisState } from '../core/iris/chat';
 import type { ChatEvent } from '../core/types';
 import { call, onEvent } from './bridge';
-import { applyEvent, askEl, type Item, itemEl, itemsFromLog, quietWork, readPictures, workingEl } from './chatview';
+import type { Handoff } from '../core/boards/boards';
+import { applyEvent, askEl, fromItem, handoffKey, type Item, itemEl, itemsFromLog, quietWork, readPictures, setHandoffs, workingEl } from './chatview';
 import { $, el, errText, load, onDrag, save } from './dom';
 import { icon } from './icons';
 import { modelWindow, openPicker, pickLabel } from './pickmodel';
@@ -178,7 +179,7 @@ function fromLog(s: IrisState): void {
 export function renderIrisMain(): void {
   placeFloat();
   if ($('iris-main').hidden || !st) return;
-  const key = JSON.stringify([items, st.asks, st.busy, st.folder, pickLabel(st.pick), attached.length]);
+  const key = JSON.stringify([items, st.asks, st.busy, st.folder, pickLabel(st.pick), attached.length, handoffKey()]);
   if (key === drawn) return;
   drawn = key;
   $('im-folder').textContent = st.folder ? `폴더 ${short(st.folder)}` : '작업 폴더 고르기';
@@ -263,9 +264,9 @@ export async function irisMainStop(): Promise<void> {
   changed();
 }
 
-export async function irisMainSend(text: string): Promise<void> {
+export async function irisMainSend(text: string, pictures = true): Promise<void> {
   const t = text.trim();
-  if (!t && !attached.length) return;
+  if (!t && !(pictures && attached.length)) return;
   if (!st?.folder && !(await pickFolder())) return;
   const cmd = /^\/([\w:.-]+)/.exec(t)?.[1];
   if (cmd && TO_MODEL_WINDOW.includes(cmd)) {
@@ -277,9 +278,10 @@ export async function irisMainSend(text: string): Promise<void> {
     toast('Iris', `/${cmd}는 이 창에서 쓰지 못하는 커맨드입니다. 터미널의 Claude에서 쓸 수 있습니다.`, 'blue', { label: '터미널에서 Claude 열기', run: () => void openTab('session', 'claude', `Claude · ${short(st!.folder!)}`, st!.folder!) });
     return;
   }
-  const images = attached.map(({ mediaType, data }) => ({ mediaType, data }));
+  // A button's word (a side task's 새 판 열기) leaves the pictures put on the box where they are.
+  const images = pictures ? attached.map(({ mediaType, data }) => ({ mediaType, data })) : [];
   items.push({ kind: 'me', text: t, images: images.length });
-  attached = [];
+  if (pictures) attached = [];
   stick = true;
   changed();
   try {
@@ -433,11 +435,14 @@ export function initIrisMain(): void {
       // A finished reply or a board's news: the chatbot counts it while it is out of sight.
       if (ev.type === 'text' || ev.type === 'board') news();
     } else if (name === 'iris.inbound') {
-      // A message the person did not type here (their tag in a Slack thread, J-112).
-      const e = params as { text: string; from?: Extract<Item, { kind: 'slack' }>['from'] };
-      if (e.from) items.push({ kind: 'slack', text: e.text, from: e.from });
+      // A message the person did not type here: their tag in a Slack thread
+      // (J-112), or a side task a board handed on (12-24).
+      const e = params as { text: string; from?: Parameters<typeof fromItem>[1] };
+      if (e.from) items.push(fromItem(e.text, e.from));
       changed();
       news();
+    } else if (name === 'handoff.changed') {
+      void loadHandoffs();
     } else if (name === 'iris.state') {
       const s = params as Omit<IrisState, 'log'>;
       st = { ...s, log: st?.log ?? [] };
@@ -448,6 +453,20 @@ export function initIrisMain(): void {
       if ($('iris-main').hidden && $('chatw').hidden) toast('Iris', (params as Ask).kind === 'question' ? 'Iris가 묻습니다.' : 'Iris가 허락을 구합니다.', 'blue');
     }
   });
+  // A side task's two buttons (12-24, chatview.ts): 새 판 열기 is the person's
+  // own word to Iris, a turn they typed, in which Iris opens it and names it
+  // (pressed while Iris answers, it goes once the answer is over: chat.ts);
+  // 열지 않기 closes it here, with no turn.
+  window.addEventListener('royal:handoff', (ev) => {
+    const d = (ev as CustomEvent<{ id: number; open: boolean }>).detail;
+    if (d.open) {
+      void irisMainSend(`넘긴 곁가지(넘김 ${d.id})로 새 판을 열어 주세요`, false);
+      return;
+    }
+    void call('boards.declineHandoff', { id: d.id })
+      .catch((e: unknown) => toast('Iris', errText(e), 'red'))
+      .finally(() => void loadHandoffs());
+  });
   void (async () => {
     try {
       st = await call<IrisState>('iris.state');
@@ -455,8 +474,19 @@ export function initIrisMain(): void {
     } catch {
       st = null;
     }
+    await loadHandoffs();
     await modelWindow();
   })();
+}
+
+// The side tasks boards handed on, as they stand, for their lines here (12-24).
+async function loadHandoffs(): Promise<void> {
+  try {
+    setHandoffs(await call<Handoff[]>('boards.handoffs'));
+    changed();
+  } catch {
+    // The lines keep their buttons; the next change loads them again.
+  }
 }
 
 // The model step was closed: the menus and the first-run pick are read again.

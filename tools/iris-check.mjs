@@ -21,7 +21,10 @@ const data = join(root, 'data');
 const work = join(root, 'work');
 const rec = join(root, 'rec');
 for (const d of [home, bin, data, work, rec]) mkdirSync(d, { recursive: true });
-writeFileSync(join(home, '.zshrc'), `export PATH="${bin}:$PATH"\n`);
+// Claude Code's temp folder, where a background command's output goes (a watch's lines, 12-24).
+const cctmp = join(root, 'cctmp');
+mkdirSync(cctmp, { recursive: true });
+writeFileSync(join(home, '.zshrc'), `export PATH="${bin}:$PATH"\nexport CLAUDE_CODE_TMPDIR="${cctmp}"\n`);
 // Left in the data folder from before (data folder plan ③): a board that is
 // gone left its conversation config; a file that is no board's is not touched.
 writeFileSync(join(data, 'b77-mcp.json'), '{}');
@@ -38,7 +41,7 @@ const expect = (label, got, want) => {
 };
 
 // A stopped reply that does not end is waited for 0.8 s here (10 s in the app).
-const core = spawn(electron, ['dist/core/main.js'], { env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', ROYAL_DATA_DIR: data, HOME: home, ROYAL_STOP_WAIT_MS: '800' }, stdio: ['pipe', 'pipe', 'pipe'] });
+const core = spawn(electron, ['dist/core/main.js'], { env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', ROYAL_DATA_DIR: data, HOME: home, ROYAL_STOP_WAIT_MS: '800', ROYAL_TAIL_MS: '200' }, stdio: ['pipe', 'pipe', 'pipe'] });
 let log = '';
 core.stderr.on('data', (d) => (log += d));
 const pending = new Map();
@@ -49,8 +52,12 @@ const boardEvents = [];
 const boardAsks = [];
 const boardOpened = [];
 const boardRemoved = [];
+const inbound = [];
+const handoffEvents = [];
 createInterface({ input: core.stdout }).on('line', (line) => {
   const m = JSON.parse(line);
+  if (m.event === 'iris.inbound') inbound.push(m.params);
+  if (m.event === 'handoff.changed') handoffEvents.push(m.params);
   if (m.event === 'iris.event') events.push(m.params);
   if (m.event === 'iris.ask') asks.push(m.params);
   if (m.event === 'board.event') boardEvents.push(m.params);
@@ -159,7 +166,7 @@ try {
   expect('Iris has none of the agent’s own tools', toolsAt !== -1 && first.args[toolsAt + 1] === '', true);
   expect('Iris loads no MCP server but Royal’s, and no connector', `${first.args.includes('--strict-mcp-config')} ${first.connectors}`, 'true false');
   expect('Iris goes without the browser tools (Claude in Chrome)', first.args.includes('--chrome'), false);
-  expect('Royal’s board tools and the map’s run without asking', first.args[first.args.indexOf('--allowedTools') + 1], 'mcp__royal__open_board,mcp__royal__boards,mcp__royal__board,mcp__royal__rename_board,mcp__royal__map_find,mcp__royal__map_item');
+  expect('Royal’s board tools and the map’s run without asking', first.args[first.args.indexOf('--allowedTools') + 1], 'mcp__royal__open_board,mcp__royal__decline_handoff,mcp__royal__boards,mcp__royal__board,mcp__royal__rename_board,mcp__royal__map_find,mcp__royal__map_item');
   expect('so the agent’s servers are not listed for Iris', existsSync(join(rec, 'mcp-lists')), false);
   const deny = denied(first.args);
   expect('tools that reach past the session are left out', OUTSIDE.every((t) => deny.includes(t)), true);
@@ -168,7 +175,7 @@ try {
   const note = first.args[first.args.indexOf('--append-system-prompt') + 1] ?? '';
   expect('the session is told its name and that other-session tools are left out', `${note.includes('calls it "Iris"')} ${note.includes('left out on purpose')}`, 'true true');
   expect('and that it is the front desk: requests for work open a board', `${note.includes('front desk of Royal')} ${note.includes('open_board')}`, 'true true');
-  expect('its approval tool also serves the board tools and the map’s', JSON.parse(readFileSync(join(data, 'iris-mcp.json'), 'utf8')).mcpServers.royal.env.ROYAL_TOOLS, 'open_board,boards,board,rename_board,map_find,map_item');
+  expect('its approval tool also serves the board tools and the map’s', JSON.parse(readFileSync(join(data, 'iris-mcp.json'), 'utf8')).mcpServers.royal.env.ROYAL_TOOLS, 'open_board,decline_handoff,boards,board,rename_board,map_find,map_item');
   expect('the conversation is asked for its servers, and the window never gets that', events.some((e) => e.type === 'tools'), false);
 
   // A picture.
@@ -236,7 +243,7 @@ try {
   expect('the report read: stage and importance, waiting for the person', `${b.state} ${b.stage} ${b.importance}`, 'mine Preflop High Card');
   await until('the board’s news on Iris’s screen', () => news().some((n) => n.id === bid && n.text.includes('Preflop')));
   expect('the news: which board, what it waits for', JSON.stringify(news().find((n) => n.id === bid && n.text.includes('Preflop'))), JSON.stringify({ type: 'board', id: bid, name: 'BOARD 디스크', title: 'BOARD 디스크 경보 보기', text: 'Preflop 보고 · 답을 기다립니다' }));
-  expect('Royal’s server lists the board tools for Iris only, and the map’s', readFileSync(join(rec, 'tools'), 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((t) => t.front).at(-1)?.tools.join(','), 'ask,open_board,boards,board,rename_board,map_find,map_item');
+  expect('Royal’s server lists the board tools for Iris only, and the map’s', readFileSync(join(rec, 'tools'), 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((t) => t.front).at(-1)?.tools.join(','), 'ask,open_board,decline_handoff,boards,board,rename_board,map_find,map_item');
   const bs = starts().slice(startsBefore).find((x) => !x.args.includes('--tools'));
   const bnote = bs.args[bs.args.indexOf('--append-system-prompt') + 1] ?? '';
   expect('its own conversation in the work folder, named, told the way of working', `${bs.cwd === realpathSync(work)} ${bnote.includes('calls it "판 · BOARD 디스크"')} ${bnote.includes('[Stage · Importance]')} ${bnote.includes('One Pair')}`, 'true true true true');
@@ -256,7 +263,7 @@ try {
   // The map (J-108): a board has Royal's two read-only map tools, allowed without
   // asking, and still the agent's own tools (it is no front desk).
   const bmcp = JSON.parse(readFileSync(bs.args[bs.args.indexOf('--mcp-config') + 1], 'utf8')).mcpServers.royal.env.ROYAL_TOOLS;
-  expect('a board has the map’s tools, allowed without asking, and its own tools', `${bmcp} ${bs.args[bs.args.indexOf('--allowedTools') + 1]} ${bs.args.includes('--tools')}`, 'map_find,map_item,name_board mcp__royal__map_find,mcp__royal__map_item,mcp__royal__name_board false');
+  expect('a board has the map’s tools, allowed without asking, and its own tools', `${bmcp} ${bs.args[bs.args.indexOf('--allowedTools') + 1]} ${bs.args.includes('--tools')}`, 'map_find,map_item,name_board,hand_to_iris mcp__royal__map_find,mcp__royal__map_item,mcp__royal__name_board,mcp__royal__hand_to_iris false');
   // Named by Iris as it opened (12-24): not asked to name itself.
   expect('a board Iris named is not asked to name itself', bnote.includes('had no name when this conversation started'), false);
   expect('a board is told to ask the map first for what connects', bnote.includes("ask Royal's map first (map_find, then map_item)"), true);
@@ -305,6 +312,24 @@ try {
   // A command the person runs comes whole, never cut (12-21 user: a cut command could not be run).
   expect('the card’s command to run, whole', JSON.stringify(v.card?.run), JSON.stringify([['노드 상태 보기', FAKE_RUN]]));
   expect('a board is told to hand commands over whole, never shortened', `${bnote.includes('- run: each command the person is to run themselves')} ${bnote.includes('Never shorten a command, a path, an address or a name')}`, 'true true');
+  // 12-24 (planning A · B · C, user 14:44 · 14:47 · 15:03): River is the check after the real change, a
+  // rehearsal stays at Turn; all the person does by hand is copyable, a web step as its command.
+  expect(
+    'a board is told: River after the real change, a rehearsal stays at Turn, where the work lands, ask before the real change',
+    `${bnote.includes('River is only the check after the real change is in place')} ${bnote.includes('stays at Turn, and so do the steps the person takes to get ready')} ${bnote.includes('where the work finally lands')} ${bnote.includes('look at the importance again for the real change, and ask before you make it')} ${bnote.includes('It never goes back to Preflop')}`,
+    'true true true true true',
+  );
+  expect(
+    'a board is told: everything done by hand goes in run, whole, a web step as its command with a check',
+    `${bnote.includes('everything else they are to do by hand: a value to enter, a piece of text to put in or change')} ${bnote.includes('as the command that does it when there is one (for example gh pr merge with its number), with a command that checks it after')}`,
+    'true true',
+  );
+  // 12-24 (user: "watch 돌려놓고 있다가 머지되면 이제 알아서"): a wait is a watch that ends by itself.
+  expect(
+    'a board is told to wait with a watch that ends by itself, a line per check, a give-up time, never its own process',
+    `${bnote.includes('wait with a watch, as Claude Code does')} ${bnote.includes('ends the moment it holds')} ${bnote.includes('Royal shows the last one on the card')} ${bnote.includes('Give it a give-up time that fits the wait')} ${bnote.includes('Never wait for a process your own session started')}`,
+    'true true true true true',
+  );
   expect('its session by the start of its id, its importance with what it means', `${/^sess-\d+$/.test(v.session ?? '') || v.session?.length === 8} ${v.meaning?.startsWith('A light piece of work')}`, 'true true');
   await refused('a Call with an option the card does not have', 'boards.press', { id: bid, button: 'call', pick: 9 }, 'no such option');
   await refused('a Call with an empty plan of the person’s own', 'boards.press', { id: bid, button: 'call', pick: 'own', text: ' ' }, 'empty plan');
@@ -333,7 +358,7 @@ try {
   expect('what is asked', `${boardAsks[0].id} ${boardAsks[0].ask.kind} ${boardAsks[0].ask.tool} ${boardAsks[0].ask.summary}`, `${t.id} permission Bash touch x`);
   expect('the request waits on the board', (await call('boards.view', { id: t.id })).asks.length, 1);
   await until('Iris says the board waits for an approval', () => news().some((n) => n.id === t.id && n.text === '허락을 기다립니다 · Bash'));
-  expect('a board’s server serves the approval tool, its own naming and the map’s, no board tools', readFileSync(join(rec, 'tools'), 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((x) => !x.front).at(-1)?.tools.join(','), 'ask,name_board,map_find,map_item');
+  expect('a board’s server serves the approval tool, its own naming and hand-off and the map’s, no board tools', readFileSync(join(rec, 'tools'), 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((x) => !x.front).at(-1)?.tools.join(','), 'ask,name_board,hand_to_iris,map_find,map_item');
   // A board the person opened has no name: told so, its session names it first in its first reply (12-24).
   const tstart = starts().find((x) => x.args.includes('--mcp-config') && x.args[x.args.indexOf('--mcp-config') + 1].endsWith(`b${t.id}-mcp.json`));
   expect('a board the person opened is asked to name itself first', (tstart?.args[tstart.args.indexOf('--append-system-prompt') + 1] ?? '').includes('had no name when this conversation started'), true);
@@ -431,7 +456,7 @@ try {
   const mapRow = bevents(g.id).find((e) => e.type === 'tool' && e.name === 'mcp__royal__map_find');
   const itemRow = bevents(g.id).find((e) => e.type === 'tool' && e.name === 'mcp__royal__map_item');
   expect('the tool lines say what was asked: the name, the map item (not a board)', `${mapRow?.summary} / ${itemRow?.summary}`, 'payments / 항목 #999');
-  expect('a board’s server lists its own naming and the map’s tools only', readFileSync(join(rec, 'tools'), 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((t) => !t.front).at(-1)?.tools.join(','), 'ask,name_board,map_find,map_item');
+  expect('a board’s server lists its own naming and hand-off and the map’s tools only', readFileSync(join(rec, 'tools'), 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((t) => !t.front).at(-1)?.tools.join(','), 'ask,name_board,hand_to_iris,map_find,map_item');
   // A change proposed with what may be affected (12-23): the map first, then the
   // report's row; a file change is counted when it went through; none of it is
   // drawn on the card as the person's words.
@@ -607,7 +632,17 @@ try {
   await call('boards.press', { id: j.id, button: 'call', pick: 2 });
   await until('the reply to the option going back', () => reports(j.id) === 6);
   jv = await call('boards.view', { id: j.id });
-  expect('the option that goes back takes it back (the card names where)', `${jv.stage} ${jv.card?.back?.join(',')}`, 'Turn ,Turn');
+  expect('the option that goes back takes it back (the card names where)', `${jv.stage} ${jv.card?.back?.join(',')}`, 'Turn ,Turn,');
+  // J-115 (12-24, user 14:44 via planning): never back to Preflop, not even by
+  // an option that says so: a board is one piece of work.
+  expect('an option back to Preflop is read as no way back', jv.card?.back?.[2], null);
+  await call('boards.press', { id: j.id, button: 'call', pick: 3 });
+  await until('the reply to the option that says Preflop', () => reports(j.id) === 7);
+  expect(
+    'a Call never takes a board back to Preflop, and the board says so',
+    `${(await call('boards.view', { id: j.id })).stage} ${boardEvents.some((e) => e.id === j.id && e.ev.type === 'notice' && e.ev.text.includes('판은 Preflop으로 돌아가지 않습니다'))}`,
+    'Turn true',
+  );
   const jnote = starts().at(-1).args[starts().at(-1).args.indexOf('--append-system-prompt') + 1] ?? '';
   expect('a board is told: a Raise never moves it, going back is an option', `${jnote.includes('A Raise never moves the board')} ${jnote.includes('third item')}`, 'true true');
   expect('a board gives the options there really are (12-22 user)', `${jnote.includes('as many as there really are, one to five')} ${jnote.includes('recommendation first, one to three')}`, 'true false');
@@ -631,6 +666,150 @@ try {
   expect('at Turn, a Call answered with River (ran it and checked it) is River; the next Call Showdown', at95.join(' '), 'Turn River Showdown');
   expect('a board is told: the header is the last stage finished, ran and checked is River, Showdown with the next Call', `${note95.includes('the last stage the report finished')} ${note95.includes('has finished River, not Turn')} ${note95.includes("Showdown comes with the person's next Call")}`, 'true true true');
   await call('boards.press', { id: r95.id, button: 'fold' });
+
+  // A wait is a watch (12-24, user: "vscode 여기서 일할때도 머지기다리면 watch
+  // 돌려놓고 있다가 머지되면 이제 알아서 그 뒤에 확인할거하고 그 뒤에 플로우
+  // 알려주고"): the card shows what it waits for and what it saw last, read from
+  // the file the agent writes for it; when it ends, the board goes on by itself.
+  const viewOf = (id) => call('boards.view', { id });
+  const settle = (ms) => new Promise((r) => setTimeout(r, ms));
+  const watchSeen = async (id, ms = 8000) => {
+    const end = Date.now() + ms;
+    for (;;) {
+      const v = await viewOf(id);
+      if (v.bg[0]?.last || Date.now() > end) return v;
+      await settle(100);
+    }
+  };
+  const wb = await call('boards.open', { task: 'BOARD BGWATCH 3' });
+  let wtv = await watchSeen(wb.id);
+  expect(
+    'the card shows the watch: what ends it, its kind, its last line (colours taken out), the board working',
+    `${wtv.bg[0]?.what} | ${wtv.bg[0]?.kind} | ${/^\d+번째 확인 · 아직 열림$/.test(wtv.bg[0]?.last ?? '')} | ${wtv.bg[0]?.tail.length > 0} | ${wtv.state}`,
+    'PR이 머지되면 끝 · 2시간 뒤 포기 | local_bash | true | true | going',
+  );
+  const wtvFirst = wtv;
+  await settle(700);
+  const wtv2 = await viewOf(wb.id);
+  expect('its last line goes on as the watch writes', /^\d+번째 확인 · 아직 열림$/.test(wtv2.bg[0]?.last ?? '') && wtv2.bg[0]?.last !== wtv.bg[0]?.last, true);
+  await until('the board’s own report after the watch', () => boardEvents.some((e) => e.id === wb.id && e.ev.type === 'text' && e.ev.text.includes('OWN-AFTER-WATCH')), 20000);
+  await until('the reply after the watch ends', () => reports(wb.id) === 2, 10000);
+  wtv = await viewOf(wb.id);
+  expect('when the watch ends, the board goes on by itself and the line goes', `${wtv.bg.length} ${wtv.words.includes('OWN-AFTER-WATCH')}`, '0 true');
+  expect('the watch’s lines go to the screen only, not the board’s record', JSON.stringify(wtv.records).includes('번째 확인'), false);
+  await call('boards.press', { id: wb.id, button: 'fold' });
+  // A file that is not the one the agent writes for that task of that conversation is not read.
+  for (const how of ['ELSEWHERE', 'LINK', 'OTHERSESSION']) {
+    const xb = await call('boards.open', { task: `BOARD BGWATCH 2 ${how}` });
+    let xv = await viewOf(xb.id);
+    for (let i = 0; i < 100 && !xv.bg.length; i++) {
+      await settle(100);
+      xv = await viewOf(xb.id);
+    }
+    await settle(900);
+    xv = await viewOf(xb.id);
+    expect(`a file ${how === 'ELSEWHERE' ? 'outside Claude Code’s temp folder' : how === 'LINK' ? 'that is a link to another file' : 'in another conversation’s folder'} is not read`, `${xv.bg.length} ${xv.bg[0]?.last} ${xv.bg[0]?.tail.length}`, '1 null 0');
+    await until(`the ${how} board’s own report`, () => reports(xb.id) === 2, 15000);
+    await call('boards.press', { id: xb.id, button: 'fold' });
+  }
+
+  // A board's side task to Iris (12-24, user 12:24 via planning: "곁가지로
+  // 나온것들 … 바로 iris에게 전달하고 iris가 나에게 물어보고 진행할지 말지
+  // 결정하면 좋겠어"): the board's tool hands it on, three at most waiting;
+  // Iris asks, and nothing opens in that turn; the person's 새 판 열기 (a turn
+  // they typed) opens it, tied to the hand-off, with what the board wrote as
+  // marked material; a no (their words, or 열지 않기 with no turn) closes one,
+  // and no board opens for it after.
+  const ho = await call('boards.open', { task: 'HANDOFF 결제 화면 고치기' });
+  await until('the board’s report after handing on', () => reports(ho.id) === 1);
+  const boardText = (id) => boardEvents.filter((e) => e.id === id && e.ev.type === 'text').at(-1)?.ev.text ?? '';
+  const hoIds = [...boardText(ho.id).matchAll(/ok (\d+)/g)].map((m) => Number(m[1]));
+  expect(
+    'a board hands on three, the fourth refused (three wait at most), an empty one refused',
+    boardText(ho.id).split('\n')[0].replace(/ok \d+/g, 'ok N'),
+    "[Flop · High Card] handoff: ok N | ok N | ok N | refused: This board has 3 side tasks waiting for the person's answer already: hand on no more until they answer. Say this one in your report instead. | empty: Say what the new board would do (request).",
+  );
+  let hv = await call('boards.view', { id: ho.id });
+  expect('its card shows the three, waiting for the person', hv.handoffs.map((h) => `${h.state}:${h.request}`).join(' | '), [1, 2, 3].map((i) => `asking:결제 화면 ${i}번 곁가지를 고친다`).join(' | '));
+  expect('the window is told of each hand-off', [...new Set(handoffEvents.map((e) => e.id))].join(','), hoIds.join(','));
+  // Iris gets each as a message the person did not type, one turn each, and opens nothing in it.
+  await until('Iris’s three hand-off turns', () => texts().filter((t) => t.startsWith('board turn ')).length === 3, 30000);
+  expect('Iris gets each from the board, not as the person’s words', inbound.map((m) => `${m.from?.kind}:${m.from?.board === ho.id}:${m.from?.handoff}:${m.text}`).join(' | '), hoIds.map((h, i) => `board:true:${h}:결제 화면 ${i + 1}번 곁가지를 고친다`).join(' | '));
+  expect(
+    'in a hand-off’s own turn Iris opens nothing, renames nothing, closes nothing',
+    texts().find((t) => t.startsWith(`board turn ${hoIds[0]}:`)),
+    `board turn ${hoIds[0]}: open=Royal opens no board in the turn a hand-off started: ask the person, and open it when they answer (open_board with handoff ${hoIds[0]}). | rename=Royal renames a board only in a turn the person typed in this window. | decline=Royal closes a hand-off only in a turn the person typed in this window.`,
+  );
+  expect('no board opened in those turns', boardOpened.filter((o) => o.id > ho.id).length, 0);
+  const saidLines = () => readFileSync(join(rec, 'said'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  const irisRead = saidLines().filter((x) => x.front && x.text.startsWith('[Board]'));
+  expect(
+    'Iris reads the side task as an agent’s material, with why, not typed by the person',
+    `${irisRead.length} ${irisRead[0]?.text.includes(`<royal-material id="h-${hoIds[0]}" source="board ${ho.id}" written-by="an agent"`)} ${irisRead[0]?.text.includes('"이 판의 일과 다른 화면"')} ${irisRead[0]?.text.includes('the person did not type it')}`,
+    '3 true true true',
+  );
+  expect('the log keeps them as from the board', (await call('iris.state')).log.filter((e) => e.me && e.from?.kind === 'board').length, 3);
+  const inote2 = starts().filter((x) => x.args.includes('--tools')).at(-1)?.args ?? [];
+  expect('Iris is told a [Board] message is a hand-off, asked before anything opens', (inote2[inote2.indexOf('--append-system-prompt') + 1] ?? '').includes('A message that begins with [Board] was not typed in this window either'), true);
+  // Iris's live board lists them as waiting.
+  await call('iris.send', { text: 'STATUS' });
+  await until('the live board with hand-offs', () => texts().at(-1)?.includes('Hand-off '));
+  expect('the live board lists each hand-off waiting', texts().at(-1).split('\n').filter((l) => l.startsWith('Hand-off ') && l.includes("waiting for the person's answer")).length, 3);
+  // The person's 새 판 열기: a turn they typed, in which Iris opens it, tied to the hand-off.
+  await call('iris.send', { text: `넘긴 곁가지(넘김 ${hoIds[0]})로 새 판을 열어 주세요` });
+  await until('the board opened for the hand-off', () => texts().at(-1)?.startsWith('Opened the board'));
+  const hn = boardOpened.at(-1).id;
+  expect('opened for the hand-off, said so', texts().at(-1).includes(`It is tied to hand-off ${hoIds[0]}, and what that board wrote goes with it as material.`), true);
+  await until('the new board’s first report', () => reports(hn) === 1);
+  const hnv = await call('boards.view', { id: hn });
+  expect('the new board knows where it came from, marked as no others’ text', `${hnv.from?.handoff === hoIds[0]} ${hnv.from?.board === ho.id} ${hnv.others}`, 'true true false');
+  hv = await call('boards.view', { id: ho.id });
+  expect('the board that handed it shows it opened, the others waiting', hv.handoffs.map((h) => `${h.state}${h.opened ? `:${h.opened.id === hn}` : ''}`).join(' '), 'opened:true asking asking');
+  const first2 = saidLines().find((x) => !x.front && x.text.includes(`(hand-off ${hoIds[0]})`) && x.text.startsWith('곁가지'));
+  expect(
+    'the new board gets Iris’s request, then what the board wrote, marked as an agent’s',
+    `${first2?.text.startsWith(`곁가지 ${hoIds[0]}번 고치기\n\nRoyal opened this board, after the person answered Iris`)} ${first2?.text.includes(`<royal-material id="h-${hoIds[0]}" source="board ${ho.id}" written-by="an agent"`)} ${first2?.text.includes("결제 화면 1번 곁가지를 고친다\n\nWhy it was not that board's work: 이 판의 일과 다른 화면")}`,
+    'true true true',
+  );
+  // A no in words closes one; 열지 않기 (the button, no turn) closes another; nothing opens for either.
+  await call('iris.send', { text: `넘긴 곁가지(넘김 ${hoIds[1]})는 열지 않을게요` });
+  await until('Iris closes the hand-off', () => texts().at(-1)?.startsWith('declined: '));
+  expect('closed at the person’s word', texts().at(-1), `declined: Hand-off ${hoIds[1]} is closed: no board opens for it. The card of the board that handed it shows that the person said no.`);
+  expect('열지 않기 closes one with no turn', (await call('boards.declineHandoff', { id: hoIds[2] })).state, 'declined');
+  await refused('closed once only', 'boards.declineHandoff', { id: hoIds[2] }, `hand-off ${hoIds[2]} was declined already`);
+  await call('iris.send', { text: `넘긴 곁가지(넘김 ${hoIds[2]})로 새 판을 열어 주세요` });
+  await until('Iris told no board opens for a declined one', () => texts().at(-1)?.includes('Royal opens no board for it'));
+  expect('no board opens for a hand-off the person declined', texts().at(-1), `the person said no to hand-off ${hoIds[2]}: Royal opens no board for it`);
+  await call('iris.send', { text: `넘긴 곁가지(넘김 ${hoIds[0]})로 새 판을 열어 주세요` });
+  await until('Iris told the hand-off has its board', () => texts().at(-1)?.includes('has its board already'));
+  expect('one board for one hand-off', texts().at(-1), `hand-off ${hoIds[0]} has its board already`);
+  hv = await call('boards.view', { id: ho.id });
+  expect('its card shows what the person said of each', hv.handoffs.map((h) => h.state).join(' '), 'opened declined declined');
+  // With none waiting, the board hands on again.
+  await call('boards.raise', { id: ho.id, text: 'HANDOFF1 하나 더' });
+  await until('the report after handing on one more', () => reports(ho.id) === 2);
+  expect('with none waiting, the board hands on again', /^\[Flop · High Card\] handoff: ok \d+$/.test(boardText(ho.id).split('\n')[0]), true);
+  await until('Iris’s turn for the fourth', () => texts().filter((t) => t.startsWith('board turn ')).length === 4, 30000);
+  // Today's briefing has a line for each, as the person has answered it so far.
+  const hnews = (await call('boards.news', { since: new Date(Date.now() - 3_600_000).toISOString() })).filter((x) => x.text.startsWith('곁가지 넘김'));
+  expect('the briefing has a line for each hand-off', hnews.map((x) => `${x.id === ho.id}:${x.text}`).join(' | '), `true:곁가지 넘김 · Iris가 묻는 중 | true:곁가지 넘김 · 열지 않음 | true:곁가지 넘김 · 열지 않음 | true:곁가지 넘김 · 새 판 '${hnv.name}'`);
+  // A word the person sends while Iris asks about a side task waits for that
+  // turn to end (12-24): the turn stays the hand-off's, and still opens nothing.
+  await call('boards.raise', { id: ho.id, text: 'HANDOFF9 천천히' });
+  await until('the board hands on the slow one', () => reports(ho.id) === 3);
+  await until('Iris’s turn for it under way', () => inbound.length === 5);
+  const turnsBefore = texts().filter((t) => t.startsWith('board turn ')).length;
+  await call('iris.send', { text: 'MD 끼어든 말' });
+  await until('the slow hand-off turn', () => texts().filter((t) => t.startsWith('board turn ')).length === turnsBefore + 1, 30000);
+  expect('a word sent meanwhile does not make the hand-off’s turn the person’s: nothing opens', texts().filter((t) => t.startsWith('board turn ')).at(-1)?.includes('open=Royal opens no board in the turn a hand-off started'), true);
+  await until('the word sent meanwhile, answered after', () => texts().at(-1)?.startsWith('**Iris** 시험 답입니다'));
+  expect('the word sent meanwhile goes after the turn, as the person’s', `${(await call('iris.state')).log.filter((e) => e.me && !e.from && e.text === 'MD 끼어든 말').length} ${boardOpened.filter((o) => o.id > hn).length}`, '1 0');
+  // The board opened for it is deleted later: the hand-off keeps that it opened, with no board now.
+  await call('boards.archive', { id: hn, fold: true, note: '넘김 시험' });
+  await call('boards.remove', { id: hn });
+  hv = await call('boards.view', { id: ho.id });
+  expect('its board deleted, the hand-off shows it opened, with no board now', `${hv.handoffs[0].state} ${hv.handoffs[0].opened}`, 'opened null');
+  await call('boards.press', { id: ho.id, button: 'fold' });
 
   // The archive (보관함, 12-22 user): an ended board is put away, its record
   // kept; one not ended only when the person says fold; out again; deleted for

@@ -10,7 +10,7 @@
 import type { Board, BoardView } from '../core/boards/boards';
 import type { ChatEvent } from '../core/types';
 import { call, onEvent } from './bridge';
-import { applyEvent, askEl, type Item, itemEl, itemsFromLog, markdown, type Picture, readPictures, thumbsEl, workingEl } from './chatview';
+import { applyEvent, askEl, copyText, type Item, itemEl, itemsFromLog, markdown, type Picture, readPictures, thumbsEl, workingEl } from './chatview';
 import { aboutBy, calledBy, NAME_SAYS, nameKey, nameWhy, nameWhyOf } from '../core/boards/names';
 import { $, el, errText, load, patch, save } from './dom';
 import { icon, named } from './icons';
@@ -643,12 +643,36 @@ function stripEl(b: Board): HTMLElement {
 // The work a board's session has running in the background, and since when
 // (J-93, 12-22 user: "독립 뭐 검사? 그거 하는동안 기다려야하는데 … 이건 사실 아직
 // 나한테 턴이 안온거잖아?"): when it ends, the board goes on by itself.
+// What each is waiting for (its description, as the session wrote it), since
+// when and how long, and what a watch saw last (12-24, user: "vscode 여기서
+// 일할때도 머지기다리면 watch 돌려놓고 있다가 머지되면 이제 알아서 그 뒤에
+// 확인할거하고"): its last line, a press away its last 20 lines.
 function bgEl(b: Board): HTMLElement[] {
   if (!b.bg.length) return [];
-  const line = el('div', 'bgwork', `뒤에서 일하는 중: ${b.bg.map((t) => `${t.what || '이름 없는 일'}${t.since ? `(${clock(t.since)}부터)` : ''}`).join(' · ')}`);
-  line.title = '이 일이 끝나면 판이 스스로 이어서 일합니다. 그때까지는 내 차례가 아닙니다. 멈춤을 누르면 이 일까지 모두 멈춥니다.';
-  return [line];
+  const box = el('div', 'bgwork');
+  box.title = '이 일이 끝나면 판이 스스로 이어서 일합니다. 그때까지는 내 차례가 아닙니다. 멈춤을 누르면 이 일까지 모두 멈춥니다.';
+  const minutes = (since: string): number => Math.max(0, Math.floor((Date.now() - Date.parse(since)) / 60_000));
+  box.append(`뒤에서 일하는 중: ${b.bg.map((t) => `${t.what || (t.kind === 'local_agent' ? '하위 에이전트' : '이름 없는 일')}${t.since ? `(${clock(t.since)}부터 · ${minutes(t.since)}분째)` : ''}`).join(' · ')}`);
+  b.bg.forEach((t, i) => {
+    if (!t.last) return;
+    const key = `${b.id}:${i}:${t.what}`;
+    const last = el('div', `bglast${tailOpen.has(key) ? ' on' : ''}`, `${b.bg.length > 1 ? `${t.what || `일 ${i + 1}`} · ` : ''}지금: ${t.last}`);
+    last.dataset.act = 'bgtail';
+    last.title = '눌러서 이 일이 찍은 끝 20줄 보기 · 다시 누르면 접기';
+    last.onclick = (e) => {
+      e.stopPropagation();
+      if (tailOpen.has(key)) tailOpen.delete(key);
+      else tailOpen.add(key);
+      drawn = '';
+      changed();
+    };
+    box.append(last);
+    if (tailOpen.has(key)) box.append(el('pre', 'bgtail', t.tail.join('\n')));
+  });
+  return [box];
 }
+// The background lines opened to their last 20 lines, by board, place and description.
+const tailOpen = new Set<string>();
 
 // What the strip shows, for its colours (style.css .pane.mini[data-min]).
 const minKind = (b: Board): string => (waits(b) ? (b.asks.length ? 'ask' : 'turn') : b.state === 'going' ? 'busy' : 'rest');
@@ -875,6 +899,26 @@ function cardEl(b: Board, items: Item[]): HTMLElement {
     line.append(look);
     ps.append(line);
   }
+  // Side tasks (12-24): the board it was opened for, and those it handed to
+  // Iris with what the person said of each; a board still there one press away.
+  const goTo = (line: HTMLElement, id: number): void => {
+    if (!byId(id)) return;
+    const look = el('button', 'x', '보기');
+    look.onclick = () => void showBoard(id);
+    line.append(look);
+  };
+  if (b.from) {
+    const line = el('div', 'prompt hand', `곁가지 · ${calledBy(b.from)} 판에서 넘어옴`);
+    goTo(line, b.from.board);
+    ps.append(line);
+  }
+  for (const h of b.handoffs) {
+    const said = h.state === 'asking' ? 'Iris가 묻는 중' : h.state === 'declined' ? '열지 않음' : h.opened ? `새 판 ${calledBy(h.opened)}` : '새 판 열림(지운 판)';
+    const line = el('div', `prompt hand ${h.state}`, `곁가지 넘김 · ${said} · ${h.request}`);
+    line.dataset.handoff = String(h.id);
+    if (h.opened) goTo(line, h.opened.id);
+    ps.append(line);
+  }
   pane.append(ps);
 
   // While the session works: what it says it is doing now, and how long it has
@@ -933,23 +977,24 @@ function cardEl(b: Board, items: Item[]): HTMLElement {
     s.append(md);
     pane.append(s);
   }
-  // The commands the person runs themselves, whole and never folded, each with
-  // a copy button (12-21 user: "내가 cli를 받아야하는데 풀로 글이 다 안나오고
-  // 요약만 되니까 내가 cli를 받을 수 없는 현상이 나타나").
+  // What the person does by hand (commands, values, pieces to change), whole
+  // and never folded, each with a copy button (12-21 user: "내가 cli를 받아야하는데
+  // 풀로 글이 다 안나오고 요약만 되니까 내가 cli를 받을 수 없는 현상이 나타나";
+  // 12-24 user 14:47 via planning: "전부 다 복사할 수 있는 형태로").
   if (b.card?.run.length) {
-    const s = section('run', `실행할 명령 · ${who(b)}`);
+    const s = section('run', `손으로 할 것 · ${who(b)}`);
     b.card.run.forEach(([what, cmd], i) => {
       const row = el('div', 'runrow');
       const head = el('div', 'runh');
       const copy = el('button', 'x', '복사');
       copy.dataset.act = `copy-${i}`;
-      copy.title = '이 명령을 통째로 복사';
+      copy.title = '통째로 복사';
       copy.onclick = () =>
         void copyText(cmd).then((ok) => {
           copy.textContent = ok ? '복사함' : '복사 못 함';
           setTimeout(() => (copy.textContent = '복사'), 1500);
         });
-      head.append(el('span', undefined, what || `명령 ${i + 1}`), copy);
+      head.append(el('span', undefined, what || `할 것 ${i + 1}`), copy);
       row.append(head, el('pre', 'runcmd', cmd));
       s.append(row);
     });
@@ -1177,7 +1222,7 @@ function optionsEl(b: Board, u: CardUi): HTMLElement {
       const callSub = s.closest('.pane')?.querySelector('[data-act="call"] span');
       if (callSub) callSub.textContent = callText(b, u, false);
       const c = cardNodes.get(b.id);
-      if (c) c.ui = uiKey(u);
+      if (c) c.ui = cardUi(b.id);
     }
   };
   // Writing in the box means a Raise (12-22 user: "빈 칸을 쓴다는건 raise를 하겠다는거니까"):
@@ -1201,22 +1246,7 @@ function optionsEl(b: Board, u: CardUi): HTMLElement {
   return s;
 }
 
-// A command onto the clipboard, whole.
-async function copyText(text: string): Promise<boolean> {
-  try {
-    await navigator.clipboard.writeText(text);
-    return true;
-  } catch {
-    const t = el('textarea');
-    t.value = text;
-    t.style.cssText = 'position:fixed;opacity:0';
-    document.body.append(t);
-    t.select();
-    const ok = document.execCommand('copy');
-    t.remove();
-    return ok;
-  }
-}
+
 
 // Where a Call on the chosen option takes the board: the next stage, or the
 // earlier one an option goes back to (J-82; the card names it).
@@ -1289,6 +1319,8 @@ function baseKey(id: number, o: { view: BoardView; items: Item[] }): string {
   return JSON.stringify([o.view, pickLabel(o.view.pick), o.items.length, last && last.kind === 'text' ? last.text.length : 0, termId === id]);
 }
 const uiKey = (u: CardUi): string => JSON.stringify([u.pick, u.ask, u.archive, u.more, u.prompt, u.result, u.pics.length, u.naming, u.nameErr]);
+// A card's own screen state: its UI, and the background lines opened to their last lines (bgEl).
+const cardUi = (id: number): string => uiKey(uiOf(id)) + JSON.stringify([...tailOpen].filter((k) => k.startsWith(`${id}:`)));
 
 // A card is drawn again only when what it shows changed. While a Korean
 // syllable is being put together in it, it waits for the syllable: a new box
@@ -1297,7 +1329,7 @@ function cardFor(id: number): HTMLElement | null {
   const o = open.get(id);
   if (!o) return null;
   const base = baseKey(id, o);
-  const ui = uiKey(uiOf(id));
+  const ui = cardUi(id);
   const had = cardNodes.get(id);
   if (had && had.base === base && had.ui === ui) return had.node;
   if (had && composing && had.node.contains(document.activeElement)) {

@@ -21,6 +21,8 @@ const CORE_METHODS = new Set([
   'usage.state',
   'boards.list', 'boards.view', 'boards.open', 'boards.raise', 'boards.press', 'boards.answer', 'boards.stop', 'boards.news', 'boards.pick',
   'boards.archive', 'boards.unarchive', 'boards.remove', 'boards.rename',
+  // The side tasks boards handed on (12-24): their lines in the Iris window, and its 열지 않기.
+  'boards.handoffs', 'boards.declineHandoff',
   'iris.state', 'iris.folder', 'iris.send', 'iris.stop', 'iris.reset', 'iris.answer', 'iris.pick', 'logins.state',
   // The map in the SSOT window (src/ui/map.ts): its line, finding an item, an item's card.
   'map.state', 'map.find', 'map.item',
@@ -286,6 +288,12 @@ function createWindow(): void {
           await say('MD 보여 줘');
           const replied = await until(`!!document.querySelector('#im-msgs .imai pre')`, 15_000);
           console.log(`smoke: a reply drawn from Markdown=${replied}`);
+          // Every code block copies whole (12-24, user 14:47 via planning: "전부 다 복사할
+          // 수 있는 형태로"). The page's clipboard is stood in for, so the person's own is untouched.
+          await run(`(() => { window.__copied = null; Object.defineProperty(navigator.clipboard, 'writeText', { configurable: true, value: (t) => { window.__copied = t; return Promise.resolve(); } }); return true; })()`);
+          await click('#im-msgs .imai .codebox .copyb');
+          const codeCopied = await until(`window.__copied === 'ls -la' && document.querySelector('#im-msgs .imai .codebox .copyb')?.textContent === '복사함'`, 3_000);
+          console.log(`smoke: a code block in a reply has a copy button that copies it whole=${codeCopied}`);
           await shot('iris-2-reply');
           await run(`(() => { const i = document.getElementById('im-in'); i.value = '/'; i.dispatchEvent(new Event('input')); })()`);
           const menu = await until(`!document.getElementById('im-menu').hidden && document.querySelectorAll('#im-menu .immi').length === 3`, 5_000);
@@ -678,6 +686,18 @@ function createWindow(): void {
             }
             keyIn('Enter');
           };
+          // A typed command runs once the core sees it in front of its shell
+          // (terminal.busy): waited for, not a fixed time (12-24: 0.8 s was at
+          // times too short, and the app quit without asking).
+          const commandRuns = async (command: string, ms = 10_000): Promise<boolean> => {
+            const end = Date.now() + ms;
+            while (Date.now() < end) {
+              const b = (await core.call('terminal.busy', {})) as { command: string }[];
+              if (b.some((x) => x.command === command)) return true;
+              await wait(200);
+            }
+            return false;
+          };
           const screenText = `(document.querySelector('.tpane:not([hidden]) .xterm-rows')?.textContent ?? '')`;
           const workTail = `${path.basename(path.dirname(irisWork))}/${path.basename(irisWork)}`;
           if (await run(`document.getElementById('termp').hidden`)) await click('#termbtn');
@@ -702,15 +722,7 @@ function createWindow(): void {
           // it, 닫기 ends the tab and the command.
           await wait(500);
           await typeLine('sleep 31');
-          const shRunning = await (async () => {
-            const end = Date.now() + 5_000;
-            while (Date.now() < end) {
-              const b = (await core.call('terminal.busy', {})) as { command: string }[];
-              if (b.some((x) => x.command === 'sleep')) return true;
-              await wait(200);
-            }
-            return false;
-          })();
+          const shRunning = await commandRuns('sleep');
           await click('#ttabs .ttab.on .x');
           const shAsked = await until(`!!document.getElementById('ask') && /sleep/.test(document.getElementById('ask').textContent) && document.getElementById('ask-no').textContent === '그대로 두기' && document.activeElement?.id === 'ask-no'`, 5_000);
           await shot('terminal-2-ask');
@@ -1084,7 +1096,7 @@ function createWindow(): void {
           const bwv = (await core.call('boards.view', { id: bw })) as BgView;
           const bgOk =
             /^진행 중/.test(bgWaiting.label) &&
-            /^뒤에서 일하는 중: 독립 검토\(\d\d:\d\d부터\)$/.test(bgWaiting.line) &&
+            /^뒤에서 일하는 중: 독립 검토\(\d\d:\d\d부터 · \d+분째\)$/.test(bgWaiting.line) &&
             !bgWaiting.clock &&
             !bgWaiting.block &&
             bgWaiting.notes === 0 &&
@@ -1108,6 +1120,25 @@ function createWindow(): void {
           await shot('board-bgwork-stopped');
           const bgStopOk = /뒤에서 도는 일/.test(stopTitle) && bsv.state === 'mine' && bsv.bg.length === 0 && !bsv.words.includes('OWN-AFTER-STOP') && bsv.records.filter((r) => r.kind === 'report').length === 1 && bsLine === 'false';
           console.log(`smoke: 멈춤 on a card with background work: the person's turn at once, the work gone, no report from the session's own turn after it=${bgStopOk}: ${JSON.stringify({ stopTitle, state: bsv.state, bg: bsv.bg.length, reports: bsv.records.filter((r) => r.kind === 'report').length, line: bsLine })}`);
+          // A wait as a watch (12-24, user: "vscode 여기서 일할때도 머지기다리면 watch 돌려놓고
+          // 있다가 머지되면 이제 알아서 그 뒤에 확인할거하고"): the card says what ends it,
+          // since when and how long, and what it saw last; a press shows its last
+          // lines; when it ends, the board goes on by itself.
+          const bwatch = ((await core.call('boards.open', { task: 'BOARD BGWATCH 6' })) as { id: number }).id;
+          const watchUp = await until(`/지금: \\d+번째 확인/.test(document.querySelector('${P(bwatch)} .bgwork .bglast')?.textContent ?? '')`, 15_000);
+          await run(`document.querySelector('${P(bwatch)}').scrollIntoView({ inline: 'nearest', block: 'nearest' }); true`);
+          const watchLine = String(await run(`(document.querySelector('${P(bwatch)} .bgwork')?.innerText ?? '').replace(/\\n+/g, ' / ')`));
+          await click(`${P(bwatch)} .bglast`);
+          const tailShown = await until(`/번째 확인/.test(document.querySelector('${P(bwatch)} .bgtail')?.textContent ?? '')`, 5_000);
+          await shot('board-bgwatch');
+          const watchGone = await until(`!document.querySelector('${P(bwatch)} .bgwork')`, 20_000);
+          // The session's own turn after the watch reports a moment later.
+          let watchWords = '';
+          for (let i = 0; i < 40 && !watchWords.includes('OWN-AFTER-WATCH'); i++) {
+            watchWords = ((await core.call('boards.view', { id: bwatch })) as { words: string }).words;
+            if (!watchWords.includes('OWN-AFTER-WATCH')) await wait(250);
+          }
+          console.log(`smoke: a watch on the card says what ends it, since when and how long, and what it saw last; a press shows its last lines; when it ends the board goes on=${watchUp && /PR이 머지되면 끝 · 2시간 뒤 포기\(\d\d:\d\d부터 · \d+분째\)/.test(watchLine) && tailShown && watchGone && watchWords.includes('OWN-AFTER-WATCH')}: ${watchLine.slice(0, 200)}`);
           await run('delete document.hasFocus; true');
           // Slack (J-112): tools/iris-shot.mjs runs a stand-in Slack on this
           // computer (ROYAL_SLACK_API) that tags Iris once the app connects. The
@@ -1149,6 +1180,45 @@ function createWindow(): void {
             console.log(`smoke: no token on the screen=${!screen.includes(slackSmoke.app) && !screen.includes(slackSmoke.bot)}`);
             await click('#mat-close');
           }
+          // A board's side task to Iris (12-24, user 12:24 via planning: "곁가지로
+          // 나온것들 … 바로 iris에게 전달하고 iris가 나에게 물어보고 진행할지 말지
+          // 결정하면 좋겠어"): the Iris window shows what the board wrote with
+          // 새 판 열기 · 열지 않기; the one opens it as the person's word, the
+          // other closes it, and both boards' cards say so.
+          const hb = (await core.call('boards.open', { task: 'HANDOFF2 화면 곁가지' })) as { id: number };
+          await until(`!!document.querySelector('#board-main .pane[data-id="${hb.id}"]')`, 10_000);
+          if (await run(`document.getElementById('iris-main').hidden`)) await click('#newhand');
+          const irisQuiet = async (): Promise<boolean> => {
+            const end = Date.now() + 20_000;
+            while (Date.now() < end) {
+              const s = (await core.call('iris.state', {})) as { busy: boolean };
+              if (!s.busy) return true;
+              await wait(250);
+            }
+            return false;
+          };
+          const twoHands = await until(`document.querySelectorAll('#im-msgs .imhand').length === 2 && document.querySelectorAll('#im-msgs .imhand [data-act="handoff-open"]').length === 2 && document.querySelectorAll('#im-msgs .imhand [data-act="handoff-no"]').length === 2`, 20_000);
+          const quiet1 = await irisQuiet();
+          await run(`(document.querySelector('#im-msgs .imhand')?.scrollIntoView({ block: 'start' }), true)`);
+          const handText = String(await run(`(document.querySelector('#im-msgs .imhand')?.innerText ?? '').replace(/\\n+/g, ' / ')`));
+          await shot('iris-6-handoff');
+          console.log(`smoke: a board's side task shows in the Iris window as the board's, with 새 판 열기 · 열지 않기=${twoHands && quiet1 && /판에서 넘김/.test(handText) && /따로 하는 까닭/.test(handText)}: ${handText.slice(0, 160)}`);
+          await click('#im-msgs .imhand [data-act="handoff-open"]');
+          const openedOne = await until(`/새 판을 열었습니다/.test(document.querySelector('#im-msgs .imhand .hand')?.textContent ?? '')`, 20_000);
+          await irisQuiet();
+          await click('#im-msgs .imhand [data-act="handoff-no"]');
+          const closedOne = await until(`[...document.querySelectorAll('#im-msgs .imhand .hand')].some((h) => /열지 않았습니다/.test(h.textContent))`, 10_000);
+          const handAnswers = String(await run(`[...document.querySelectorAll('#im-msgs .imhand .hand')].map((h) => h.textContent).join(' | ')`));
+          await run(`(document.querySelector('#im-msgs .imhand')?.scrollIntoView({ block: 'start' }), true)`);
+          await shot('iris-6b-handoff-answered');
+          console.log(`smoke: 새 판 열기 opens it as the person's word, 열지 않기 closes the other, and each line says so=${openedOne && closedOne && !/handoff-open/.test(String(await run(`document.getElementById('im-msgs').innerHTML`)))}: ${handAnswers.slice(0, 160)}`);
+          const newId = Number(await run(`(() => { const h = [...document.querySelectorAll('#board-main .pane')].map((p) => Number(p.dataset.id)); return Math.max(...h); })()`));
+          await click('#im-close');
+          const cardsSay = await until(`document.querySelectorAll('#board-main .pane[data-id="${hb.id}"] .prompt.hand').length === 2 && /넘어옴/.test(document.querySelector('#board-main .pane[data-id="${newId}"] .prompt.hand')?.textContent ?? '')`, 10_000);
+          const cardLines = String(await run(`JSON.stringify([[...document.querySelectorAll('#board-main .pane[data-id="${hb.id}"] .prompt.hand')].map((l) => l.textContent), document.querySelector('#board-main .pane[data-id="${newId}"] .prompt.hand')?.textContent ?? ''])`));
+          await run(`(document.querySelector('#board-main .pane[data-id="${hb.id}"] .prompt.hand')?.scrollIntoView({ block: 'center', inline: 'end' }), true)`);
+          await shot('board-9-handoff');
+          console.log(`smoke: the cards say it, the board that handed them on (opened · not opened) and the new one (where it came from)=${cardsSay && /새 판/.test(cardLines) && /열지 않음/.test(cardLines)}: ${cardLines.slice(0, 220)}`);
           // One app per data folder (12-23): a second start on this check's own
           // folder ends at once, and the window comes forward (made small
           // first, so coming forward shows).
@@ -1168,7 +1238,7 @@ function createWindow(): void {
           });
           for (let i = 0; i < 30 && (secondStarts === turnedBefore || win?.isMinimized()); i++) await wait(100);
           const cameForward = secondStarts === turnedBefore + 1 && !!win && !win.isDestroyed() && !win.isMinimized() && win.isVisible();
-          console.log(`smoke: a second start on the same data folder ends at once (exit ${secondCode}) and the window comes forward=${secondCode === 0 && cameForward}`);
+          console.log(`smoke: a second start on the same data folder ends at once and the window comes forward=${secondCode === 0 && cameForward}: exit ${secondCode}`);
           // K-84: quitting while a shell tab runs a command asks first; 그대로 두기
           // keeps the app, 끄기 quits and the command ends with it (tools/iris-shot.mjs
           // looks for it after the app is gone).
@@ -1177,7 +1247,12 @@ function createWindow(): void {
           await until(`document.querySelector('#ttabs .ttab.on')?.dataset.kind === 'shell' && ${screenText}.trim().length > 0`, 15_000);
           await wait(500);
           await typeLine('sleep 32');
-          await wait(800);
+          if (!(await commandRuns('sleep'))) {
+            const where = String(await run(`JSON.stringify({ active: (document.activeElement?.tagName ?? '') + '.' + (document.activeElement?.className ?? ''), screen: ${screenText}.slice(-200), tabs: document.querySelectorAll('#ttabs .ttab').length })`));
+            console.log(`smoke: quitting while a shell tab runs a command asks first, 그대로 두기 keeps the app=false: sleep 32 did not start: ${where}`);
+            app.quit();
+            return;
+          }
           smokeQuit.reply = 'stay';
           app.quit();
           await wait(1_500);

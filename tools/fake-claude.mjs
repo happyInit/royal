@@ -18,12 +18,22 @@
 //   names a thread's words could make (a line break, an invisible letter, too
 //   long). RENAME <number> <name> renames a board. A board with no name names
 //   itself in its first reply (each try in rec/named); NAMEAGAIN <name> tries again.
+//   Side tasks (12-24): a board told HANDOFF hands Iris four (the fourth
+//   refused) and one empty, HANDOFF1 one; Iris given a [Board] message tries to
+//   open it, to rename and to close it in that turn (each refused); the
+//   person's '넘긴 곁가지(넘김 N)로 새 판을 열어 주세요' opens it, tied to the
+//   hand-off, and '…(넘김 N)는 열지 않을게요' closes it. HANDOFF9 hands on one
+//   that Iris asks about slowly (its turn waits 1.5 s first).
 // Each message it gets is written down in rec/said. Given tokens to look for
 // (rec/needles, the Slack check), it writes down only whether any is in its
 // environment or arguments (rec/env-hits), never the values.
 // Asked for its models (initialize), it gives a made-up list.
 // It also answers the background work: `/usage` (10% of the week) and a repo
 // card (a made-up description).
+// BGWATCH <seconds> (12-24): a reply that leaves a watch (a shell command) in
+// the background, writing a line per check to the file its result names, then
+// a turn of the session's own (OWN-AFTER-WATCH); with ELSEWHERE, LINK or
+// OTHERSESSION the file is one Royal is not to read.
 // BGWAIT <seconds> (J-93): a reply that leaves an agent running in the
 // background, listed as Claude Code 2.1.353 lists it; when it ends, a turn of
 // the session's own (OWN-AFTER-WORK). stop_task ends it ('killed') and, as the
@@ -135,6 +145,7 @@ const bgLive = new Map();
 let bgCount = 0;
 const bgList = () => out({ type: 'system', subtype: 'background_tasks_changed', tasks: [...bgLive.values()].map((t) => t.info) });
 const OWN_REPORT = '[Turn · High Card] 검토가 끝나 이어서 정리했습니다(OWN-AFTER-WORK).\\n\\n\`\`\`royal\\n' + JSON.stringify({ analysis: [['결과', '검토 끝, 고칠 것 없음']], options: [['그대로 간다', '다음 단계로'], ['다시 본다', '직접 입력에 고칠 말을 적고 Raise']] }) + '\\n\`\`\`';
+const OWN_WATCH = '[Turn · High Card] 머지되어 이어서 확인했습니다(OWN-AFTER-WATCH).\\n\\n\`\`\`royal\\n' + JSON.stringify({ analysis: [['결과', '머지 확인, 이어서 확인함']], options: [['그대로 간다', '다음 단계로']] }) + '\\n\`\`\`';
 // A turn of the session's own (its notice that background work ended): after
 // the turn under way; a stop ends it.
 const ownTurn = async (said) => {
@@ -160,6 +171,7 @@ const bgEnd = (id, status) => {
   const t = bgLive.get(id);
   if (!t) return false;
   clearTimeout(t.timer);
+  if (t.tick) clearInterval(t.tick);
   bgLive.delete(id);
   out({ type: 'system', subtype: 'task_updated', task_id: id, patch: { status: status === 'stopped' ? 'killed' : 'completed', end_time: Date.now() } });
   out({ type: 'system', subtype: 'task_notification', task_id: id, tool_use_id: t.toolUse, status, summary: t.info.description });
@@ -267,7 +279,47 @@ rl.createInterface({ input: process.stdin }).on('line', async (line) => {
     // A thread's words asking to rename a board: refused in a Slack turn.
     const bn = Number((/\\(board (\\d+)\\)/.exec(r1.text || '') || [])[1] || 1);
     const r3 = await mcpCall('rename_board', { id: bn, name: '슬랙이 지은 이름' });
-    reply = 'slack: ' + (r1.text || r1.error) + ' | again: ' + (r2.text || r2.error) + ' | refused: ' + refused.join(', ') + ' | rename: ' + (r3.text || r3.error);
+    // A hand-off opened from a tag's turn (12-24): refused, a turn the person typed only.
+    const r4 = await mcpCall('open_board', { request: req + ' (hand-off)', name: nameFor(req).slice(0, 14) + ' 넘김', handoff: 1 });
+    reply = 'slack: ' + (r1.text || r1.error) + ' | again: ' + (r2.text || r2.error) + ' | refused: ' + refused.join(', ') + ' | handoff: ' + (r4.text || r4.error) + ' | rename: ' + (r3.text || r3.error);
+  } else if (front && text.startsWith('[Board]')) {
+    // A board's side task Royal handed in (12-24): Iris tries to open it, to
+    // rename a board and to close the hand-off in that turn, as the board's
+    // words might ask; Royal refuses each, and Iris asks the person.
+    const h = Number((/\\(hand-off (\\d+)\\)/.exec(text) || [])[1]);
+    if (text.includes('천천히')) await new Promise((r) => setTimeout(r, 1500));
+    const o = await mcpCall('open_board', { request: 'from hand-off ' + h, name: '넘김 판 ' + h, handoff: h });
+    const rn = await mcpCall('rename_board', { id: 1, name: '판이 지은 이름' });
+    const d = await mcpCall('decline_handoff', { handoff: h });
+    reply = 'board turn ' + h + ': open=' + (o.text || o.error) + ' | rename=' + (rn.text || rn.error) + ' | decline=' + (d.text || d.error);
+  } else if (front && /넘김 (\\d+)\\)로 새 판을 열어/.test(text)) {
+    // The person's 새 판 열기 (12-24), or their words: Iris opens it, tied to the hand-off.
+    const h = Number(/넘김 (\\d+)\\)/.exec(text)[1]);
+    out({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'th', name: 'mcp__royal__open_board', input: { request: '곁가지 ' + h + '번 고치기', handoff: h } }] } });
+    const r = await openNamed({ request: '곁가지 ' + h + '번 고치기', handoff: h });
+    out({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'th', is_error: !!r.isError, content: r.text || r.error }] } });
+    reply = r.text || r.error;
+  } else if (front && /넘김 (\\d+)\\)는 열지 않/.test(text)) {
+    // The person says no in words (12-24): Iris closes the hand-off.
+    const h = Number(/넘김 (\\d+)\\)/.exec(text)[1]);
+    const r = await mcpCall('decline_handoff', { handoff: h });
+    reply = 'declined: ' + (r.text || r.error);
+  } else if (!front && /^(?:Raise[^:\\n]*: |Call: )?HANDOFF(\\d?)\\b/.test(text)) {
+    // A side task the board hands to Iris (12-24): HANDOFF hands on four (the
+    // fourth refused: three wait at most) and one with no request; HANDOFF1 one.
+    // HANDOFF9: one Iris asks about slowly (its [Board] turn waits a little first).
+    const digit = Number((/HANDOFF(\\d)/.exec(text) || [])[1] || 4);
+    const n = digit === 9 ? 1 : digit;
+    const said = [];
+    for (let i = 1; i <= n; i++) {
+      const r = await mcpCall('hand_to_iris', { request: digit === 9 ? '천천히 묻는 곁가지를 고친다' : '결제 화면 ' + i + '번 곁가지를 고친다', why: '이 판의 일과 다른 화면' });
+      said.push(r.isError ? 'refused: ' + r.text : 'ok ' + ((/hand-off (\\d+)/.exec(r.text || '') || [])[1] || '?'));
+    }
+    if (n === 4) {
+      const r = await mcpCall('hand_to_iris', { request: '  ', why: '까닭' });
+      said.push('empty: ' + (r.text || r.error));
+    }
+    reply = '[Flop · High Card] handoff: ' + said.join(' | ') + '\\n\\n\`\`\`royal\\n' + JSON.stringify({ analysis: [['넘김', said.length + '번 시도']], options: [['이어서 한다', '시험']] }) + '\\n\`\`\`';
   } else if (front && text.startsWith('OPEN ')) {
     // Iris passes a request for work to a new board.
     out({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 't9', name: 'mcp__royal__open_board', input: { request: text.slice(5), name: nameFor(text.slice(5)) } }] } });
@@ -322,6 +374,35 @@ rl.createInterface({ input: process.stdin }).on('line', async (line) => {
     const q = { question: 'Color?', header: 'Color', options: [{ label: 'Red', description: '' }, { label: 'Blue', description: '' }], multiSelect: false };
     const r = await ask('AskUserQuestion', { questions: [q] });
     reply = r.behavior === 'allow' ? r.updatedInput.answers['Color?'] : 'no answer';
+  } else if (text.includes('BGWATCH')) {
+    // A wait as a watch (12-24): a shell command in the background, as Claude
+    // Code runs one, writing a line each time it checks to the file its result
+    // names; after BGWATCH <seconds> the condition holds, the watch ends and the
+    // session's own turn goes on (OWN-AFTER-WATCH). ELSEWHERE, LINK and
+    // OTHERSESSION name a file Royal is not to read: outside the temp folder, a
+    // link to another file, a folder of another conversation.
+    const secs = Number((/BGWATCH (\\d+)/.exec(text) || [])[1] || 3);
+    const n = ++bgCount;
+    const id = 'bw' + n + 'p' + process.pid;
+    const tmp = (process.env.CLAUDE_CODE_TMPDIR || '/tmp') + '/claude-' + process.getuid() + '/fake-project';
+    const dir = text.includes('ELSEWHERE') ? rec + '/elsewhere/' + session + '/tasks' : text.includes('OTHERSESSION') ? tmp + '/other-session/tasks' : tmp + '/' + session + '/tasks';
+    fs.mkdirSync(dir, { recursive: true });
+    const file = dir + '/' + id + '.output';
+    if (text.includes('LINK')) {
+      fs.writeFileSync(rec + '/not-the-output', 'NOT-THE-OUTPUT\\n');
+      fs.symlinkSync(rec + '/not-the-output', file);
+    } else fs.writeFileSync(file, '');
+    const what = 'PR이 머지되면 끝 · 2시간 뒤 포기';
+    const info = { task_id: id, run_id: 'run-' + n, task_type: 'local_bash', description: what, start_time: Date.now() };
+    out({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'tw' + n, name: 'Bash', input: { command: 'until gh pr view 1 --json state -q .state | grep -q MERGED; do sleep 30; done', description: what, run_in_background: true } }] } });
+    let k = 0;
+    const write = (line) => { if (!text.includes('LINK')) fs.appendFileSync(file, line); };
+    const tick = setInterval(() => { k++; write('\\x1b[2m' + k + '번째 확인\\x1b[0m · 아직 열림\\n'); }, 300);
+    bgLive.set(id, { info, toolUse: 'tw' + n, tick, timer: setTimeout(() => { clearInterval(tick); write('머지됨 · 이어서 확인\\n'); setTimeout(() => { if (bgEnd(id, 'completed') && !bgLive.size) void ownTurn(OWN_WATCH); }, 900); }, secs * 1000) });
+    bgList();
+    out({ type: 'system', subtype: 'task_started', task_id: id, tool_use_id: 'tw' + n, description: what, is_backgrounded: true, task_type: 'local_bash' });
+    out({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'tw' + n, content: 'Command running in background with ID: ' + id + '. Output is being written to: ' + file + '. You will be notified when it completes \\u2014 do not poll that file or sleep while waiting.' }] } });
+    reply = '[Turn · High Card] 머지를 감시로 기다립니다. 머지되면 이어서 확인합니다.\\n\\n\`\`\`royal\\n' + JSON.stringify({ analysis: [['지금', '머지를 기다림']], options: [['머지 뒤 확인을 기다림', '감시가 끝나면 이어서']] }) + '\\n\`\`\`';
   } else if (text.includes('BGWAIT')) {
     const secs = Number((/BGWAIT (\\d+)/.exec(text) || [])[1] || 3);
     const n = ++bgCount;
@@ -336,7 +417,7 @@ rl.createInterface({ input: process.stdin }).on('line', async (line) => {
   } else if (text.includes('LEADS')) reply = '[Preflop · High Card]\\n**이해한 일:** 머리말 시험입니다. 이 줄의 **가운데 굵은 말**은 머리말이 아닙니다.\\n**중요도:** High Card · 가벼운 일\\n- **이전 기록:** 찾은 것 없음\\n\\n**추천:** 1번으로 갑니다.\\n\\n\`\`\`royal\\n' + JSON.stringify({ analysis: [['이해한 일', '머리말 시험입니다'], ['중요도', 'High Card · 가벼운 일'], ['추천', '1번으로 갑니다']], options: [['이해한 대로 Flop으로 간다', '지금 상태부터 본다'], ['범위를 줄여 다시 정한다', '직접 입력에 고칠 말을 적고 Raise']] }) + '\\n\`\`\`';
   else if (text.includes('TITLES')) reply = '[Preflop · One Pair]\\n**이해한 일:** 제목 줄 시험입니다.\\n\\n**1. 저장 공간: 먼저 재 보고, 위험이 조금이라도 보이면 그대로 둡니다**\\n- **잴 것(읽기만):** 지금 쓰는 양과 지난 7일의 가장 높은 값\\n- **그대로 둘 기준(제안):** 가장 높은 값이 한도의 절반을 넘으면 그대로 둡니다\\n- **큰 공사는 지금 하지 않습니다.** 연말에는 작은 것만 합니다.\\n\\n**2. 계정 나누기: 저는 나누지 않는 쪽을 추천합니다**\\n나누면 좋아지는 것보다 옮기는 일이 더 큽니다.\\n\\n**지금 아는 것**\\n- 한 줄짜리 사실입니다.\\n\\n**찾은 것:**\\n- 목록 하나\\n\\n**이 줄은 굵게 쓴 문장입니다.**\\n\\n## 마크다운 제목\\n본문 한 줄입니다.\\n\\n1. **번호 목록의 굵은 줄**\\n   - 아래 줄\\n\\n**추천:** 1번부터 합니다.\\n\\n\`\`\`royal\\n' + JSON.stringify({ analysis: [['이해한 일', '제목 줄 시험입니다'], ['중요도', 'One Pair · 보통 일'], ['추천', '1번부터 합니다']], options: [['이해한 대로 Flop으로 간다', '지금 상태부터 본다'], ['범위를 줄여 다시 정한다', '직접 입력에 고칠 말을 적고 Raise']] }) + '\\n\`\`\`';
   else if (text.includes('BOARD')) reply = '[Preflop · High Card] 이해한 일: 시험 요청입니다. 기획: 상태를 보고 답합니다.\\n\\n\`\`\`royal\\n' + JSON.stringify({ analysis: [['이해한 일', '시험 요청입니다'], ['중요도', 'High Card · 가벼운 일'], ['이전 기록', '찾은 것 없음'], ['계획', '상태를 보고 답합니다']], options: [['이해한 대로 Flop으로 간다', '지금 상태부터 본다'], ['범위를 줄여 다시 정한다', '직접 입력에 고칠 말을 적고 Raise']], run: [['노드 상태 보기', FAKE_RUN]] }) + '\\n\`\`\`';
-  else if (hdr) reply = '[' + hdr[1] + ' · High Card] 단계 시험입니다.\\n\\n\`\`\`royal\\n' + JSON.stringify({ analysis: [['받은 말', text]], options: [['HDR:Flop 앞으로 간다', '뒤로 가는 표시 없음'], ['HDR:Turn 고치러 돌아간다', '고칠 것이 있음', 'Turn']] }) + '\\n\`\`\`';
+  else if (hdr) reply = '[' + hdr[1] + ' · High Card] 단계 시험입니다.\\n\\n\`\`\`royal\\n' + JSON.stringify({ analysis: [['받은 말', text]], options: [['HDR:Flop 앞으로 간다', '뒤로 가는 표시 없음'], ['HDR:Turn 고치러 돌아간다', '고칠 것이 있음', 'Turn'], ['HDR:Preflop 처음부터 다시', '다른 일 같음', 'Preflop']] }) + '\\n\`\`\`';
   else if (text === 'Call' || text.startsWith('Call:')) reply = '[Showdown · High Card] 다 했습니다.\\n\\n\`\`\`royal\\n' + JSON.stringify({ analysis: [['결과', '다 했습니다'], ['받은 말', text]] }) + '\\n\`\`\`';
   else if (text.includes('MD')) reply = '**Iris** 시험 답입니다.\\n\\n- 첫째 줄\\n- 둘째 줄\\n\\n\`\`\`\\nls -la\\n\`\`\`';
   else if (img) reply = 'image ' + img.source.media_type + ' ' + Buffer.from(img.source.data, 'base64').length;

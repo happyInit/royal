@@ -592,7 +592,12 @@ button.ssot-total:hover { border-color: var(--muted); }
 /* The work a board's session has running in the background, and since when
    (board.ts bgEl, J-93): a quiet line with a slow dot, since nothing is asked
    of the person. */
-.bpanes .bgwork { display: flex; align-items: center; gap: 7px; margin-top: 8px; font-size: 12.5px; color: var(--muted); }
+.bpanes .bgwork { display: grid; grid-template-columns: 7px minmax(0, 1fr); column-gap: 7px; row-gap: 3px; align-items: center; margin-top: 8px; font-size: 12.5px; color: var(--muted); }
+/* A watch's last line, and its last 20 lines a press away (12-24). */
+.bpanes .bgwork > .bglast, .bpanes .bgwork > .bgtail { grid-column: 2; }
+.bpanes .bglast { color: var(--fg); cursor: pointer; font-size: 12.5px; line-height: 1.45; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bpanes .bglast.on { white-space: normal; }
+.bpanes .bgtail { margin: 2px 0 0; max-height: 220px; overflow: auto; white-space: pre-wrap; word-break: break-word; font: inherit; font-size: 12px; line-height: 1.5; color: var(--fg); background: var(--panel2); border: 1px solid var(--line); border-radius: 2px; padding: 6px 8px; }
 .bpanes .bgwork::before { content: ""; flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); animation: bgpulse 1.6s ease-in-out infinite; }
 @keyframes bgpulse { 50% { opacity: .3; } }
 @media (prefers-reduced-motion: reduce) { .bpanes .bgwork::before { animation: none; } }
@@ -723,3 +728,16 @@ button.mapend { background: none; border: 0; padding: 0; color: var(--fg); font:
 .mattext { white-space: pre-wrap; word-break: break-word; font: 12px/1.55 ui-monospace, SFMono-Regular, Menlo, monospace; max-height: 60vh; overflow: auto; background: var(--panel2); border: 1px solid var(--line); border-radius: 2px; padding: 10px 12px; margin: 0; }
 .bpanes .prompt.mat { color: var(--muted); margin-top: 4px; cursor: default; }
 .bpanes .prompt.mat .x { margin-left: 4px; }
+
+/* A side task a board handed on (12-24): the board's words, not the person's,
+   on the Iris side with the person's two buttons; on the cards, one line each. */
+.imme.imhand { align-self: stretch; max-width: none; align-items: stretch; gap: 4px; border: 1px solid var(--line); border-left: 3px solid var(--amber); border-radius: 2px; padding: 8px 10px; background: var(--panel); }
+.imhand .imbub { background: none; border: 0; border-radius: 0; padding: 0; }
+.imhand .imsub.hand { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 2px; }
+.bpanes .prompt.hand { color: var(--muted); margin-top: 4px; cursor: default; }
+.bpanes .prompt.hand.asking { color: var(--fg); }
+.bpanes .prompt.hand .x { margin-left: 4px; }
+
+/* Every code block in a report or a conversation copies whole (12-24). */
+.codebox { position: relative; }
+.codebox > .copyb { position: absolute; top: 4px; right: 4px; z-index: 1; background: var(--panel); border-color: var(--line); }

@@ -10,7 +10,7 @@ import { Boards } from './boards/boards';
 import { loadFlow } from './boards/flow';
 import { IrisChat } from './iris/chat';
 import { MapWork, type MapState } from './map/map';
-import { IRIS_INSTRUCTIONS, irisTools, slackMessage } from './iris/front';
+import { handoffMessage, IRIS_INSTRUCTIONS, irisTools, slackMessage } from './iris/front';
 import { mapToolsNoting, type MapAsked } from './iris/maptools';
 import { chosenLogins } from './logins';
 import { materialId, Materials } from './materials';
@@ -312,6 +312,8 @@ const boards = new Boards(
   // The map, read by each board's agent (J-108).
   () => mapWork,
   materials,
+  // A side task a board hands on goes to Iris, who asks the person (12-24).
+  (h) => iris.receive(handoffMessage(h)),
 );
 // Slack (J-112): the person's tag in a Slack thread goes to Iris, as a request
 // typed in its window would; the thread goes with it as material. The tokens
@@ -572,6 +574,9 @@ const handlers: Record<string, (p: Params) => unknown> = {
   },
   // Today's briefing: what the boards reported since a time (the last day when none is given).
   'boards.news': (p) => boards.reported(since(p.since)),
+  // The side tasks boards handed on (12-24): their lines in the Iris window, and its 열지 않기.
+  'boards.handoffs': () => boards.handoffList(),
+  'boards.declineHandoff': (p) => boards.decline(rowId(p.id)),
   // The model chip on a card: that board's own model and effort level.
   'boards.pick': (p) => boards.setPick(rowId(p.id), { model: optional(p.model), effort: optional(p.effort) }),
   // Slack (J-112): how it stands and what the person set, for the screen. The

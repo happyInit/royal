@@ -165,6 +165,7 @@ try {
   // and do not use up the tag's one board. Renaming is not done in such a turn.
   expect('names from a thread’s words are refused by their shape, opening nothing', `${texts().at(-1).includes('| refused: bad name (hidden), bad name (hidden), bad name (long) |')} ${opened.length}`, 'true 1');
   expect('a board is renamed only in a turn typed in the Iris window', texts().at(-1).endsWith('| rename: Royal renames a board only in a turn the person typed in this window.'), true);
+  expect('no board opens for a hand-off in a tag’s turn (12-24)', texts().at(-1).includes('| handoff: Royal opens a board for a hand-off only in a turn the person typed in this window. |'), true);
   const b = opened[0];
   const view = await call('boards.view', { id: b.id });
   expect('the tag’s board named by Iris, the rename refused', view.name, '이 이슈');
@@ -219,6 +220,17 @@ try {
   await until('a tag after the cut handed in', () => inbound.length === 4);
   expect('tags come again after the cut', inbound[3].text, '이것도');
   await until('its board', () => opened.length === 4 && dones() >= 5);
+
+  // A board opened from a tag hands on a side task (12-24): the same tool and
+  // rules, and the board opened for it carries the mark of others' text.
+  await call('boards.raise', { id: b.id, text: 'HANDOFF1 슬랙 곁가지' });
+  await until('the tag board’s side task handed to Iris', () => inbound.some((x) => x.from?.kind === 'board' && x.from.board === b.id));
+  const hand = inbound.find((x) => x.from?.kind === 'board' && x.from.board === b.id);
+  await until('Iris’s turn for it', () => texts().some((t) => t.startsWith(`board turn ${hand.from.handoff}:`)));
+  await call('iris.send', { text: `넘긴 곁가지(넘김 ${hand.from.handoff})로 새 판을 열어 주세요` });
+  await until('the board opened for it', () => opened.length === 5);
+  const hv = await call('boards.view', { id: opened[4].id });
+  expect('a board opened for a tag board’s side task carries the mark of others’ text, with no material of its own', `${hv.others} ${hv.from?.board === b.id} ${hv.material}`, 'true true null');
 
   // The tokens: in the core's memory only.
   const files = allFiles(data);

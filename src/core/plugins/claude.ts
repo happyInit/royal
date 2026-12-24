@@ -1,5 +1,6 @@
 // Claude Code (Anthropic).
 import { spawn } from 'node:child_process';
+import * as fsSync from 'node:fs';
 import { promises as fs } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -59,6 +60,68 @@ function bgTasks(list: unknown): BgTask[] {
   return (list as Record<string, unknown>[])
     .filter((t) => t && typeof t.task_id === 'string')
     .map((t) => ({ id: t.task_id as string, kind: String(t.task_type ?? ''), what: typeof t.description === 'string' ? t.description : '', since: typeof t.start_time === 'number' ? t.start_time : null }));
+}
+
+// A command left running in the background and where its output goes, as
+// Claude Code says it to the model (seen on 2.1.353, 12-24): "Command running in
+// background with ID: <id>. Output is being written to: <path>/tasks/<id>.output.
+// …". The id is the file's name, so a task said another way still reads.
+function bgOutput(text: string): { task: string; file: string } | null {
+  const m = /Output is being written to: (\/\S+?\/tasks\/([A-Za-z0-9_-]{3,64})\.output)(?=[.\s]|$)/.exec(text);
+  return m ? { task: m[2]!, file: m[1]! } : null;
+}
+
+// The last lines of a background task's output (12-24): only the file Claude
+// Code writes for that task of that conversation, a plain file in
+// <temp>/claude-<uid>/<project>/<conversation id>/tasks/<task>.output. The temp
+// folder is CLAUDE_CODE_TMPDIR when set, else /tmp on macOS and os.tmpdir()
+// elsewhere, with /claude-{uid}/ after it on Unix (code.claude.com/docs/en/env-vars,
+// CLAUDE_CODE_TMPDIR); the rest of the path as 2.1.353 names it (12-24). Its end
+// only (16 KB), terminal colours and carriage-return redraws taken out.
+const TAIL_BYTES = 16 * 1024;
+export function claudeTaskTail(t: { task: string; file: string; session: string | null; env: Record<string, string | undefined> }): string[] | null {
+  if (!t.session || !/^[A-Za-z0-9_-]{3,64}$/.test(t.task) || path.basename(t.file) !== `${t.task}.output`) return null;
+  let dir: string;
+  try {
+    dir = fsSync.realpathSync(path.dirname(t.file));
+    if (!fsSync.lstatSync(t.file).isFile()) return null;
+  } catch {
+    return null;
+  }
+  if (path.basename(dir) !== 'tasks' || path.basename(path.dirname(dir)) !== t.session) return null;
+  const own = typeof process.getuid === 'function' ? `claude-${process.getuid()}` : 'claude';
+  const tmp = t.env.CLAUDE_CODE_TMPDIR ? [t.env.CLAUDE_CODE_TMPDIR] : ['/tmp', os.tmpdir()];
+  const homes = tmp.map((r) => {
+    try {
+      return path.join(fsSync.realpathSync(r), own);
+    } catch {
+      return null;
+    }
+  });
+  // <temp>/claude-<uid>/<project>/<conversation id>/tasks: three folders under Claude Code's own.
+  if (!homes.some((h) => h && path.dirname(path.dirname(path.dirname(dir))) === h)) return null;
+  let text = '';
+  try {
+    const fd = fsSync.openSync(path.join(dir, `${t.task}.output`), fsSync.constants.O_RDONLY | (fsSync.constants.O_NOFOLLOW ?? 0));
+    try {
+      const size = fsSync.fstatSync(fd).size;
+      const n = Math.min(size, TAIL_BYTES);
+      const buf = Buffer.alloc(n);
+      fsSync.readSync(fd, buf, 0, n, size - n);
+      text = buf.toString('utf8');
+    } finally {
+      fsSync.closeSync(fd);
+    }
+  } catch {
+    return null;
+  }
+  return text
+    .replace(/\x1b\[[0-9;?]*[ -\/]*[@-~]/g, '')
+    .split('\n')
+    .map((l) => (l.split('\r').filter((x) => x.trim()).at(-1) ?? '').trim())
+    .filter(Boolean)
+    .slice(-20)
+    .map((l) => l.slice(0, 300));
 }
 
 // The plan's usage rows in a /usage answer (SDKUsageReport, marked experimental:
@@ -479,6 +542,11 @@ export class ClaudePlugin extends CliAgent implements AgentPlugin {
     return `${JSON.stringify({ type: 'control_request', request_id: `${CONTROL_ID}${id}`, request })}\n`;
   }
 
+  // What a watch the session left in the background has written last (12-24).
+  taskTail(t: { task: string; file: string; session: string | null; env: Record<string, string | undefined> }): string[] | null {
+    return claudeTaskTail(t);
+  }
+
   chatInput(msg: ChatMessage): string {
     const content: unknown[] = [];
     if (msg.text) content.push({ type: 'text', text: msg.text });
@@ -528,7 +596,8 @@ export class ClaudePlugin extends CliAgent implements AgentPlugin {
           if (b.type !== 'tool_result') return [];
           const c = b.content;
           const text = typeof c === 'string' ? c : Array.isArray(c) ? (c as { type?: string; text?: string }[]).map((x) => (x.type === 'text' ? (x.text ?? '') : `[${x.type ?? ''}]`)).join('\n') : '';
-          return [{ type: 'toolResult', id: String(b.tool_use_id ?? ''), error: b.is_error === true, text: text.slice(0, 4000) }];
+          const bg = bgOutput(text);
+          return [{ type: 'toolResult', id: String(b.tool_use_id ?? ''), error: b.is_error === true, text: text.slice(0, 4000), ...(bg ? { bg } : {}) }];
         });
       case 'result': {
         const ok = o.subtype === 'success' && o.is_error !== true;
