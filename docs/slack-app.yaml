@@ -1,5 +1,5 @@
 # A Slack app for calling Royal's Iris from a thread (Socket Mode, read only).
-# Create it at https://api.slack.com/apps: Create New App, From a manifest.
+# Create it at https://api.slack.com/apps: Create New App, Paste a manifest.
 # For a private channel, put groups:history in place of channels:history.
 display_information:
   name: Iris

@@ -56,7 +56,7 @@ tools/install-local.sh
 
 슬랙 글타래에 `@iris`를 달면 Royal이 그 글타래를 읽어 Iris에게 넘기고, Iris가 판을 엽니다. 태그와 함께 쓴 문장이 요청이고, 글타래의 나머지는 남이 쓴 자료로 표시해 넘깁니다. 슬랙에는 아무것도 쓰지 않습니다.
 
-1. api.slack.com/apps에서 From a manifest로 [docs/slack-app.yaml](docs/slack-app.yaml)을 붙여 앱을 만들고 워크스페이스에 설치합니다. 비공개 채널이면 `channels:history` 대신 `groups:history`를 씁니다.
+1. api.slack.com/apps에서 Create New App → Paste a manifest를 고르고 [docs/slack-app.yaml](docs/slack-app.yaml)을 붙여 앱을 만들고 워크스페이스에 설치합니다. 비공개 채널이면 `channels:history` 대신 `groups:history`를 씁니다.
 2. Basic Information에서 `connections:write` 권한의 앱 수준 토큰(xapp-)을 만들고, 설치하면 나오는 봇 토큰(xoxb-)을 복사합니다.
 3. 받을 채널에 봇을 초대합니다(`/invite @iris`).
 4. Royal의 로그인 → 슬랙 → 설정에 토큰 둘, 내 멤버 ID, 채널 ID를 넣습니다. 토큰은 macOS 키체인으로 암호화해 두고, 내 태그만 받습니다.
@@ -125,7 +125,7 @@ tools/install-local.sh
 
 Tag `@iris` in a Slack thread, and Royal reads the thread and hands it to Iris, who opens a board. The words that come with the tag are the request; the rest of the thread goes along marked as material other people wrote. Royal writes nothing to Slack.
 
-1. At api.slack.com/apps, create an app From a manifest with [docs/slack-app.yaml](docs/slack-app.yaml), and install it to your workspace. For a private channel, use `groups:history` in place of `channels:history`.
+1. At api.slack.com/apps, choose Create New App, then Paste a manifest, and paste [docs/slack-app.yaml](docs/slack-app.yaml); install the app to your workspace. For a private channel, use `groups:history` in place of `channels:history`.
 2. Under Basic Information, make an app-level token (xapp-) with `connections:write`, and copy the bot token (xoxb-) the install gives.
 3. Invite the bot to the channel (`/invite @iris`).
 4. In Royal, open Login, then Slack's settings, and enter the two tokens, your member ID and the channel ID. The tokens are kept encrypted with the macOS keychain, and only your own tags are taken.
