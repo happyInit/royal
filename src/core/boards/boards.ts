@@ -14,7 +14,7 @@ import { AgentChat, type Ask, chatConfigFile, type IrisState } from '../iris/cha
 import { mapToolsNoting } from '../iris/maptools';
 import type { MapReader } from '../map/agent';
 import { markedBlock, type Material, materialBlock, materialName, type Materials } from '../materials';
-import type { AgentPlugin, BgTask, ChatEvent, FoundTool, ModelPick } from '../types';
+import type { AgentPlugin, BgTask, ChatEvent, ChatMessage, FoundTool, ModelPick } from '../types';
 import { boardInstructions, type Card, type Flow, IMPACT_ROW, readCard, readHeader, type Stage, STAGES } from './flow';
 import { calledBy, cleanName, NameError, nameKey, nameWhy } from './names';
 
@@ -108,6 +108,10 @@ type HandoffRow = { id: number; board_id: number; board_name: string | null; boa
 // Background work that ended with no turn after it (the session starts one at
 // once as a rule, J-93): after this long the board is the person's.
 const QUIET_AFTER_TASKS = 15_000;
+
+// The line Royal ends each message to a board's session with while the board
+// has no name (12-24, tell): the session names it in that reply (flow.ts).
+export const NAME_ASK = '[Royal] This board has no name yet: before anything else in this reply, name it with name_board (one to three key words that say what the work is, at most 20 characters).';
 
 // A line of the briefing's 받은 보고: a board's report or its end.
 export interface BoardNews {
@@ -335,7 +339,7 @@ export class Boards {
     this.say(id, '일하는 중');
     if (h) this.handoffChanged(h);
     try {
-      await this.chat(id).send({ text: m ? withMaterial(text, m) : h ? withHandoff(text, h) : text, images: [] });
+      await this.tell(id, { text: m ? withMaterial(text, m) : h ? withHandoff(text, h) : text, images: [] });
     } catch (e) {
       this.setState(id, 'mine');
       throw e;
@@ -508,7 +512,7 @@ export class Boards {
     this.kept.delete(id);
     this.setState(id, 'going');
     // The stage goes with the words, so the session answers at it (J-82).
-    await this.chat(id).send({ text: `Raise${b.stage ? ` · ${b.stage}` : ''}: ${t}`.trimEnd(), images });
+    await this.tell(id, { text: `Raise${b.stage ? ` · ${b.stage}` : ''}: ${t}`.trimEnd(), images });
     return this.board(this.row(id));
   }
 
@@ -544,7 +548,7 @@ export class Boards {
     if (b.stage === 'Showdown') this.end(id, 'done');
     else {
       this.setState(id, 'going');
-      await this.chat(id).send({ text: said, images });
+      await this.tell(id, { text: said, images });
     }
     return this.board(this.row(id));
   }
@@ -726,6 +730,20 @@ export class Boards {
     if (b.state === 'done' || b.state === 'folded') throw new Error('the board has ended');
     if (this.chats.get(id)?.isBusy()) throw new Error('the board is working');
     return b;
+  }
+
+  // A message to the board's session: the request, a Raise or a Call. While
+  // the board has no name it ends with NAME_ASK, and the window shows it
+  // without (12-24, user 16:20 via planning: "판 이름 핵심 낱말로 나오는지
+  // 확인해줘"). Left to the instructions alone, board 13, a long conversation
+  // going on, answered two Raises and named nothing. The session names it;
+  // Royal keeps the time. Once named, never unnamed (takeName), so it stops.
+  private async tell(id: number, msg: ChatMessage): Promise<void> {
+    if (this.row(id).name !== null) {
+      await this.chat(id).send(msg);
+      return;
+    }
+    await this.chat(id).send({ ...msg, text: `${msg.text}\n\n${NAME_ASK}` }, { shown: msg.text });
   }
 
   private record(id: number, kind: string, text: string): void {

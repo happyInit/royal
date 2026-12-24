@@ -42,10 +42,14 @@ export function boardInstructions(flow: Flow, name: string | null = null): strin
     'This conversation is one board in Royal: one piece of work, from the request to its end, in this one conversation.',
     // 12-24 (user 10:54 via planning: "제목보다 뭔가 핵심단어로 하는건 어렵나?"): a
     // board the person opened from 새 작업 has no name; its session names it,
-    // since it reads the work (Royal checks the shape only, names.ts).
+    // since it reads the work (Royal checks the shape only, names.ts). When is
+    // Royal's (user 16:20 via planning: "판 이름 핵심 낱말로 나오는지 확인해줘"):
+    // its messages ask while there is no name (NAME_ASK, boards.ts tell). Told
+    // "in your first reply", a conversation that went on from before naming
+    // (board 13, two Raises answered in the new app) had that reply behind it.
     ...(name === null
       ? [
-          "This board had no name when this conversation started. In your first reply, before anything else, name it with name_board: one to three key words that say what the work is (for example the service or thing, and what is done to it), at most 20 characters, in the person's language, keeping service and tool names as they are. Not a sentence. If Royal refuses a name, it says why: choose other words. Once the board has a name, name_board refuses, and that is fine: only the person renames it.",
+          "This board had no name when this session started. While it has none, Royal ends each message to you with a line that asks for one: then, before anything else in that reply, name it with name_board: one to three key words that say what the work is (for example the service or thing, and what is done to it), at most 20 characters, in the person's language, keeping service and tool names as they are. Not a sentence. If Royal refuses a name, it says why: choose other words. Once the board has a name, Royal stops asking and name_board refuses, and that is fine: only the person renames it.",
         ]
       : []),
     // J-115 (12-24, user 14:44 via planning: "응 그렇게 정하고 적어줘"): a

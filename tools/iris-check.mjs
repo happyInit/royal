@@ -265,7 +265,7 @@ try {
   const bmcp = JSON.parse(readFileSync(bs.args[bs.args.indexOf('--mcp-config') + 1], 'utf8')).mcpServers.royal.env.ROYAL_TOOLS;
   expect('a board has the map’s tools, allowed without asking, and its own tools', `${bmcp} ${bs.args[bs.args.indexOf('--allowedTools') + 1]} ${bs.args.includes('--tools')}`, 'map_find,map_item,name_board,hand_to_iris mcp__royal__map_find,mcp__royal__map_item,mcp__royal__name_board,mcp__royal__hand_to_iris false');
   // Named by Iris as it opened (12-24): not asked to name itself.
-  expect('a board Iris named is not asked to name itself', bnote.includes('had no name when this conversation started'), false);
+  expect('a board Iris named is not asked to name itself', bnote.includes('had no name when this session started'), false);
   expect('a board is told to ask the map first for what connects', bnote.includes("ask Royal's map first (map_find, then map_item)"), true);
   expect(
     'a board is told, for a change, to read the map before the plan and name what may be affected',
@@ -359,16 +359,23 @@ try {
   expect('the request waits on the board', (await call('boards.view', { id: t.id })).asks.length, 1);
   await until('Iris says the board waits for an approval', () => news().some((n) => n.id === t.id && n.text === '허락을 기다립니다 · Bash'));
   expect('a board’s server serves the approval tool, its own naming and hand-off and the map’s, no board tools', readFileSync(join(rec, 'tools'), 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((x) => !x.front).at(-1)?.tools.join(','), 'ask,name_board,hand_to_iris,map_find,map_item');
-  // A board the person opened has no name: told so, its session names it first in its first reply (12-24).
+  // A board the person opened has no name: told so, and Royal's message asks for one; its session names it first (12-24).
   const tstart = starts().find((x) => x.args.includes('--mcp-config') && x.args[x.args.indexOf('--mcp-config') + 1].endsWith(`b${t.id}-mcp.json`));
-  expect('a board the person opened is asked to name itself first', (tstart?.args[tstart.args.indexOf('--append-system-prompt') + 1] ?? '').includes('had no name when this conversation started'), true);
+  expect('a board the person opened is asked to name itself first', (tstart?.args[tstart.args.indexOf('--append-system-prompt') + 1] ?? '').includes('had no name when this session started'), true);
   const named = () => readFileSync(join(rec, 'named'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
   expect('its session named it before the work', `${(await call('boards.view', { id: t.id })).name} ${named().at(-1)?.text}`, `TOUCH This board is now called "TOUCH". Royal calls this session "판 · TOUCH" from now on: where the folder's instructions keep this session's name (a session board, for one), use that name.`);
+  // The line Royal ends a message with while the board has no name (12-24 16:20):
+  // the session reads it, the window shows the person's words only.
+  const saidOf = (pid) => readFileSync(join(rec, 'said'), 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((x) => x.pid === pid);
+  const ASKED = '\n\n[Royal] This board has no name yet: before anything else in this reply, name it with name_board (';
+  expect('its request went with Royal’s line asking for a name', saidOf(tstart.pid)[0]?.text.startsWith(`TOUCH${ASKED}`), true);
+  expect('the window shows the request without it', (await call('boards.view', { id: t.id })).log.find((e) => e.me)?.text, 'TOUCH');
   await call('boards.answer', { id: t.id, ask: boardAsks[0].ask.id, allow: true });
   await until('the reply after allowing', () => reports(t.id) === 1);
   expect('allowed: the call ran as asked', btext(t.id), 'done');
   await call('boards.raise', { id: t.id, text: 'TOUCH' });
   await until('the second approval request', () => boardAsks.length === 2);
+  expect('named: the next message asks no more', saidOf(tstart.pid).at(-1)?.text.includes('[Royal]'), false);
   await call('boards.answer', { id: t.id, ask: boardAsks[1].ask.id, allow: false });
   await until('the reply after denying', () => reports(t.id) === 2);
   expect('denied: the call did not run', btext(t.id), 'denied');
@@ -415,6 +422,21 @@ try {
   expect('out of the archive once its name is free', (await call('boards.unarchive', { id: bid })).archivedAt, null);
 
   await call('boards.press', { id: t.id, button: 'fold' });
+
+  // A board that answered and named nothing (12-24 16:20; board 13 did so in a
+  // long conversation): Royal's next message asks again, and none once named.
+  const nn = await call('boards.open', { task: 'NONAME 이름 없이 간 판' });
+  await until('the reply that names nothing', () => reports(nn.id) === 1);
+  expect('it answered with no name', (await call('boards.view', { id: nn.id })).name, null);
+  await call('boards.raise', { id: nn.id, text: '두 번째 말' });
+  await until('the reply to the next message', () => reports(nn.id) === 2);
+  const nstart = starts().find((x) => x.args.includes('--mcp-config') && x.args[x.args.indexOf('--mcp-config') + 1].endsWith(`b${nn.id}-mcp.json`));
+  expect('each message asked while it had none, and the next reply named it', `${saidOf(nstart.pid).map((x) => x.text.includes(ASKED)).join(' ')} ${(await call('boards.view', { id: nn.id })).name}`, 'true true 두 번째');
+  await call('boards.raise', { id: nn.id, text: '세 번째 말' });
+  await until('the reply after it was named', () => reports(nn.id) === 3);
+  expect('named: Royal asks no more', saidOf(nstart.pid).at(-1)?.text, 'Raise: 세 번째 말');
+  expect('the window shows the person’s words only', (await call('boards.view', { id: nn.id })).log.filter((e) => e.me).map((e) => e.text).join(' / '), 'NONAME 이름 없이 간 판 / Raise: 두 번째 말 / Raise: 세 번째 말');
+  await call('boards.press', { id: nn.id, button: 'fold' });
 
   // A server neither chosen nor seen before turns up in a board's conversation:
   // its screen says so, the process ends after the reply, and the next message

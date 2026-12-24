@@ -17,7 +17,8 @@
 //   when Royal says another board has the name); for a Slack tag it first tries
 //   names a thread's words could make (a line break, an invisible letter, too
 //   long). RENAME <number> <name> renames a board. A board with no name names
-//   itself in its first reply (each try in rec/named); NAMEAGAIN <name> tries again.
+//   itself in the reply to a message that ends with Royal's line asking for one
+//   (each try in rec/named), not with NONAME; NAMEAGAIN <name> tries again.
 //   Side tasks (12-24): a board told HANDOFF hands Iris four (the fourth
 //   refused) and one empty, HANDOFF1 one; Iris given a [Board] message tries to
 //   open it, to rename and to close it in that turn (each refused); the
@@ -115,9 +116,11 @@ async function openNamed(input) {
 }
 // A front desk (Iris): started with none of the agent's own tools.
 const front = a.includes('--tools') && a[a.indexOf('--tools') + 1] === '';
-// A board told it has no name yet names itself in its first reply (12-24).
-const told = a.includes('--append-system-prompt') ? a[a.indexOf('--append-system-prompt') + 1] : '';
-let unnamed = !front && told.includes('had no name when this conversation started');
+// A board with no name (12-24): Royal ends each message with a line that asks
+// for one, and it names the board in that reply, reading the message without
+// the line; not when the message says NONAME (a session that goes on without
+// naming it, as board 13 did). Each message is noted whole in rec/said.
+const NAME_ASK = '\\n\\n[Royal] This board has no name yet';
 if (fs.existsSync(rec + '/needles')) {
   const needles = JSON.parse(fs.readFileSync(rec + '/needles', 'utf8'));
   const hits = [...Object.values(process.env), ...a].filter((v) => typeof v === 'string' && needles.some((n) => v.includes(n))).length;
@@ -224,9 +227,11 @@ rl.createInterface({ input: process.stdin }).on('line', async (line) => {
     return;
   }
   const m = msg.message;
-  const text = (m.content.find((c) => c.type === 'text') || {}).text || '';
+  const whole = (m.content.find((c) => c.type === 'text') || {}).text || '';
+  const cut = whole.indexOf(NAME_ASK);
+  const text = cut < 0 ? whole : whole.slice(0, cut);
   const img = m.content.find((c) => c.type === 'image');
-  fs.appendFileSync(rec + '/said', JSON.stringify({ pid: process.pid, front, text }) + '\\n');
+  fs.appendFileSync(rec + '/said', JSON.stringify({ pid: process.pid, front, text: whole }) + '\\n');
   out({ type: 'system', subtype: 'init', session_id: session, model: 'test-model', slash_commands: ['compact', 'usage', 'review'] });
   let reply;
   // /usage typed in the conversation: the plan's usage as the agent reports it (no model runs).
@@ -236,16 +241,17 @@ rl.createInterface({ input: process.stdin }).on('line', async (line) => {
     out({ type: 'result', subtype: 'success', is_error: false, total_cost_usd: 0 });
     return;
   }
-  if (unnamed) {
-    unnamed = false;
-    let name = nameFor(text);
+  if (cut >= 0 && !text.includes('NONAME')) {
+    // The name from the person's words, not from Raise's or Call's own.
+    const words = text.replace(/^(?:Raise(?: · [A-Za-z]+)?|Call)(?:: |$)/, '');
+    let name = nameFor(words);
     for (let i = 0; i < OTHER.length; i++) {
       out({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'tn' + i, name: 'mcp__royal__name_board', input: { name } }] } });
       const r = await mcpCall('name_board', { name });
       out({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'tn' + i, is_error: !!r.isError, content: r.text || r.error }] } });
       fs.appendFileSync(rec + '/named', JSON.stringify({ pid: process.pid, name, text: r.text || r.error }) + '\\n');
       if (!taken(r)) break;
-      name = nameFor(text).slice(0, 16) + ' ' + OTHER[i];
+      name = nameFor(words).slice(0, 16) + ' ' + OTHER[i];
     }
   }
   if (text.includes('SLOWDEAF')) await new Promise((r) => setTimeout(r, 30000));

@@ -257,19 +257,23 @@ export class AgentChat {
   }
 
   // Sends a message, starting the conversation's process when none runs. One
-  // from elsewhere (origin) goes on the log with where it came from and the
-  // words the window shows, and the window is told (it did not send it).
+  // from elsewhere (origin.from) goes on the log with where it came from and
+  // the words the window shows, and the window is told (it did not send it).
+  // The person's own shows origin.shown when given: a board's message without
+  // the line Royal ends it with for the session (boards.ts tell, 12-24).
   // While a turn is under way, or one is being handed in or starting, the
   // message waits for it and goes in order after (12-24): a turn's origin is
   // never changed under it. Else the person's word in the middle of a board's
   // hand-off turn would let that turn open a board (front.ts).
-  async send(msg: ChatMessage, origin?: Omit<Inbound, 'msg'>): Promise<IrisState> {
+  async send(msg: ChatMessage, origin?: { from?: ChatFrom | null; shown?: string }): Promise<IrisState> {
     if (!msg.text.trim() && !msg.images.length) throw new Error('empty message');
+    const from = origin?.from ?? null;
+    const shown = origin?.shown ?? msg.text;
     if (this.busy || this.delivering || this.starting) {
-      this.inbox.push({ msg, from: origin?.from ?? null, shown: origin?.shown ?? msg.text });
+      this.inbox.push({ msg, from, shown });
       return this.state();
     }
-    return this.deliver(msg, origin?.from ?? null, origin?.shown ?? msg.text);
+    return this.deliver(msg, from, shown);
   }
 
   private async deliver(msg: ChatMessage, from: ChatFrom | null, shown: string): Promise<IrisState> {
@@ -292,7 +296,7 @@ export class AgentChat {
       const entry = { at, me: true as const, text: shown, images: 0, from };
       this.log.push(entry);
       this.emit(`${this.who.events}.inbound`, entry);
-    } else this.log.push({ at, me: true, text: msg.text, images: msg.images.length });
+    } else this.log.push({ at, me: true, text: shown, images: msg.images.length });
     this.proc!.stdin!.write(agent.chatInput!(msg));
     this.changed();
     return this.state();
