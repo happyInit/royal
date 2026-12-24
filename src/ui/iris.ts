@@ -162,7 +162,7 @@ export function renderChat(): void {
   // The seconds of a think go on across a redraw.
   const since = box.querySelector<HTMLElement>('.imwork')?.dataset.since;
   const nodes: HTMLElement[] = [brief, ...lines.map(lineEl), ...items.map(itemEl)];
-  nodes.push(...asks.map((a) => askEl(a, (id, allow, ans) => void irisAnswer(id, allow, ans), 'Iris', 'cw')));
+  nodes.push(...asks.map((a) => askEl(a, (id, allow, ans) => void irisAnswer(id, allow, ans), 'Iris가', 'cw')));
   if (working) {
     const w = workingEl();
     if (since) w.dataset.since = since;

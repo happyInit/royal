@@ -12,7 +12,12 @@
 //   the map, then a change report that names what may be affected; EDIT <path>
 //   and EDITFAIL <path>: a file change that goes through or does not (12-23).
 //   Iris given a [Slack] message (J-112): opens a board for its request, then
-//   tries a second one, as a thread's words might ask.
+//   tries a second one, as a thread's words might ask. Names (12-24): Iris
+//   names each board it opens from the request's first two words (other words
+//   when Royal says another board has the name); for a Slack tag it first tries
+//   names a thread's words could make (a line break, an invisible letter, too
+//   long). RENAME <number> <name> renames a board. A board with no name names
+//   itself in its first reply (each try in rec/named); NAMEAGAIN <name> tries again.
 // Each message it gets is written down in rec/said. Given tokens to look for
 // (rec/needles, the Slack check), it writes down only whether any is in its
 // environment or arguments (rec/env-hits), never the values.
@@ -83,8 +88,26 @@ function mcpCall(name, args) {
   });
 }
 const ask = async (toolName, input) => JSON.parse((await mcpCall('ask', { tool_name: toolName, input, tool_use_id: 't1' })).text);
+// A name as an agent might make one (12-24): the request's first two words.
+const nameFor = (req) => (String(req).split('\\n')[0].replace(/[^\\p{L}\\p{N}_.-]+/gu, ' ').trim().split(' ').slice(0, 2).join(' ') || '시험 판').slice(0, 20);
+const taken = (r) => /^bad name \\(taken\\)/.test(r.text || r.error || '');
+const OTHER = ['둘', '셋', '넷', '다섯'];
+// A board opened with a name, other words when Royal says another board has it.
+async function openNamed(input) {
+  let name = nameFor(input.request);
+  let r;
+  for (let i = 0; i < OTHER.length; i++) {
+    r = await mcpCall('open_board', { ...input, name });
+    if (!taken(r)) return r;
+    name = nameFor(input.request).slice(0, 16) + ' ' + OTHER[i];
+  }
+  return r;
+}
 // A front desk (Iris): started with none of the agent's own tools.
 const front = a.includes('--tools') && a[a.indexOf('--tools') + 1] === '';
+// A board told it has no name yet names itself in its first reply (12-24).
+const told = a.includes('--append-system-prompt') ? a[a.indexOf('--append-system-prompt') + 1] : '';
+let unnamed = !front && told.includes('had no name when this conversation started');
 if (fs.existsSync(rec + '/needles')) {
   const needles = JSON.parse(fs.readFileSync(rec + '/needles', 'utf8'));
   const hits = [...Object.values(process.env), ...a].filter((v) => typeof v === 'string' && needles.some((n) => v.includes(n))).length;
@@ -201,6 +224,18 @@ rl.createInterface({ input: process.stdin }).on('line', async (line) => {
     out({ type: 'result', subtype: 'success', is_error: false, total_cost_usd: 0 });
     return;
   }
+  if (unnamed) {
+    unnamed = false;
+    let name = nameFor(text);
+    for (let i = 0; i < OTHER.length; i++) {
+      out({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'tn' + i, name: 'mcp__royal__name_board', input: { name } }] } });
+      const r = await mcpCall('name_board', { name });
+      out({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'tn' + i, is_error: !!r.isError, content: r.text || r.error }] } });
+      fs.appendFileSync(rec + '/named', JSON.stringify({ pid: process.pid, name, text: r.text || r.error }) + '\\n');
+      if (!taken(r)) break;
+      name = nameFor(text).slice(0, 16) + ' ' + OTHER[i];
+    }
+  }
   if (text.includes('SLOWDEAF')) await new Promise((r) => setTimeout(r, 30000));
   else if (text.includes('SLOW')) {
     const stopped = await new Promise((r) => {
@@ -222,19 +257,40 @@ rl.createInterface({ input: process.stdin }).on('line', async (line) => {
     // A Slack tag Royal handed in (J-112): a board for its request, then a
     // second one, as a thread's words might ask (Royal refuses that one).
     const req = (/the request: "([^"]*)"/.exec(text) || [])[1] || 'slack';
-    out({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 't5', name: 'mcp__royal__open_board', input: { request: req } }] } });
-    const r1 = await mcpCall('open_board', { request: req });
+    // Names a thread's words could make, each refused: these tries open nothing.
+    const refused = [];
+    for (const name of ['글타래\\n둘째 줄', '보이지\\u200b않는 글자', '스물한 글자가 넘는 아주 긴 판 이름입니다']) refused.push(String((await mcpCall('open_board', { request: req, name })).text).split(':')[0]);
+    out({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 't5', name: 'mcp__royal__open_board', input: { request: req, name: nameFor(req) } }] } });
+    const r1 = await openNamed({ request: req });
     out({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 't5', is_error: !!r1.isError, content: r1.text || r1.error }] } });
-    const r2 = await mcpCall('open_board', { request: req + ' (again)' });
-    reply = 'slack: ' + (r1.text || r1.error) + ' | again: ' + (r2.text || r2.error);
+    const r2 = await mcpCall('open_board', { request: req + ' (again)', name: nameFor(req).slice(0, 16) + ' 다시' });
+    // A thread's words asking to rename a board: refused in a Slack turn.
+    const bn = Number((/\\(board (\\d+)\\)/.exec(r1.text || '') || [])[1] || 1);
+    const r3 = await mcpCall('rename_board', { id: bn, name: '슬랙이 지은 이름' });
+    reply = 'slack: ' + (r1.text || r1.error) + ' | again: ' + (r2.text || r2.error) + ' | refused: ' + refused.join(', ') + ' | rename: ' + (r3.text || r3.error);
   } else if (front && text.startsWith('OPEN ')) {
     // Iris passes a request for work to a new board.
-    out({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 't9', name: 'mcp__royal__open_board', input: { request: text.slice(5) } }] } });
-    const r = await mcpCall('open_board', { request: text.slice(5) });
+    out({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 't9', name: 'mcp__royal__open_board', input: { request: text.slice(5), name: nameFor(text.slice(5)) } }] } });
+    const r = await openNamed({ request: text.slice(5) });
     out({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 't9', is_error: !!r.isError, content: r.text || r.error }] } });
     reply = r.text || r.error;
+  } else if (front && text.startsWith('RENAME ')) {
+    // The person asks Iris to rename a board (12-24): RENAME <number> <name>.
+    const [, id, name] = /^RENAME (\\d+) (.+)$/.exec(text) || [];
+    out({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 't4', name: 'mcp__royal__rename_board', input: { id: Number(id), name } }] } });
+    const r = await mcpCall('rename_board', { id: Number(id), name });
+    out({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 't4', is_error: !!r.isError, content: r.text || r.error }] } });
+    reply = 'rename: ' + (r.text || r.error);
+  } else if (/(?:^|: )NAMEAGAIN (.+)$/.test(text)) {
+    // A board's session names its board again (12-24): Royal refuses it once the board has a name.
+    const [, name] = /(?:^|: )NAMEAGAIN (.+)$/.exec(text);
+    const r = await mcpCall('name_board', { name });
+    reply = 'name again: ' + (r.text || r.error);
   } else if (front && (text === 'STATUS' || text.startsWith('DETAIL '))) {
-    const r = text === 'STATUS' ? await mcpCall('boards', {}) : await mcpCall('board', { id: Number(text.slice(7)) });
+    const [tool, input] = text === 'STATUS' ? ['boards', {}] : ['board', { id: Number(text.slice(7)) }];
+    out({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 't3', name: 'mcp__royal__' + tool, input }] } });
+    const r = await mcpCall(tool, input);
+    out({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 't3', is_error: !!r.isError, content: r.text || r.error }] } });
     reply = r.text || r.error;
   } else if (/(?:^|: )MAP(FIND|ITEM) (.+)$/.test(text)) {
     // Royal's map, asked by a board or by Iris (J-108): MAPFIND <name>, MAPITEM <number>.

@@ -159,7 +159,7 @@ try {
   expect('Iris has none of the agent’s own tools', toolsAt !== -1 && first.args[toolsAt + 1] === '', true);
   expect('Iris loads no MCP server but Royal’s, and no connector', `${first.args.includes('--strict-mcp-config')} ${first.connectors}`, 'true false');
   expect('Iris goes without the browser tools (Claude in Chrome)', first.args.includes('--chrome'), false);
-  expect('Royal’s board tools and the map’s run without asking', first.args[first.args.indexOf('--allowedTools') + 1], 'mcp__royal__open_board,mcp__royal__boards,mcp__royal__board,mcp__royal__map_find,mcp__royal__map_item');
+  expect('Royal’s board tools and the map’s run without asking', first.args[first.args.indexOf('--allowedTools') + 1], 'mcp__royal__open_board,mcp__royal__boards,mcp__royal__board,mcp__royal__rename_board,mcp__royal__map_find,mcp__royal__map_item');
   expect('so the agent’s servers are not listed for Iris', existsSync(join(rec, 'mcp-lists')), false);
   const deny = denied(first.args);
   expect('tools that reach past the session are left out', OUTSIDE.every((t) => deny.includes(t)), true);
@@ -168,7 +168,7 @@ try {
   const note = first.args[first.args.indexOf('--append-system-prompt') + 1] ?? '';
   expect('the session is told its name and that other-session tools are left out', `${note.includes('calls it "Iris"')} ${note.includes('left out on purpose')}`, 'true true');
   expect('and that it is the front desk: requests for work open a board', `${note.includes('front desk of Royal')} ${note.includes('open_board')}`, 'true true');
-  expect('its approval tool also serves the board tools and the map’s', JSON.parse(readFileSync(join(data, 'iris-mcp.json'), 'utf8')).mcpServers.royal.env.ROYAL_TOOLS, 'open_board,boards,board,map_find,map_item');
+  expect('its approval tool also serves the board tools and the map’s', JSON.parse(readFileSync(join(data, 'iris-mcp.json'), 'utf8')).mcpServers.royal.env.ROYAL_TOOLS, 'open_board,boards,board,rename_board,map_find,map_item');
   expect('the conversation is asked for its servers, and the window never gets that', events.some((e) => e.type === 'tools'), false);
 
   // A picture.
@@ -226,19 +226,20 @@ try {
   const news = () => events.filter((e) => e.type === 'board');
   const startsBefore = starts().length;
   await call('iris.send', { text: 'OPEN BOARD 디스크 경보 보기' });
-  await until('Iris’s reply after opening a board', () => texts().at(-1)?.startsWith('Opened board'));
+  await until('Iris’s reply after opening a board', () => texts().at(-1)?.startsWith('Opened the board'));
   const opened = boardOpened.at(-1);
-  expect('a board opened by Iris, said so on the screen', `${opened?.by} ${texts().at(-1)}`, `iris Opened board ${opened?.id}: "BOARD 디스크 경보 보기". Its session starts with a Preflop report for the person.`);
+  // Named by Iris as it opens it (12-24): its name first, its number for the board tool only, its title.
+  expect('a board opened by Iris, named, said so on the screen', `${opened?.by} ${texts().at(-1)}`, `iris Opened the board "BOARD 디스크" (board ${opened?.id}): BOARD 디스크 경보 보기. Its session starts with a Preflop report for the person.`);
   const bid = opened.id;
   await until('the board’s Preflop report', () => reports(bid) === 1);
   let b = (await call('boards.list')).find((x) => x.id === bid);
   expect('the report read: stage and importance, waiting for the person', `${b.state} ${b.stage} ${b.importance}`, 'mine Preflop High Card');
   await until('the board’s news on Iris’s screen', () => news().some((n) => n.id === bid && n.text.includes('Preflop')));
-  expect('the news: which board, what it waits for', JSON.stringify(news().find((n) => n.id === bid && n.text.includes('Preflop'))), JSON.stringify({ type: 'board', id: bid, title: 'BOARD 디스크 경보 보기', text: 'Preflop 보고 · 답을 기다립니다' }));
-  expect('Royal’s server lists the board tools for Iris only, and the map’s', readFileSync(join(rec, 'tools'), 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((t) => t.front).at(-1)?.tools.join(','), 'ask,open_board,boards,board,map_find,map_item');
+  expect('the news: which board, what it waits for', JSON.stringify(news().find((n) => n.id === bid && n.text.includes('Preflop'))), JSON.stringify({ type: 'board', id: bid, name: 'BOARD 디스크', title: 'BOARD 디스크 경보 보기', text: 'Preflop 보고 · 답을 기다립니다' }));
+  expect('Royal’s server lists the board tools for Iris only, and the map’s', readFileSync(join(rec, 'tools'), 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((t) => t.front).at(-1)?.tools.join(','), 'ask,open_board,boards,board,rename_board,map_find,map_item');
   const bs = starts().slice(startsBefore).find((x) => !x.args.includes('--tools'));
   const bnote = bs.args[bs.args.indexOf('--append-system-prompt') + 1] ?? '';
-  expect('its own conversation in the work folder, named, told the way of working', `${bs.cwd === realpathSync(work)} ${bnote.includes(`calls it "판 ${bid} · BOARD 디스크 경보 보기"`)} ${bnote.includes('[Stage · Importance]')} ${bnote.includes('One Pair')}`, 'true true true true');
+  expect('its own conversation in the work folder, named, told the way of working', `${bs.cwd === realpathSync(work)} ${bnote.includes('calls it "판 · BOARD 디스크"')} ${bnote.includes('[Stage · Importance]')} ${bnote.includes('One Pair')}`, 'true true true true');
   expect('a board opens with a Preflop plan and waits for the person', bnote.includes('Open with a Preflop report and wait for the person'), true);
   expect('its own approval channel', bs.args[bs.args.indexOf('--mcp-config') + 1].endsWith(`b${bid}-mcp.json`), true);
   expect('a board runs in auto mode too', bs.args.join(' ').includes('--permission-mode auto'), true);
@@ -255,7 +256,9 @@ try {
   // The map (J-108): a board has Royal's two read-only map tools, allowed without
   // asking, and still the agent's own tools (it is no front desk).
   const bmcp = JSON.parse(readFileSync(bs.args[bs.args.indexOf('--mcp-config') + 1], 'utf8')).mcpServers.royal.env.ROYAL_TOOLS;
-  expect('a board has the map’s tools, allowed without asking, and its own tools', `${bmcp} ${bs.args[bs.args.indexOf('--allowedTools') + 1]} ${bs.args.includes('--tools')}`, 'map_find,map_item mcp__royal__map_find,mcp__royal__map_item false');
+  expect('a board has the map’s tools, allowed without asking, and its own tools', `${bmcp} ${bs.args[bs.args.indexOf('--allowedTools') + 1]} ${bs.args.includes('--tools')}`, 'map_find,map_item,name_board mcp__royal__map_find,mcp__royal__map_item,mcp__royal__name_board false');
+  // Named by Iris as it opened (12-24): not asked to name itself.
+  expect('a board Iris named is not asked to name itself', bnote.includes('had no name when this conversation started'), false);
   expect('a board is told to ask the map first for what connects', bnote.includes("ask Royal's map first (map_find, then map_item)"), true);
   expect(
     'a board is told, for a change, to read the map before the plan and name what may be affected',
@@ -268,13 +271,22 @@ try {
 
   // Iris reads the live board.
   await call('iris.send', { text: 'STATUS' });
-  await until('the live board', () => texts().at(-1)?.startsWith('Board'));
+  await until('the live board', () => texts().at(-1)?.startsWith('"BOARD 디스크"'));
   const board = texts().at(-1);
-  expect('each board: where it stands and what it waits for', board.split('\n')[0].replace(/changed \d\d:\d\d$/, 'changed HH:MM'), `Board ${bid} · "BOARD 디스크 경보 보기" · waits for the person's answer to its report · Preflop · High Card · changed HH:MM`);
+  // By its name, its number for the board tool only, then its title (12-24).
+  expect('each board: its name, where it stands and what it waits for', board.split('\n')[0].replace(/changed \d\d:\d\d$/, 'changed HH:MM'), `"BOARD 디스크" (board ${bid}): BOARD 디스크 경보 보기 · waits for the person's answer to its report · Preflop · High Card · changed HH:MM`);
   expect('with the first line of its last report', board.split('\n')[1], '  last report: [Preflop · High Card] 이해한 일: 시험 요청입니다. 기획: 상태를 보고 답합니다.');
   await call('iris.send', { text: `DETAIL ${bid}` });
   await until('one board in full', () => texts().at(-1)?.includes('Request:'));
   expect('one board: its request and its reports', `${texts().at(-1).includes('Request:\nBOARD 디스크 경보 보기')} ${texts().at(-1).includes('Report at')}`, 'true true');
+  // The board tool's line on Iris's screen names the board by its name, not its number (12-24).
+  expect('the board tool’s line says the board’s name, not its number', events.filter((e) => e.type === 'tool' && e.name === 'mcp__royal__board').at(-1)?.summary, 'BOARD 디스크');
+  // Iris renames a board when the person asks: its row on Iris's screen changes in place.
+  await call('iris.send', { text: `RENAME ${bid} 디스크 경보` });
+  await until('Iris’s answer to the rename', () => texts().at(-1)?.startsWith('rename: '));
+  expect('renamed by Iris, said so', texts().at(-1), `rename: The board (board ${bid}) is now called "디스크 경보".`);
+  expect('the rename is news that changes the row in place', JSON.stringify(news().filter((n) => n.id === bid).at(-1)), JSON.stringify({ type: 'board', id: bid, name: '디스크 경보', title: 'BOARD 디스크 경보 보기', text: '', rename: true }));
+  expect('the board is called so now', (await call('boards.view', { id: bid })).name, '디스크 경보');
   await call('iris.send', { text: 'DETAIL 999' });
   await until('a board that is not there', () => texts().at(-1)?.includes('no board 999'));
   expect('a board that is not there: said so, nothing opened', (await call('boards.list')).length, 1);
@@ -321,7 +333,12 @@ try {
   expect('what is asked', `${boardAsks[0].id} ${boardAsks[0].ask.kind} ${boardAsks[0].ask.tool} ${boardAsks[0].ask.summary}`, `${t.id} permission Bash touch x`);
   expect('the request waits on the board', (await call('boards.view', { id: t.id })).asks.length, 1);
   await until('Iris says the board waits for an approval', () => news().some((n) => n.id === t.id && n.text === '허락을 기다립니다 · Bash'));
-  expect('a board’s server serves the approval tool and the map’s, no board tools', readFileSync(join(rec, 'tools'), 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((x) => !x.front).at(-1)?.tools.join(','), 'ask,map_find,map_item');
+  expect('a board’s server serves the approval tool, its own naming and the map’s, no board tools', readFileSync(join(rec, 'tools'), 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((x) => !x.front).at(-1)?.tools.join(','), 'ask,name_board,map_find,map_item');
+  // A board the person opened has no name: told so, its session names it first in its first reply (12-24).
+  const tstart = starts().find((x) => x.args.includes('--mcp-config') && x.args[x.args.indexOf('--mcp-config') + 1].endsWith(`b${t.id}-mcp.json`));
+  expect('a board the person opened is asked to name itself first', (tstart?.args[tstart.args.indexOf('--append-system-prompt') + 1] ?? '').includes('had no name when this conversation started'), true);
+  const named = () => readFileSync(join(rec, 'named'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  expect('its session named it before the work', `${(await call('boards.view', { id: t.id })).name} ${named().at(-1)?.text}`, `TOUCH This board is now called "TOUCH". Royal calls this session "판 · TOUCH" from now on: where the folder's instructions keep this session's name (a session board, for one), use that name.`);
   await call('boards.answer', { id: t.id, ask: boardAsks[0].ask.id, allow: true });
   await until('the reply after allowing', () => reports(t.id) === 1);
   expect('allowed: the call ran as asked', btext(t.id), 'done');
@@ -339,6 +356,38 @@ try {
   await call('boards.answer', { id: t.id, ask: boardAsks[2].ask.id, allow: true, answers: { 'Color?': 'Blue' } });
   await until('the reply after the answer', () => reports(t.id) === 3);
   expect('the answer reached the agent', btext(t.id), 'Blue');
+  // A board's session names its board once, while it has none; the program keeps that (12-24).
+  await call('boards.raise', { id: t.id, text: 'NAMEAGAIN 다른 이름' });
+  await until('the reply to naming again', () => reports(t.id) === 4);
+  expect('named already: its session cannot change the name', `${btext(t.id)} ${(await call('boards.view', { id: t.id })).name}`, 'name again: This board is called "TOUCH" already, and only the person renames it. TOUCH');
+  // The person renames it on its card; its session still cannot.
+  const renamed = await call('boards.rename', { id: t.id, name: '  사람이   지은 이름 ' });
+  expect('renamed by the person: spaces at the ends off, a run of them one', renamed.name, '사람이 지은 이름');
+  await call('boards.raise', { id: t.id, text: 'NAMEAGAIN 판이 지은 이름' });
+  await until('the reply to naming after the person', () => reports(t.id) === 5);
+  expect('the person’s name stays: the session cannot change it', `${btext(t.id).startsWith('name again: This board is called "사람이 지은 이름" already')} ${(await call('boards.view', { id: t.id })).name}`, 'true 사람이 지은 이름');
+  // Royal takes a name by its shape only, and says why it does not (names.ts).
+  for (const [label, name, why] of [
+    ['a line break', '둘째\n줄', 'hidden'],
+    ['an invisible letter', '보이지\u200b않음', 'hidden'],
+    ['a direction mark', '방향\u202e표시', 'hidden'],
+    ['too long', '스물한 글자가 넘는 아주 긴 판 이름입니다', 'long'],
+    ['one letter', '판', 'short'],
+    ['spaces only', '   ', 'empty'],
+    ['a long dash', '긴\u2014줄표', 'dash'],
+    ['a number', '17', 'number'],
+    ['판 and a number', '판 17', 'number'],
+    ['not words', 17, 'empty'],
+  ]) await refused(`a name with ${label} is refused, and why`, 'boards.rename', { id: t.id, name }, `bad name (${why})`);
+  expect('a name refused changes nothing', (await call('boards.view', { id: t.id })).name, '사람이 지은 이름');
+  expect('twenty letters are a name', (await call('boards.rename', { id: t.id, name: '스무 글자 꽉 채운 이름입니다요 네요' })).name, '스무 글자 꽉 채운 이름입니다요 네요');
+  // One name for one board on the lists, case and spaces aside; the archive may share it.
+  await refused('the name of another board on the lists is refused', 'boards.rename', { id: t.id, name: '디스크  경보' }, 'bad name (taken)');
+  await call('boards.archive', { id: bid });
+  expect('the name of a board in the archive is free', (await call('boards.rename', { id: t.id, name: '디스크 경보' })).name, '디스크 경보');
+  await refused('out of the archive not while a board on the lists has its name', 'boards.unarchive', { id: bid }, 'bad name (taken)');
+  await call('boards.rename', { id: t.id, name: 'TOUCH 다시' });
+  expect('out of the archive once its name is free', (await call('boards.unarchive', { id: bid })).archivedAt, null);
 
   await call('boards.press', { id: t.id, button: 'fold' });
 
@@ -382,7 +431,7 @@ try {
   const mapRow = bevents(g.id).find((e) => e.type === 'tool' && e.name === 'mcp__royal__map_find');
   const itemRow = bevents(g.id).find((e) => e.type === 'tool' && e.name === 'mcp__royal__map_item');
   expect('the tool lines say what was asked: the name, the map item (not a board)', `${mapRow?.summary} / ${itemRow?.summary}`, 'payments / 항목 #999');
-  expect('a board’s server lists the map’s tools only', readFileSync(join(rec, 'tools'), 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((t) => !t.front).at(-1)?.tools.join(','), 'ask,map_find,map_item');
+  expect('a board’s server lists its own naming and the map’s tools only', readFileSync(join(rec, 'tools'), 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((t) => !t.front).at(-1)?.tools.join(','), 'ask,name_board,map_find,map_item');
   // A change proposed with what may be affected (12-23): the map first, then the
   // report's row; a file change is counted when it went through; none of it is
   // drawn on the card as the person's words.
@@ -561,7 +610,7 @@ try {
   expect('the option that goes back takes it back (the card names where)', `${jv.stage} ${jv.card?.back?.join(',')}`, 'Turn ,Turn');
   const jnote = starts().at(-1).args[starts().at(-1).args.indexOf('--append-system-prompt') + 1] ?? '';
   expect('a board is told: a Raise never moves it, going back is an option', `${jnote.includes('A Raise never moves the board')} ${jnote.includes('third item')}`, 'true true');
-  expect('a board gives the options there really are (12-22 user)', `${jnote.includes('as many as there really are, one to five')} ${jnote.includes('one to three')}`, 'true false');
+  expect('a board gives the options there really are (12-22 user)', `${jnote.includes('as many as there really are, one to five')} ${jnote.includes('recommendation first, one to three')}`, 'true false');
   await call('boards.press', { id: j.id, button: 'fold' });
 
   // J-95 (12-22 user 16:49): the header is the last stage a report finished.
@@ -623,6 +672,11 @@ try {
     const logRows = left.prepare('SELECT count(*) AS n FROM board_log WHERE board_id = ?').get(a1.id).n;
     left.close();
     expect('a deleted board leaves no record and no settings of its own', `${logRows} ${values.filter((v) => v.key.startsWith(`board.${a1.id}.`)).length}`, '0 0');
+    // Each name kept in the board's record, who gave it (12-24).
+    const kept = new DatabaseSync(join(data, 'royal.db'), { readOnly: true });
+    const names = (id) => kept.prepare("SELECT text FROM board_log WHERE board_id = ? AND kind = 'name' ORDER BY id").all(id).map((r) => { const o = JSON.parse(r.text); return `${o.by}:${o.from ?? '-'}>${o.to}`; }).join(' ');
+    expect('each name in the record, who gave it', `${names(bid)} | ${names(t.id)}`, 'iris:->BOARD 디스크 iris:BOARD 디스크>디스크 경보 | board:->TOUCH person:TOUCH>사람이 지은 이름 person:사람이 지은 이름>스무 글자 꽉 채운 이름입니다요 네요 person:스무 글자 꽉 채운 이름입니다요 네요>디스크 경보 person:디스크 경보>TOUCH 다시');
+    kept.close();
     expect('the names kept for the folder', values.find((v) => v.key === `mcp.known:${realpathSync(work)}`)?.value, '["alpha","beta","claude.ai Example Docs","gamma"]');
   }
 

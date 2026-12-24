@@ -286,7 +286,7 @@ const iris = new IrisChat(
   irisData,
   (event, params) => send({ event, params }),
   () => catalog.chosen('mcp'),
-  { tag: 'iris', name: 'Iris', key: 'iris', events: 'iris', instructions: () => IRIS_INSTRUCTIONS, front: true, tools: { ...irisTools(() => boards, () => iris.turnNow()), ...mapToolsNoting(() => mapWork, irisMapNote) } },
+  { tag: 'iris', name: 'Iris', key: 'iris', events: 'iris', instructions: () => IRIS_INSTRUCTIONS, front: true, boardName: (id) => boards.label(id), tools: { ...irisTools(() => boards, () => iris.turnNow()), ...mapToolsNoting(() => mapWork, irisMapNote) } },
 );
 // A conversation from before Iris became the front desk (12-21), where it did
 // the work itself, is not gone on with: Iris starts a new one. The old one
@@ -549,6 +549,8 @@ const handlers: Record<string, (p: Params) => unknown> = {
   'boards.list': () => boards.list(),
   'boards.view': (p) => boards.view(rowId(p.id)),
   'boards.open': (p) => boards.open(text(p.task, 'task').slice(0, 200_000)),
+  // A board's name, given or changed by the person on its card (12-24).
+  'boards.rename': (p) => boards.rename(rowId(p.id), p.name, 'person'),
   // A Raise and a Call with the person's own plan may carry pictures (the card's box, like the Iris window's).
   'boards.raise': (p) => boards.raise(rowId(p.id), typeof p.text === 'string' ? p.text.slice(0, 200_000) : '', images(p.images)),
   'boards.press': (p) =>
@@ -586,7 +588,7 @@ const handlers: Record<string, (p: Params) => unknown> = {
   'materials.view': (p) => {
     const m = materials.get(materialId(p.id) ?? 0);
     if (!m) throw new Error('no such material');
-    return { id: m.id, source: m.source, at: m.at, meta: m.meta, text: m.text, board: m.board };
+    return { id: m.id, source: m.source, at: m.at, meta: m.meta, text: m.text, board: m.board, boardName: m.board ? boards.label(m.board) : null };
   },
   // The sign-ins of what was chosen on the first-run screen, for the login list.
   'logins.state': () =>

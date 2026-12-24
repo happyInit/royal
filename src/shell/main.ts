@@ -20,7 +20,7 @@ const CORE_METHODS = new Set([
   // The week's usage for the battery by the refresh button (read by the core only).
   'usage.state',
   'boards.list', 'boards.view', 'boards.open', 'boards.raise', 'boards.press', 'boards.answer', 'boards.stop', 'boards.news', 'boards.pick',
-  'boards.archive', 'boards.unarchive', 'boards.remove',
+  'boards.archive', 'boards.unarchive', 'boards.remove', 'boards.rename',
   'iris.state', 'iris.folder', 'iris.send', 'iris.stop', 'iris.reset', 'iris.answer', 'iris.pick', 'logins.state',
   // The map in the SSOT window (src/ui/map.ts): its line, finding an item, an item's card.
   'map.state', 'map.find', 'map.item',
@@ -302,6 +302,12 @@ function createWindow(): void {
           await say('OPEN BOARD 디스크 경보 보기');
           const opened = await until(`!document.getElementById('board-main').hidden && document.getElementById('iris-main').hidden && document.querySelector('${P(1)} .st.cur')?.title === 'Preflop' && document.querySelectorAll('${P(1)} .opt').length === 3`, 15_000);
           console.log(`smoke: Iris opens a board as a card=${opened}: ${String(await run(`[...document.querySelectorAll('${P(1)} .title, ${P(1)} .lbl, ${P(1)} .rank, ${P(1)} dt')].map((e) => e.textContent).join(' | ')`))}`);
+          // Its name on its head (12-24), what it is under it, the number only in the
+          // name's hover, no number on the cards and lists (Iris's rows: the chatbot, below).
+          const head1 = String(await run(`JSON.stringify([...document.querySelectorAll('${P(1)} .dh .title, ${P(1)} .dh .desc')].map((e) => e.textContent))`));
+          const hover1 = String(await run(`document.querySelector('${P(1)} .dh .title')?.title ?? ''`));
+          const noNumber = `![...document.querySelectorAll('#board-main .dh, #boards-side .li, .imboard, .mstrip')].some((e) => /판 \\d/.test(e.textContent))`;
+          console.log(`smoke: a board by its name on its head, what it is under it, its number only in the hover, none on the cards or lists=${head1 === JSON.stringify(['BOARD 디스크', 'BOARD 디스크 경보 보기']) && hover1.includes('판 번호 1') && (await run(noNumber)) === true}: ${head1} ${JSON.stringify(hover1)}`);
           console.log(`smoke: the stage now, in the stages' purple: ${String(await run(`getComputedStyle(document.querySelector('${P(1)} .st.cur')).backgroundColor`))}`);
           console.log(`smoke: the card's model chip, Iris's pick kept by the board: ${String(await run(`document.querySelector('${P(1)} .mchip')?.textContent`))}`);
           await shot('board-1-preflop');
@@ -372,6 +378,9 @@ function createWindow(): void {
           await click('#cw-brief');
           const brief = await until(`/받은 보고/.test(document.getElementById('msgs').textContent) && /Iris 추천/.test(document.getElementById('msgs').textContent)`, 5_000);
           console.log(`smoke: the briefing unfolds=${brief}: ${String(await run(`[...document.querySelectorAll('#msgs .bf .cs')].map((c) => c.innerText.replace(/\\n+/g, ' / ')).join(' || ')`))}`);
+          // The briefing and the chatbot's rows call boards by name, not number (12-24).
+          const briefNames = String(await run(`JSON.stringify([[...document.querySelectorAll('#msgs .bfl')].map((a) => a.textContent), [...document.querySelectorAll('#msgs .imboard b')].map((b) => b.textContent)])`));
+          console.log(`smoke: the briefing's reports and the chatbot's rows by the boards' names=${briefNames.includes('BOARD 디스크') && !/판 \\d/.test(briefNames)}: ${briefNames}`);
           await shot('board-3b-brief');
           await click('#cw-brief');
           // 12-23 the person ("iris는 중간에 명령을 멈출 방법이 없네"): while Iris answers,
@@ -414,6 +423,28 @@ function createWindow(): void {
           const two = await until(`document.querySelectorAll('#board-main > .colx').length === 2 && !!document.querySelector('${P(2)} .imask button[id^="bd2-allow-"]')`, 15_000);
           console.log(`smoke: a second card beside the first, its approval on it=${two}`);
           await shot('board-4-two-cards');
+          // A board the person opened is named by its own session (12-24). A press on
+          // a name changes it in place; what Royal does not take is said under the
+          // box in the person's words, the box keeping what was typed; Iris's row
+          // for the board changes in place too.
+          const named2 = await until(`document.querySelector('${P(2)} .dh .title')?.textContent === 'TOUCH'`, 15_000);
+          await click(`${P(2)} .dh [data-act="rename"]`);
+          const boxOpen = await until(`document.activeElement?.dataset.act === 'name' && document.activeElement.value === 'TOUCH'`, 3_000);
+          const typeName = (v: string): Promise<unknown> => run(`(() => { const i = document.querySelector('${P(2)} [data-act="name"]'); i.value = ${JSON.stringify(v)}; i.dispatchEvent(new Event('input')); i.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); return true; })()`);
+          await typeName('스물한 글자가 넘는 아주 긴 판 이름입니다');
+          const tooLong = await until(`document.querySelector('${P(2)} .nameerr')?.textContent === '이름은 20자 안이어야 합니다.' && document.querySelector('${P(2)} [data-act="name"]')?.value === '스물한 글자가 넘는 아주 긴 판 이름입니다'`, 3_000);
+          await typeName('board  디스크');
+          const takenSaid = await until(`document.querySelector('${P(2)} .nameerr')?.textContent === '목록에 같은 이름의 판이 있습니다.'`, 3_000);
+          await shot('board-4n-name-refused');
+          // The longest name (20 Korean letters, the widest), so the narrow cards below are seen with it.
+          await typeName('스무 글자 꽉 채운 이름입니다요 네요');
+          const renamed = await until(`document.querySelector('${P(2)} .dh .title')?.textContent === '스무 글자 꽉 채운 이름입니다요 네요' && document.querySelector('${P(2)} .dh .desc')?.textContent === 'TOUCH' && !document.querySelector('${P(2)} [data-act="name"]') && /^'스무 글자 꽉 채운 이름입니다요 네요' 판이 허락을 구합니다/.test(document.querySelector('${P(2)} .imaskt')?.textContent ?? '')`, 5_000);
+          await shot('board-4n-renamed');
+          // Iris's row for it, in the chatbot (drawn while it shows), changed in place.
+          await click('#fab');
+          const irisRow2 = await until(`!document.getElementById('chatw').hidden && document.querySelector('#msgs .imboard[data-board="2"] b')?.textContent === '스무 글자 꽉 채운 이름입니다요 네요'`, 5_000);
+          await click('#cw-close');
+          console.log(`smoke: a board the person opened named by its session; a press on the name changes it in place, refused names said under the box as typed, the approval by the new name, Iris's row changed in place=${named2 && boxOpen && tooLong && takenSaid && renamed && irisRow2}: ${named2} ${boxOpen} ${tooLong} ${takenSaid} ${renamed} ${irisRow2}`);
           // Cards side by side in the narrowest window (900) keep a width a card reads well
           // at (480, its head still wide) and the cards scroll sideways (12-22 user: "옆으로도
           // 스크롤이 되야할 거 같긴한대"). A card made narrower by hand (a column's least by
@@ -662,7 +693,7 @@ function createWindow(): void {
           const tabCount = `document.querySelectorAll('#ttabs .ttab').length`;
           const tabs0 = Number(await run(tabCount));
           await click(`${P(2)} [data-act="term"]`);
-          const boardShell = await until(`document.querySelector('#ttabs .ttab.on')?.dataset.key === 'board-2' && /판 2 · 셸/.test(document.querySelector('#ttabs .ttab.on').textContent) && ${screenText}.trim().length > 0`, 15_000);
+          const boardShell = await until(`document.querySelector('#ttabs .ttab.on')?.dataset.key === 'board-2' && /스무 글자 꽉 채운 이름입니다요 네요 · 셸/.test(document.querySelector('#ttabs .ttab.on').textContent) && ${screenText}.trim().length > 0`, 15_000);
           await click(`${P(2)} [data-act="term"]`);
           await wait(400);
           const oneTab = Number(await run(tabCount)) === tabs0 + 1 && (await run(`document.querySelector('#ttabs .ttab.on')?.dataset.key === 'board-2'`)) === true;

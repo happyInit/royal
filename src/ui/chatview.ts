@@ -3,6 +3,7 @@
 // /usage card, and approval or question cards.
 import type { Ask, IrisState } from '../core/iris/chat';
 import type { ChatEvent, ChatFrom, UsageRow } from '../core/types';
+import { aboutBy, calledBy } from '../core/boards/names';
 import { el } from './dom';
 
 export type Item =
@@ -14,7 +15,7 @@ export type Item =
   | { kind: 'tool'; id: string; name: string; summary: string; result?: { error: boolean; text: string } }
   | { kind: 'notice'; text: string }
   | { kind: 'usage'; rows: UsageRow[]; text: string }
-  | { kind: 'board'; id: number; title: string; text: string };
+  | { kind: 'board'; id: number; name: string | null; title: string; text: string };
 
 export function applyEvent(items: Item[], ev: ChatEvent): void {
   const last = items[items.length - 1];
@@ -54,10 +55,16 @@ export function applyEvent(items: Item[], ev: ChatEvent): void {
       items.push({ kind: 'usage', rows: ev.rows, text: ev.text });
       return;
     case 'board': {
-      // The live board: one row per board, its latest news, moved to the end.
+      // The live board: one row per board, its latest news, moved to the end. A
+      // rename changes the row's name where it is and says nothing new (12-24).
       const before = items.findIndex((x) => x.kind === 'board' && x.id === ev.id);
+      if (ev.rename) {
+        const row = items[before];
+        if (row?.kind === 'board') row.name = ev.name ?? null;
+        return;
+      }
       if (before !== -1) items.splice(before, 1);
-      items.push({ kind: 'board', id: ev.id, title: ev.title, text: ev.text });
+      items.push({ kind: 'board', id: ev.id, name: ev.name ?? null, title: ev.title, text: ev.text });
     }
   }
 }
@@ -116,7 +123,7 @@ export function markdown(text: string): HTMLDivElement {
 }
 
 // Royal's own tools (Iris's board tools, and the map's on a board and Iris), by what they do.
-const ROYAL_TOOLS: Record<string, string> = { mcp__royal__open_board: '판 열기', mcp__royal__boards: '판 현황', mcp__royal__board: '판 보기', mcp__royal__map_find: '지도 찾기', mcp__royal__map_item: '지도 항목' };
+const ROYAL_TOOLS: Record<string, string> = { mcp__royal__open_board: '판 열기', mcp__royal__boards: '판 현황', mcp__royal__board: '판 보기', mcp__royal__rename_board: '판 이름 바꾸기', mcp__royal__name_board: '판 이름 짓기', mcp__royal__map_find: '지도 찾기', mcp__royal__map_item: '지도 항목' };
 
 export function itemEl(it: Item): HTMLElement {
   switch (it.kind) {
@@ -168,7 +175,11 @@ export function itemEl(it: Item): HTMLElement {
       row.dataset.board = String(it.id);
       const open = el('button', 'sb', '열기');
       open.onclick = () => window.dispatchEvent(new CustomEvent('royal:open-board', { detail: it.id }));
-      row.append(el('b', undefined, `판 ${it.id}`), el('span', 'imbt', it.title), el('span', 'imbx', it.text), open);
+      // By its name (12-24), what it is about after it; one with no name yet by its title.
+      const about = aboutBy(it);
+      const name = el('b', undefined, calledBy(it));
+      if (about) name.title = about;
+      row.append(name, el('span', 'imbt', about), el('span', 'imbx', it.text), open);
       return row;
     }
   }
@@ -277,11 +288,13 @@ export function usageEl(rows: UsageRow[], text: string): HTMLElement {
   return card;
 }
 
-export function askEl(a: Ask, answer: (id: number, allow: boolean, answers?: Record<string, string>) => void, who = 'Iris', idPrefix = 'im'): HTMLDivElement {
+// subject: who asks, with its particle ('Iris가', a board's "'이름' 판이"): a
+// board's name may end in any letter, and 판 takes 이 whatever it is.
+export function askEl(a: Ask, answer: (id: number, allow: boolean, answers?: Record<string, string>) => void, subject = 'Iris가', idPrefix = 'im'): HTMLDivElement {
   const card = el('div', 'imask');
   card.dataset.ask = String(a.id);
   if (a.kind === 'permission') {
-    card.append(el('div', 'imaskt', `${who}가 허락을 구합니다 · ${a.tool}`), el('pre', 'imaskb', a.summary));
+    card.append(el('div', 'imaskt', `${subject} 허락을 구합니다 · ${a.tool}`), el('pre', 'imaskb', a.summary));
     const row = el('div', 'rowb');
     const yes = el('button', 'sb pri', '허락');
     yes.id = `${idPrefix}-allow-${a.id}`;
@@ -293,7 +306,7 @@ export function askEl(a: Ask, answer: (id: number, allow: boolean, answers?: Rec
     card.append(row);
     return card;
   }
-  card.append(el('div', 'imaskt', `${who}가 묻습니다`));
+  card.append(el('div', 'imaskt', `${subject} 묻습니다`));
   const picks = new Map<string, Set<string>>();
   for (const q of a.questions ?? []) {
     const box = el('div', 'imq');

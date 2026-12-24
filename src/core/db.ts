@@ -256,6 +256,12 @@ const MIGRATIONS: string[] = [
      text TEXT NOT NULL,
      board_id INTEGER REFERENCES boards(id) ON DELETE SET NULL
    );`,
+  // 16. A board's name (12-24, user 10:54 via planning: "제목보다 뭔가
+  //     핵심단어로 하는건 어렵나?"): the key words it is called by, given by
+  //     the agent that read the work or by the person (boards/names.ts). Null
+  //     until then: the boards from before show their title. The number stays
+  //     the key, off the screen.
+  `ALTER TABLE boards ADD COLUMN name TEXT;`,
 ];
 
 export function openDb(file: string | null): DatabaseSync {

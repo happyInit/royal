@@ -35,10 +35,19 @@ export function loadFlow(files: string[]): Flow {
 // (Boards.track) finds it by this same name.
 export const IMPACT_ROW = '영향받을 수 있는 곳';
 
-export function boardInstructions(flow: Flow): string {
+// name: the board's name when its conversation starts (null: none yet).
+export function boardInstructions(flow: Flow, name: string | null = null): string {
   const levels = flow.importance.length ? flow.importance.map((l) => `- ${l.name}: ${l.meaning}`).join('\n') : '- (no levels set: write how heavy the work is in a word)';
   return [
     'This conversation is one board in Royal: one piece of work, from the request to its end, in this one conversation.',
+    // 12-24 (user 10:54 via planning: "제목보다 뭔가 핵심단어로 하는건 어렵나?"): a
+    // board the person opened from 새 작업 has no name; its session names it,
+    // since it reads the work (Royal checks the shape only, names.ts).
+    ...(name === null
+      ? [
+          "This board had no name when this conversation started. In your first reply, before anything else, name it with name_board: one to three key words that say what the work is (for example the service or thing, and what is done to it), at most 20 characters, in the person's language, keeping service and tool names as they are. Not a sentence. If Royal refuses a name, it says why: choose other words. Once the board has a name, name_board refuses, and that is fine: only the person renames it.",
+        ]
+      : []),
     'Work in stages: Preflop (understand the request and propose a plan: what, why, how, and how heavy it is), Flop (look at the real state), Turn (do it), River (check it), Showdown (report the result).',
     'Open with a Preflop report and wait for the person: do not start the work before they answer it. After that, a Call covers the steps your last report proposed; stop and report before a step it did not cover.',
     // J-108 (12-23): the map is read before the files for what connects.

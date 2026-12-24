@@ -231,11 +231,19 @@ function toolSummary(name: string, input: unknown): string {
   const pick =
     s(i.command) || s(i.file_path) || s(i.notebook_path) || s(i.url) || s(i.pattern) || s(i.description) || s(i.query) || s(i.prompt) || s(i.skill) || s(i.request);
   const where = s(i.path);
-  // Royal's own tools by their number: which board (Iris's board tool), which
-  // map item (map_item: its number is the map's, not a board's).
+  // Royal's own tools: a map item by its number (the map's, not a board's); a
+  // board's new name as given. A board itself is not said by its number: the
+  // core puts in its name (toolBoard, 12-24).
   const royal = name.startsWith('mcp__royal__') ? name.slice('mcp__royal__'.length) : '';
-  const numbered = typeof i.id === 'number' ? (royal === 'board' ? `판 ${i.id}` : royal === 'map_item' ? `항목 #${i.id}` : '') : '';
-  return (pick + (where && pick !== where ? ` (${where})` : '')).replace(/\s+/g, ' ').slice(0, 300) || numbered || (royal ? '' : name);
+  const numbered = typeof i.id === 'number' && royal === 'map_item' ? `항목 #${i.id}` : '';
+  const named = royal === 'name_board' || royal === 'rename_board' ? s(i.name) : '';
+  return (pick + (where && pick !== where ? ` (${where})` : '')).replace(/\s+/g, ' ').slice(0, 300) || numbered || named || (royal ? '' : name);
+}
+
+// The board Iris's board tool names by its number, for the core to show by name.
+function toolBoard(name: string, input: unknown): { board?: number } {
+  const id = ((input ?? {}) as Record<string, unknown>).id;
+  return name === 'mcp__royal__board' && typeof id === 'number' ? { board: id } : {};
 }
 
 export class ClaudePlugin extends CliAgent implements AgentPlugin {
@@ -510,7 +518,7 @@ export class ClaudePlugin extends CliAgent implements AgentPlugin {
           if (b.type === 'thinking' && typeof b.thinking === 'string' && b.thinking) return [{ type: 'thinking', text: b.thinking }];
           if (b.type === 'tool_use') {
             const name = String(b.name ?? '');
-            return [{ type: 'tool', id: String(b.id ?? ''), name, summary: toolSummary(name, b.input), ...(EDIT_TOOLS.has(name) ? { edits: true } : {}) }];
+            return [{ type: 'tool', id: String(b.id ?? ''), name, summary: toolSummary(name, b.input), ...(EDIT_TOOLS.has(name) ? { edits: true } : {}), ...toolBoard(name, b.input) }];
           }
           return [];
         });

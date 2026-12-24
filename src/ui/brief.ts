@@ -8,6 +8,7 @@
 // it), and stays at the top of Iris's chat window, folded to a line. The
 // mockup's '오늘 기한' waits for a place Royal reads deadlines from.
 import type { Board, BoardNews } from '../core/boards/boards';
+import { aboutBy, calledBy } from '../core/boards/names';
 import { ago, boardList, clock, heldCount, label, rankText, waits } from './board';
 import { call, onEvent } from './bridge';
 import { $, avatar, el, hm, load, patch, save } from './dom';
@@ -63,8 +64,8 @@ function advice(): string {
   const going = boardList().filter((b) => b.state === 'going' && !b.asks.length);
   const parts: string[] = [];
   if (out.length) parts.push(`로그인부터 하세요(${out.map((l) => l.name).join(' · ')}).`);
-  if (hand.length) parts.push(`허락이나 답을 기다리는 판 ${hand.length}건이 먼저입니다('${hand[0]!.title}').`);
-  if (decide.length) parts.push(`${hand.length ? '그다음 ' : ''}결정을 기다리는 판 ${decide.length}건을 오래된 것부터 보세요('${decide[0]!.title}', ${ago(decide[0]!.updatedAt)} 기다림).`);
+  if (hand.length) parts.push(`허락이나 답을 기다리는 판 ${hand.length}건이 먼저입니다('${calledBy(hand[0]!)}').`);
+  if (decide.length) parts.push(`${hand.length ? '그다음 ' : ''}결정을 기다리는 판 ${decide.length}건을 오래된 것부터 보세요('${calledBy(decide[0]!)}', ${ago(decide[0]!.updatedAt)} 기다림).`);
   if (!mine.length) parts.push(going.length ? `지금 내 차례인 판은 없습니다. 진행 중인 판 ${going.length}건은 답이 필요해지면 알려 드립니다.` : '지금 내 차례인 판이 없습니다. 새 일은 ＋ 새 작업으로 시작하세요.');
   return parts.join(' ');
 }
@@ -146,7 +147,9 @@ export function briefEl(where: 'modal' | 'side', unfolded: boolean, toggle?: () 
     const ul = el('ul', 'bl');
     for (const n of news.slice(0, SHOWN)) {
       const li = el('li');
-      const a = el('a', 'bfl', `판 ${n.id} · ${n.title}`);
+      // By its name (12-24), what it is about in the hover.
+      const a = el('a', 'bfl', calledBy(n));
+      if (aboutBy(n)) a.title = aboutBy(n);
       a.onclick = () => openCard(n.id);
       li.append(a, ` · ${n.text} · ${clock(n.at)}`);
       ul.append(li);
@@ -164,7 +167,7 @@ export function briefEl(where: 'modal' | 'side', unfolded: boolean, toggle?: () 
     const r = el('div', 'srow2');
     r.dataset.board = String(b.id);
     if (!modal) r.onclick = () => openCard(b.id);
-    r.append(el('span', `dot ${l.dot || 'd-mut'}`), el('span', 't', b.title), el('span', 'bfmut', `${l.text} · ${b.stage ?? 'Preflop 준비'} · ${rankText(b)} · ${ago(b.updatedAt)}`));
+    r.append(el('span', `dot ${l.dot || 'd-mut'}`), el('span', 't', calledBy(b)), el('span', 'bfmut', `${l.text} · ${b.stage ?? 'Preflop 준비'} · ${rankText(b)} · ${ago(b.updatedAt)}`));
     my.append(r);
   }
   card.append(my);

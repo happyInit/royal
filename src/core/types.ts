@@ -228,7 +228,9 @@ export type ChatEvent =
   | { type: 'thinking'; text: string }
   // edits: the tool changes files (the agent's own file tools, as its plugin
   // knows them); a board counts the ones that went through.
-  | { type: 'tool'; id: string; name: string; summary: string; edits?: boolean }
+  // board: the board a call of Royal's names by its number, which the core
+  // turns into the board's name for the screen (12-24: no numbers there).
+  | { type: 'tool'; id: string; name: string; summary: string; edits?: boolean; board?: number }
   | { type: 'toolResult'; id: string; error: boolean; text: string }
   | { type: 'done'; ok: boolean; costUsd: number | null; error?: string }
   // The work the session has running in the background now, the whole list
@@ -242,7 +244,9 @@ export type ChatEvent =
   // The answer to a chatControl line. For the core only; the window never gets it.
   | { type: 'control'; id: string; ok: boolean; error?: string }
   // News of a board on Iris's screen (the live board). Royal writes it; the agent never sees it.
-  | { type: 'board'; id: number; title: string; text: string };
+  // name: what it is called (none before 12-24, or before it got one); rename:
+  // only its name changed, so its row changes in place and says nothing new.
+  | { type: 'board'; id: number; name?: string | null; title: string; text: string; rename?: boolean };
 
 // One limit of the plan's usage, from the agent's report (not from its text).
 export interface UsageRow {

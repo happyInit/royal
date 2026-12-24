@@ -181,7 +181,7 @@ function renderSetup(): void {
   );
 }
 
-type MaterialView = { id: number; source: string; at: string; meta: { channel: string; link: string | null; messages: number; cut: boolean }; text: string; board: number | null };
+type MaterialView = { id: number; source: string; at: string; meta: { channel: string; link: string | null; messages: number; cut: boolean }; text: string; board: number | null; boardName: string | null };
 
 // A material others wrote: its text as Royal handed it on, where it came from, and a way back to Slack.
 export async function openMaterial(id: number): Promise<void> {
@@ -192,7 +192,7 @@ export async function openMaterial(id: number): Promise<void> {
     return;
   }
   const head = el('div', 'skh');
-  head.append(el('b', undefined, `자료 m-${m.id} · 남이 쓴 글`), el('span', 'sc', `슬랙 #${m.meta.channel} · 글 ${m.meta.messages}개${m.meta.cut ? ' · 앞부분만' : ''}${m.board ? ` · 판 ${m.board}` : ''}`));
+  head.append(el('b', undefined, `자료 m-${m.id} · 남이 쓴 글`), el('span', 'sc', `슬랙 #${m.meta.channel} · 글 ${m.meta.messages}개${m.meta.cut ? ' · 앞부분만' : ''}${m.board ? ` · 판 '${m.boardName ?? ''}'` : ''}`));
   const btns = el('div', 'rowb');
   if (m.meta.link) {
     const go = el('button', 'sb', '슬랙에서 열기');

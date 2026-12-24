@@ -91,6 +91,9 @@ export interface ChatWho {
   instructions?: () => string;
   tools?: Record<string, (args: Record<string, unknown>) => Promise<string> | string>;
   front?: boolean;
+  // A board's name for a tool call that names it by number (Iris's board
+  // tool): the screen shows the name, not the number (12-24).
+  boardName?: (id: number) => string | null;
 }
 
 const IRIS: ChatWho = { tag: 'iris', name: 'Iris', key: 'iris', events: 'iris' };
@@ -150,7 +153,8 @@ export class AgentChat {
     private readonly emit: (event: string, params: unknown) => void,
     // The MCP servers the person chose on the first-run screen (all of them are used).
     private readonly chosenTools: () => string[],
-    private readonly who: ChatWho = IRIS,
+    // Its name may change (a board renamed): the session is told it as it starts.
+    private who: ChatWho = IRIS,
   ) {
     // A short path in the user's own temp folder (socket paths are limited in length).
     this.socket = path.join(os.tmpdir(), `royal-ask-${process.pid}${who.tag === 'iris' ? '' : `-${who.tag}`}.sock`);
@@ -186,6 +190,18 @@ export class AgentChat {
   private set(key: string, value: string | null): void {
     if (value === null) this.db.prepare('DELETE FROM settings WHERE key = ?').run(key);
     else this.db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value').run(key, value);
+  }
+
+  // A new name for the conversation (its board was renamed), told to the session from its next start.
+  rename(name: string): void {
+    this.who = { ...this.who, name };
+  }
+
+  // A tool call that names a board by its number shows the board's name (12-24).
+  private shown(ev: ChatEvent): ChatEvent {
+    if (ev.type !== 'tool' || ev.board === undefined) return ev;
+    const { board, ...rest } = ev;
+    return { ...rest, summary: this.who.boardName?.(board) ?? rest.summary };
   }
 
   state(): IrisState {
@@ -307,7 +323,7 @@ export class AgentChat {
       if (first) console.error(`[${this.who.tag}] agent: ${first}`);
     });
     readline.createInterface({ input: p.stdout! }).on('line', (line) => {
-      for (const ev of agent.readChat!(line)) {
+      for (const ev of agent.readChat!(line).map((e) => this.shown(e))) {
         if (ev.type === 'tools') {
           this.onTools(folder, ev.tools);
           continue;

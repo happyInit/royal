@@ -59,31 +59,47 @@ const TOOL = {
 };
 
 // Royal's own tools, those the conversation was given: the board tools (the
-// front desk's) and the map's.
+// front desk's), a board's own naming (12-24) and the map's.
+const NAME = "One to three key words that say what the work is (such as the service or thing and what is done to it), at most 20 characters, in the person's language, keeping service and tool names as they are. Not a sentence. Royal checks its shape and that no other board on the lists has it, and says why when it refuses one.";
 const ROYAL_TOOLS = [
   {
     name: 'open_board',
     description:
-      "Opens a new board (판) in Royal for a request: a session of its own that takes it from Preflop (understand the request and propose a plan) to Showdown, while the person answers each report with buttons. Use it for any request for work, a question to find out included. Returns the board's number and title.",
+      "Opens a new board (판) in Royal for a request: a session of its own that takes it from Preflop (understand the request and propose a plan) to Showdown, while the person answers each report with buttons. Use it for any request for work, a question to find out included. Returns the board's name, its number (for the board tool only) and its title.",
     inputSchema: {
       type: 'object',
       properties: {
         request: { type: 'string', description: "The person's request in their own words, with only what this conversation knows that the board needs to understand it." },
-        title: { type: 'string', description: "A short title for the board's row, under 60 characters. Left out: the request's first line." },
+        name: { type: 'string', description: `The board's name, what the person calls it by. ${NAME}` },
+        title: { type: 'string', description: "One line on what the work is, under 60 characters, shown under the name. Left out: the request's first line." },
         material: { type: 'string', description: 'A material Royal holds (m-<number>) that the request goes with: Royal attaches it to the board, marked as written by others. A request from a Slack tag gets its thread without naming it.' },
       },
-      required: ['request'],
+      required: ['request', 'name'],
     },
   },
   {
     name: 'boards',
-    description: "The live board: each board that is open or ended today, with its stage, importance, what it waits for (the person's answer to a report, an approval, a question) and the first line of its last report.",
+    description: "The live board: each board that is open or ended today, by its name, with its stage, importance, what it waits for (the person's answer to a report, an approval, a question) and the first line of its last report.",
     inputSchema: { type: 'object', properties: {} },
   },
   {
     name: 'board',
     description: 'One board in full: its request, its last reports, the buttons the person pressed and what it waits for.',
-    inputSchema: { type: 'object', properties: { id: { type: 'number', description: "The board's number." } }, required: ['id'] },
+    inputSchema: { type: 'object', properties: { id: { type: 'number', description: "The board's number, as the boards tool gives it (never said to the person)." } }, required: ['id'] },
+  },
+  {
+    name: 'rename_board',
+    description: 'Gives a board a new name: only when the person asks for it, or to name a board that has no name yet.',
+    inputSchema: {
+      type: 'object',
+      properties: { id: { type: 'number', description: "The board's number, as the boards tool gives it." }, name: { type: 'string', description: NAME } },
+      required: ['id', 'name'],
+    },
+  },
+  {
+    name: 'name_board',
+    description: "Names this board, once, while it has no name: what Royal and the person call it from then on. Once it has a name only the person renames it, and this refuses.",
+    inputSchema: { type: 'object', properties: { name: { type: 'string', description: NAME } }, required: ['name'] },
   },
   ...MAP_TOOLS,
 ].filter((t) => EXTRA.includes(t.name));

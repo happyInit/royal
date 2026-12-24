@@ -159,8 +159,15 @@ try {
   const irisSaid = said().filter((x) => x.front).at(-1).text;
   expect('Iris read the request as the person’s words, the thread in Royal’s marked block', `${irisSaid.startsWith('[Slack]')} ${irisSaid.includes('the request: "이 이슈 확인해줘"')} ${/<royal-material id="m-\d+" source="slack" written-by="others" boundary="[0-9a-f]{12}">/.test(irisSaid)}`, 'true true true');
   expect('one board for one tag: Iris’s second one refused', texts().at(-1).includes('again: Royal opens one board for one Slack tag'), true);
+  // Names a thread's words could make (12-24, planning: names can come from
+  // others' text): a line break, an invisible letter, too long. Royal refuses
+  // each by its shape, as from the person's own window; the tries open nothing
+  // and do not use up the tag's one board. Renaming is not done in such a turn.
+  expect('names from a thread’s words are refused by their shape, opening nothing', `${texts().at(-1).includes('| refused: bad name (hidden), bad name (hidden), bad name (long) |')} ${opened.length}`, 'true 1');
+  expect('a board is renamed only in a turn typed in the Iris window', texts().at(-1).endsWith('| rename: Royal renames a board only in a turn the person typed in this window.'), true);
   const b = opened[0];
   const view = await call('boards.view', { id: b.id });
+  expect('the tag’s board named by Iris, the rename refused', view.name, '이 이슈');
   expect('opened by Iris, with the thread as its material, marked as others’ text', `${b.by} ${view.material?.id === got.from.material} ${view.others} ${view.material?.messages}`, 'iris true true 3');
   expect('the material is not one of the record’s lines on the card', view.records.some((r) => r.kind === 'material'), false);
   await until('the board’s session to get its request', () => said().some((x) => !x.front && x.text.includes('<royal-material')));
