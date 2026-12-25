@@ -131,6 +131,7 @@ shot royal-slack-0-login.png
 the login list has the Slack row
 shot royal-slack-1-setup.png
 set up from the login list, connected, the token boxes emptied
+the setup asks for no channel and says what the app lacks
 shot royal-slack-2-iris.png
 the tag shows in the Iris window as from Slack, with its material
 shot royal-slack-3-board.png

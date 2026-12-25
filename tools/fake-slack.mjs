@@ -1,6 +1,6 @@
 // A stand-in Slack for the Slack check (J-112): on 127.0.0.1 only. It answers
 // the Web API methods Royal calls (auth.test, apps.connections.open,
-// conversations.replies) and speaks Socket Mode on a WebSocket of its own:
+// conversations.replies, conversations.info) and speaks Socket Mode on a WebSocket of its own:
 // hello, events_api envelopes, the app's acks, pings both ways, disconnect.
 // Nothing goes over the network, and the tokens it takes are made up.
 import { createHash } from 'node:crypto';
@@ -70,6 +70,11 @@ export function fakeSlack({ appToken, botToken, botUser = 'UBOT', url = 'https:/
     // conversations.replies: messages a page (null: as the app asks), or an error to answer.
     pageMax: null,
     repliesError: null,
+    // What the app was given, told with each answer as Slack does
+    // (x-oauth-scopes); and the channels by ID ({ name, is_private }), one not
+    // listed being public with no name told.
+    scopes: ['app_mentions:read', 'channels:history', 'groups:history', 'channels:read', 'groups:read'],
+    channels: {},
     port: 0,
   };
   let envelopes = 0;
@@ -91,7 +96,7 @@ export function fakeSlack({ appToken, botToken, botUser = 'UBOT', url = 'https:/
       const { token: _t, ...args } = params;
       s.calls.push({ method, who, args });
       const answer = (o) => {
-        res.writeHead(200, { 'content-type': 'application/json' });
+        res.writeHead(200, { 'content-type': 'application/json', ...(who === 'bot' ? { 'x-oauth-scopes': s.scopes.join(',') } : {}) });
         res.end(JSON.stringify(o));
       };
       if (method === 'auth.test') return answer(who === 'bot' ? { ok: true, url, team: 'Example', user: 'iris', team_id: 'T0', user_id: botUser, bot_id: 'B0' } : { ok: false, error: 'invalid_auth' });
@@ -99,6 +104,8 @@ export function fakeSlack({ appToken, botToken, botUser = 'UBOT', url = 'https:/
       if (method === 'conversations.replies') {
         if (who !== 'bot') return answer({ ok: false, error: 'invalid_auth' });
         if (s.repliesError) return answer({ ok: false, error: s.repliesError });
+        const need = s.channels[args.channel]?.is_private ? 'groups:history' : 'channels:history';
+        if (!s.scopes.includes(need)) return answer({ ok: false, error: 'missing_scope', needed: need, provided: s.scopes.join(',') });
         // ts: "either a thread's parent message or a message in the thread".
         const t = s.threads.find((x) => x.channel === args.channel && x.messages.some((m) => m.ts === args.ts));
         if (!t) return answer({ ok: false, error: 'thread_not_found' });
@@ -107,6 +114,14 @@ export function fakeSlack({ appToken, botToken, botUser = 'UBOT', url = 'https:/
         const page = t.messages.slice(from, from + per);
         const next = from + per < t.messages.length ? String(from + per) : '';
         return answer({ ok: true, messages: page, has_more: !!next, response_metadata: { next_cursor: next } });
+      }
+      if (method === 'conversations.info') {
+        if (who !== 'bot') return answer({ ok: false, error: 'invalid_auth' });
+        const c = s.channels[args.channel];
+        if (!c) return answer({ ok: false, error: 'channel_not_found' });
+        const need = c.is_private ? 'groups:read' : 'channels:read';
+        if (!s.scopes.includes(need)) return answer({ ok: false, error: 'missing_scope', needed: need, provided: s.scopes.join(',') });
+        return answer({ ok: true, channel: { id: args.channel, name: c.name, is_private: !!c.is_private } });
       }
       return answer({ ok: false, error: 'unknown_method' });
     });

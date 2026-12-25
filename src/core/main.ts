@@ -583,7 +583,8 @@ const handlers: Record<string, (p: Params) => unknown> = {
   // tokens come from the shell only (it keeps them in its vault; the screen
   // cannot call slack.tokens), and the shell says when the computer woke.
   'slack.state': () => slack.state(),
-  'slack.setup': (p) => slack.configure(slackSetup(p)),
+  // A channel set before J-122 stays as it was (the screen no longer sends one).
+  'slack.setup': (p) => slack.configure(slackSetup({ channels: slack.setup().channels, ...p })),
   'slack.tokens': (p) => slack.tokens(p.app === undefined && p.bot === undefined ? null : { app: text(p.app, 'app token'), bot: text(p.bot, 'bot token') }),
   'slack.wake': () => {
     slack.wake();

@@ -719,6 +719,7 @@ button.mapend { background: none; border: 0; padding: 0; color: var(--fg); font:
 .skin { display: flex; gap: 6px; align-items: center; }
 .skin input[type=text], .skin input[type=password] { flex: 1; min-width: 0; border: 1px solid var(--line); background: var(--panel2); color: var(--fg); border-radius: 2px; padding: 5px 8px; font: inherit; }
 .sknote { font-size: 12px; color: var(--muted); margin: 8px 0 2px; }
+.sklack { font-size: 12px; margin: 8px 0 2px; padding: 8px 10px; border: 1px solid var(--line); border-left: 3px solid var(--amber); display: grid; gap: 3px; }
 .modal.sk .rowb { justify-content: flex-end; margin-top: 12px; }
 .skfacts { margin-top: 12px; padding-top: 8px; border-top: 1px solid var(--line); font-size: 11.5px; color: var(--muted); display: grid; gap: 3px; }
 .mattext { white-space: pre-wrap; word-break: break-word; font: 12px/1.55 ui-monospace, SFMono-Regular, Menlo, monospace; max-height: 60vh; overflow: auto; background: var(--panel2); border: 1px solid var(--line); border-radius: 2px; padding: 10px 12px; margin: 0; }

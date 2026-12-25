@@ -47,6 +47,9 @@ const slack = fakeSlack({
     setTimeout(() => slack.mention({ user: 'UME0001', channel: 'CHELP01', ts: '1766480000.000400', thread_ts: '1766480000.000100', text: '<@UBOT001> 이 이슈 확인해줘' }), 1500);
   },
 });
+// An app that may read public channels and their names, not private ones.
+slack.s.scopes = ['app_mentions:read', 'channels:history', 'channels:read'];
+slack.s.channels = { CHELP01: { name: 'help' } };
 slack.thread('CHELP01', [
   { ts: '1766480000.000100', user: 'UOTHER1', text: '배포가 멈췄어요. <https://example.invalid/run/1|실행 기록> 참고' },
   { ts: '1766480000.000200', user: 'UOTHER2', text: '저도 같은 증상입니다', files: [{ name: 'deploy.log' }] },

@@ -12,6 +12,7 @@ import type { ChatEvent } from '../core/types';
 import { call, onEvent } from './bridge';
 import { applyEvent, askEl, copyText, type Item, itemEl, itemsFromLog, markdown, type Picture, readPictures, thumbsEl, workingEl } from './chatview';
 import { aboutBy, calledBy, nameWhyOf } from '../core/boards/names';
+import { channelLabel } from '../core/slackwords';
 import { $, el, errText, load, patch, save } from './dom';
 import { icon, named } from './icons';
 import { modelWindow, openPicker, pickLabel } from './pickmodel';
@@ -913,7 +914,7 @@ function cardEl(b: Board, items: Item[]): HTMLElement {
   // mark on a board, and the thread one press away.
   const mat = b.others ? open.get(b.id)?.view.material : null;
   if (mat) {
-    const line = el('div', 'prompt mat', `자료 m-${mat.id} · 슬랙 #${mat.channel} · 글 ${mat.messages}개 · 남이 쓴 글`);
+    const line = el('div', 'prompt mat', `자료 m-${mat.id} · 슬랙 ${channelLabel(mat.channel)} · 글 ${mat.messages}개 · 남이 쓴 글`);
     const look = el('button', 'x', '보기');
     look.onclick = () => window.dispatchEvent(new CustomEvent('royal:open-material', { detail: mat.id }));
     line.append(look);

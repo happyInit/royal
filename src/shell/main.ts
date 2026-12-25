@@ -1170,12 +1170,16 @@ function createWindow(): void {
             console.log(`smoke: the login list has the Slack row=${row}`);
             await click('#lt-slack');
             await until(`!document.getElementById('slack-scrim').hidden`, 5_000);
-            await run(`(() => { const v = ${JSON.stringify(slackSmoke)}; const set = (id, x) => { document.getElementById(id).value = x; }; set('sk-app', v.app); set('sk-bot', v.bot); set('sk-user', v.user); set('sk-ch', v.channel); set('sk-chn', 'help'); return true; })()`);
+            await run(`(() => { const v = ${JSON.stringify(slackSmoke)}; const set = (id, x) => { document.getElementById(id).value = x; }; set('sk-app', v.app); set('sk-bot', v.bot); set('sk-user', v.user); return true; })()`);
             await click('#sk-save');
             const connected = await until(`/연결됨/.test(document.querySelector('#slack-modal .skh')?.textContent ?? '')`, 15_000);
             const emptied = (await run(`document.getElementById('sk-app').value === '' && document.getElementById('sk-bot').value === ''`)) === true;
             await shot('slack-1-setup');
             console.log(`smoke: set up from the login list, connected, the token boxes emptied=${connected && emptied}`);
+            // No channel is asked for (J-122), and what an app made earlier lacks is said with what it is for.
+            const lackSaid = String(await run(`(document.querySelector('#slack-modal .sklack')?.innerText ?? '').replace(/\\n+/g, ' / ')`));
+            const noChannel = (await run(`!document.getElementById('sk-ch') && /채널은 따로 적지 않습니다/.test(document.getElementById('slack-modal').innerText)`)) === true;
+            console.log(`smoke: the setup asks for no channel and says what the app lacks=${noChannel && /groups:history · 비공개 채널의 글타래 읽기/.test(lackSaid) && /groups:read · 비공개 채널 이름 보기/.test(lackSaid) && !/channels:read/.test(lackSaid)}: ${lackSaid.slice(0, 200)}`);
             await click('#sk-close');
             await click('#loginbtn');
             if (await run(`document.getElementById('iris-main').hidden`)) await click('#newhand');

@@ -1,10 +1,12 @@
 // Slack (J-112, 12-23): the login list's row, the setup window (the two
-// tokens, the person's member ID, the channel to take tags from), and the
+// tokens and the person's member ID; tags come from every channel Iris was
+// invited to, J-122), and the
 // window that shows a material others wrote (a Slack thread) from the Iris
 // windows and a board's card. The tokens go to the shell's vault
 // (vault.slack.save) and never come back to the screen; the window shows only
 // whether there are any.
 import type { SlackState, SlackStatus } from '../core/slack';
+import { channelLabel, SLACK_SCOPES, unreadWhy } from '../core/slackwords';
 import { call, onEvent } from './bridge';
 import { $, el, errText } from './dom';
 
@@ -48,7 +50,7 @@ export function slackRows(): HTMLElement[] {
   const row = el('div', 'lrow');
   const name = el('div');
   name.append(el('b', undefined, 'Iris 태그'));
-  const sub = [s?.setup.channels.map((c) => `#${c.name}`).join(' ') ?? '', s?.status === 'down' ? (s.why ?? '') : ''].filter(Boolean).join(' · ');
+  const sub = s?.status === 'down' ? (s.why ?? '') : s?.status === 'connected' ? `Iris를 초대한 모든 채널${s.lacks.length ? ` · 앱에 없는 권한 ${s.lacks.length}개` : ''}` : '';
   if (sub) name.append(el('div', 'sc', sub));
   const look = LOOK[s?.status ?? 'unset'];
   const acts = el('span', 'la');
@@ -64,7 +66,6 @@ export function slackRows(): HTMLElement[] {
 function said(e: unknown): string {
   const t = errText(e);
   if (t.includes('bad member ID')) return '멤버 ID는 U나 W로 시작합니다';
-  if (t.includes('bad channel ID')) return '채널 ID는 C나 G로 시작합니다';
   return t;
 }
 
@@ -110,12 +111,9 @@ let note = '';
 function renderSetup(): void {
   const s = st;
   const keep = (id: string, fallback: string): string => document.getElementById(id) instanceof HTMLInputElement ? (document.getElementById(id) as HTMLInputElement).value : fallback;
-  const ch = s?.setup.channels[0];
   const app = input('sk-app', 'password', s?.tokens ? '저장됨 · 바꿀 때만 적기' : 'xapp-…', keep('sk-app', ''));
   const bot = input('sk-bot', 'password', s?.tokens ? '저장됨 · 바꿀 때만 적기' : 'xoxb-…', keep('sk-bot', ''));
   const user = input('sk-user', 'text', 'U…', keep('sk-user', s?.setup.user ?? ''));
-  const chId = input('sk-ch', 'text', 'C…', keep('sk-ch', ch?.id ?? ''));
-  const chName = input('sk-chn', 'text', '채널 이름', keep('sk-chn', ch && ch.name !== ch.id ? ch.name : ''));
   const on = input('sk-on', 'checkbox', '');
   on.checked = document.getElementById('sk-on') instanceof HTMLInputElement ? (document.getElementById('sk-on') as HTMLInputElement).checked : (s?.setup.on ?? true);
 
@@ -129,7 +127,7 @@ function renderSetup(): void {
     save.disabled = true;
     try {
       if (app.value.trim() || bot.value.trim()) st = await call<SlackState>('vault.slack.save', { app: app.value, bot: bot.value });
-      st = await call<SlackState>('slack.setup', { user: user.value.trim(), channels: chId.value.trim() ? [{ id: chId.value.trim(), name: chName.value.trim() }] : [], on: on.checked });
+      st = await call<SlackState>('slack.setup', { user: user.value.trim(), on: on.checked });
       // The boxes on the screen now (a state that came while saving drew them again).
       for (const id of ['sk-app', 'sk-bot']) {
         const box = document.getElementById(id);
@@ -164,8 +162,8 @@ function renderSetup(): void {
   // What came lately, for the person and the first real tag: names only, no words of anyone.
   const facts = el('div', 'skfacts');
   if (s?.lastTag) facts.append(el('div', undefined, `마지막 태그 ${clock(s.lastTag.at)} · ${s.lastTag.inThread ? '글타래 안' : '글타래 밖'} · 받은 칸 ${s.lastTag.fields.join(', ')}`));
-  if (s?.lastRead) facts.append(el('div', undefined, `마지막으로 읽은 글타래 ${clock(s.lastRead.at)} · 글 ${s.lastRead.messages}개${s.lastRead.more ? ' · 다 못 읽음' : ''}${s.lastRead.error ? ` · 못 읽음(${s.lastRead.error})` : ''}`));
-  if (s?.dropped) facts.append(el('div', undefined, `받지 않은 태그 ${s.dropped}개(남의 태그 · 다른 채널)`));
+  if (s?.lastRead) facts.append(el('div', undefined, `마지막으로 읽은 글타래 ${clock(s.lastRead.at)} · 글 ${s.lastRead.messages}개${s.lastRead.more ? ' · 다 못 읽음' : ''}${s.lastRead.error ? ` · 못 읽음: ${unreadWhy(s.lastRead.error)}(${s.lastRead.error})` : ''}`));
+  if (s?.dropped) facts.append(el('div', undefined, `받지 않은 태그 ${s.dropped}개(다른 사람의 태그)`));
   for (const g of s?.gaps ?? []) facts.append(el('div', undefined, `끊겼던 때 ${clock(g.from)} ~ ${g.to ? clock(g.to) : '지금'}`));
 
   $('slack-modal').replaceChildren(
@@ -173,12 +171,24 @@ function renderSetup(): void {
     field('앱 수준 토큰', app),
     field('봇 토큰', bot),
     field('내 멤버 ID', user),
-    field('채널', chId, chName),
     field('태그 받기', on),
+    el('div', 'sknote', '채널은 따로 적지 않습니다. 슬랙 채널에서 @iris를 부르고 초대하면, 그 채널에서 내가 단 태그를 받습니다.'),
+    ...lacking(s),
     ...(note ? [el('div', 'sknote', note)] : []),
     btns,
     ...(facts.childNodes.length ? [facts] : []),
   );
+}
+
+// What an app made earlier lacks, and how the person adds it (12-25): each by
+// its name in Slack and what it is for.
+function lacking(s: SlackState | null): HTMLElement[] {
+  if (!s?.lacks.length) return [];
+  const box = el('div', 'sklack');
+  box.append(el('b', undefined, '슬랙 앱에 없는 권한'));
+  for (const x of s.lacks) box.append(el('div', undefined, `${x} · ${SLACK_SCOPES[x] ?? ''}`));
+  box.append(el('div', 'sc', 'api.slack.com/apps에서 앱을 고르고 OAuth & Permissions의 Bot Token Scopes에 더한 뒤 다시 설치(Reinstall)하세요. 모두 읽기 권한입니다.'));
+  return [box];
 }
 
 type MaterialView = { id: number; source: string; at: string; meta: { channel: string; link: string | null; messages: number; cut: boolean }; text: string; board: number | null; boardName: string | null };
@@ -192,7 +202,7 @@ export async function openMaterial(id: number): Promise<void> {
     return;
   }
   const head = el('div', 'skh');
-  head.append(el('b', undefined, `자료 m-${m.id} · 남이 쓴 글`), el('span', 'sc', `슬랙 #${m.meta.channel} · 글 ${m.meta.messages}개${m.meta.cut ? ' · 앞부분만' : ''}${m.board ? ` · 판 '${m.boardName ?? ''}'` : ''}`));
+  head.append(el('b', undefined, `자료 m-${m.id} · 남이 쓴 글`), el('span', 'sc', `슬랙 ${channelLabel(m.meta.channel)} · 글 ${m.meta.messages}개${m.meta.cut ? ' · 앞부분만' : ''}${m.board ? ` · 판 '${m.boardName ?? ''}'` : ''}`));
   const btns = el('div', 'rowb');
   if (m.meta.link) {
     const go = el('button', 'sb', '슬랙에서 열기');

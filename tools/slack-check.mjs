@@ -3,7 +3,7 @@
 //   node tools/slack-check.mjs
 // The person's tag in a thread reaches Iris with the thread as material, after
 // the reply under way; Iris opens one board, which gets Royal's marked block;
-// others' tags and other channels are dropped; a tag sent again is taken once;
+// others' tags are dropped, the person's taken in every channel (J-122); a tag sent again is taken once;
 // the connection comes back after Slack's refresh and after a cut; and the
 // tokens are nowhere but the core's memory: not in the data folder, the core's
 // log, the screen's state, or the environment or arguments of a process it
@@ -111,7 +111,9 @@ try {
   await call('models.set', { work: 'important', agent: 'claude', model: 'opus', effort: 'high' });
   await call('iris.folder', { folder: work });
 
-  // Setting it up: nothing connects without the tokens, the member ID and a channel.
+  // Setting it up: nothing connects without the tokens and the member ID. This
+  // app was made before J-122: two scopes, and one channel set in Royal.
+  slack.s.scopes = ['app_mentions:read', 'channels:history'];
   let st = await call('slack.state');
   expect('at first: no tokens, not set', `${st.tokens} ${st.status}`, 'false unset');
   await refused('a member ID of another shape', 'slack.setup', { user: 'me', channels: [] }, 'bad member ID');
@@ -135,9 +137,9 @@ try {
     { ts: '1766480000.000400', user: ME, text: '<@UBOT001> 이 이슈 확인해줘' },
   ]);
 
-  // Someone else's tag, and the person's in another channel: dropped, counted, nothing kept.
+  // Someone else's tags, in that channel and in another: dropped, counted, nothing kept.
   slack.mention({ user: 'UOTHER1', channel: CH, ts: '1766480000.000250', thread_ts: ROOT, text: '<@UBOT001> 해 줘' });
-  slack.mention({ user: ME, channel: 'COTHER1', ts: '1766480000.000260', text: '<@UBOT001> 여기도' });
+  slack.mention({ user: 'UOTHER2', channel: 'COTHER1', ts: '1766480000.000260', text: '<@UBOT001> 여기도' });
   await until('two tags dropped', async () => (await call('slack.state')).dropped === 2);
   expect('others’ tags reach neither Iris nor a board', `${inbound.length} ${opened.length}`, '0 0');
 
@@ -232,6 +234,42 @@ try {
   const hv = await call('boards.view', { id: opened[4].id });
   expect('a board opened for a tag board’s side task carries the mark of others’ text, with no material of its own', `${hv.others} ${hv.from?.board === b.id} ${hv.material}`, 'true true null');
 
+  // The person's tag in a channel never set in Royal (J-122): taken, by the
+  // channel's ID while the app may not read names; what it lacks is said.
+  const next = async (what, channel, ts, words) => {
+    const [n, o, d] = [inbound.length, opened.length, dones()];
+    slack.mention({ user: ME, channel, ts, text: `<@UBOT001> ${words}` });
+    await until(what, () => inbound.length === n + 1);
+    await until(`${what}: its board`, () => opened.length === o + 1 && dones() > d);
+    return inbound.at(-1).from;
+  };
+  slack.s.channels = { [CH]: { name: 'help-new-name' }, COTHER1: { name: 'other' }, CSECRET1: { name: 'quiet-room', is_private: true } };
+  slack.thread('COTHER1', [{ ts: '1766480500.000100', user: 'UOTHER1', text: '다른 채널 문의' }, { ts: '1766480500.000200', user: ME, text: '<@UBOT001> 여기도' }]);
+  let f = await next('a tag in another channel', 'COTHER1', '1766480500.000200', '여기도');
+  expect('the person’s tag in a channel never set is taken, with its thread, by the ID', `${f.channel} ${f.messages} ${f.error}`, 'COTHER1 1 null');
+  let now = await call('slack.state');
+  expect('what the app was not given is said, from Slack’s own answer', now.lacks.join(' '), 'groups:history channels:read groups:read');
+  expect('names are not asked for while the app may not read them', slack.s.calls.filter((c) => c.method === 'conversations.info').length, 0);
+  // A private channel the app cannot read yet: the tag still comes, and why there is no thread is said.
+  slack.thread('CSECRET1', [{ ts: '1766480600.000100', user: 'UOTHER1', text: '비공개 문의' }, { ts: '1766480600.000200', user: ME, text: '<@UBOT001> 비공개도' }]);
+  f = await next('a tag in a private channel', 'CSECRET1', '1766480600.000200', '비공개도');
+  expect('a private channel without the scope: no thread, the reason given', `${f.channel} ${f.material} ${f.error}`, 'CSECRET1 null missing_scope');
+  expect('Iris is told why, to say so', said().filter((x) => x.front).at(-1).text.includes('Royal could not read the thread (missing_scope: 슬랙 앱에 이 채널을 읽을 권한이 없습니다. 비공개 채널이면 앱에 groups:history를 더하고 다시 설치하세요): there is no material. Tell the person so'), true);
+  // The scopes added and the app installed again: told with Slack's next
+  // answer, with no word to Royal; private channels are read, and names shown.
+  slack.s.scopes = ['app_mentions:read', 'channels:history', 'groups:history', 'channels:read', 'groups:read'];
+  slack.thread('CSECRET1', [{ ts: '1766480700.000100', user: 'UOTHER1', text: '비공개 문의 둘' }, { ts: '1766480700.000200', user: ME, text: '<@UBOT001> 이제' }]);
+  f = await next('a tag after the scopes were added', 'CSECRET1', '1766480700.000200', '이제');
+  now = await call('slack.state');
+  expect('with the scopes: the private thread read, the channel by its name, nothing lacking', `${f.channel} ${f.messages} ${f.error} ${now.lacks.length}`, 'quiet-room 1 null 0');
+  slack.thread(CH, [{ ts: '1766480800.000100', user: ME, text: '<@UBOT001> 이름' }]);
+  f = await next('a tag in the channel set before', CH, '1766480800.000100', '이름');
+  expect('a channel is called as Slack has it now, not as set before', f.channel, 'help-new-name');
+  // Saved again from the screen, which sends no channel: the one set before stays (an earlier Royal needs it).
+  st = await call('slack.setup', { user: ME, on: true });
+  expect('the channel set before is kept as it was', JSON.stringify(st.setup.channels), JSON.stringify([{ id: CH, name: 'help' }]));
+  await until('connected after saving', async () => (await status()) === 'connected');
+
   // The tokens: in the core's memory only.
   const files = allFiles(data);
   const inFiles = files.filter((f) => {
@@ -246,7 +284,7 @@ try {
   expect('the slack state says only whether there are tokens', JSON.stringify(await call('slack.state')).includes('xapp-') || JSON.stringify(await call('slack.state')).includes('xoxb-'), false);
   const hits = envHits();
   expect('no token in the environment or arguments of a process Royal started (Iris, boards)', `${hits.length >= 5} ${hits.some((h) => h.front)} ${hits.some((h) => !h.front)} ${hits.reduce((n, h) => n + h.hits, 0)}`, 'true true true 0');
-  expect('nothing of the threads reaches the core’s log', ['배포가', 'IGNORE', '이 이슈', '권한 문의'].filter((w) => log.includes(w)).length, 0);
+  expect('nothing of the threads reaches the core’s log', ['배포가', 'IGNORE', '이 이슈', '권한 문의', '비공개', 'quiet-room'].filter((w) => log.includes(w)).length, 0);
 
   // Forgotten, then turned off: no connection.
   st = await call('slack.tokens', {});
@@ -267,7 +305,8 @@ try {
   cores.push(second);
   // The tokens first, as the shell gives them when the app starts, before the
   // agents' environment is read (it is read once).
-  await second.call('slack.setup', { user: ME, channels: [{ id: CH, name: 'help' }] });
+  // Set up anew, with no channel (J-122).
+  await second.call('slack.setup', { user: ME });
   await second.call('slack.tokens', { app: APP, bot: BOT });
   await second.call('plugins.attach', { plugin: 'claude' });
   await second.call('models.set', { work: 'important', agent: 'claude', model: 'opus', effort: 'high' });

@@ -14,8 +14,13 @@
 // Royal reads with a bot token that has read scopes only, and never writes to
 // Slack.
 //
-// Only the person's own tags, in the channels they set, are taken. Others are
-// dropped and counted, and nothing of them is kept. A tag Slack sends again
+// Only the person's own tags are taken, in any channel the app was invited to
+// (J-122, 12-25 user: "슬랙에서 채널에 추가해서 부르면 바로 이어질수있도록"; before,
+// one channel set in Royal). Slack sends a tag only from a channel the app is
+// in ("If your app is mentioned but not part of a conversation (and not
+// invited to join), you won't receive an event", docs.slack.dev/reference/
+// events/app_mention). Others' tags are dropped and counted, and nothing of
+// them is kept. A tag Slack sends again
 // ("so that Slack knows whether to retry") is taken once.
 //
 // The two tokens live in the shell's vault (the OS keychain); the core holds
@@ -25,20 +30,23 @@ import { type Logger, LogLevel, SocketModeClient } from '@slack/socket-mode';
 import { WebClient } from '@slack/web-api';
 import type { DatabaseSync } from 'node:sqlite';
 import type { Material, Materials } from './materials';
+import { SLACK_SCOPES } from './slackwords';
 
 export interface SlackChannel {
   id: string;
   name: string;
 }
 
-// What the person sets: their own member ID, the channels to take tags from, and whether it is on.
+// What the person sets: their own member ID, and whether it is on. channels:
+// the one set before J-122, kept as it is: its name stands in while Slack
+// tells none, and an earlier Royal does not connect without one.
 export interface SlackSetup {
   user: string;
   channels: SlackChannel[];
   on: boolean;
 }
 
-// off: turned off · unset: the tokens, the member ID or a channel missing ·
+// off: turned off · unset: the tokens or the member ID missing ·
 // connecting · connected · down: not connected, with why.
 export type SlackStatus = 'off' | 'unset' | 'connecting' | 'connected' | 'down';
 
@@ -56,9 +64,12 @@ export interface SlackState {
   lastTag: { at: string; fields: string[]; inThread: boolean } | null;
   // The last thread read: how many messages, whether Slack had more, and an error.
   lastRead: { at: string; messages: number; more: boolean; error: string | null } | null;
-  // Tags not taken in this run (someone else's, another channel), and tags Slack sent again.
+  // Tags not taken in this run (someone else's), and tags Slack sent again.
   dropped: number;
   late: number;
+  // What the app was not given of what Royal reads with (slackwords.ts), as
+  // Slack said last; none while Slack has not said.
+  lacks: string[];
 }
 
 // What Iris is handed for one tag.
@@ -240,6 +251,7 @@ export class Slack {
   private lastRead: SlackState['lastRead'] = null;
   private dropped = 0;
   private late = 0;
+  private granted: string[] | null = null;
   private retry: NodeJS.Timeout | null = null;
   private retries = 0;
   private readonly api = testApi(process.env.ROYAL_SLACK_API);
@@ -287,6 +299,7 @@ export class Slack {
       lastRead: this.lastRead,
       dropped: this.dropped,
       late: this.late,
+      lacks: this.granted ? Object.keys(SLACK_SCOPES).filter((x) => !this.granted!.includes(x)) : [],
     };
   }
 
@@ -361,7 +374,7 @@ export class Slack {
       this.mark('off');
       return closed;
     }
-    if (!this.app || !this.bot || !s.user || !s.channels.length) {
+    if (!this.app || !this.bot || !s.user) {
       this.mark('unset');
       return closed;
     }
@@ -378,6 +391,7 @@ export class Slack {
       const r = await web.auth.test();
       if (gen !== this.gen) return;
       this.me = { bot: typeof r.user_id === 'string' ? r.user_id : '', url: typeof r.url === 'string' ? r.url : '' };
+      this.scopes(r);
     } catch (e) {
       if (gen === this.gen) this.down(errorCode(e));
       return;
@@ -407,6 +421,13 @@ export class Slack {
     }
   }
 
+  // What the app was given, as Slack says with an answer: after the person
+  // adds to it and installs it again, the next answer says so.
+  private scopes(r: { response_metadata?: { scopes?: string[] } }): void {
+    const list = r.response_metadata?.scopes;
+    if (Array.isArray(list)) this.granted = list.filter((x) => typeof x === 'string');
+  }
+
   // Not connected: said why, and tried again later unless trying cannot mend it.
   private down(code: string): void {
     this.mark('down', why(code));
@@ -428,19 +449,33 @@ export class Slack {
     this.lastTag = { at: new Date().toISOString(), fields: Object.keys(a.event).sort(), inThread: root !== ts };
     if (a.retry_num) this.late++;
     const s = this.setup();
-    const channel = s.channels.find((c) => c.id === e.channel);
+    const channel = typeof e.channel === 'string' && /^[CG][A-Z0-9]{2,30}$/.test(e.channel) ? e.channel : '';
     if (e.bot_id || !s.user || e.user !== s.user || !channel || !ts) {
       this.dropped++;
       return this.changed();
     }
-    if (!this.firstTime(`${channel.id}:${ts}`)) return this.changed();
+    if (!this.firstTime(`${channel}:${ts}`)) return this.changed();
     const names = new Names(s.user);
-    const read = await this.read(channel.id, root, ts, names);
+    const read = await this.read(channel, root, ts, names);
+    const name = await this.nameOf(channel, s);
     this.lastRead = { at: new Date().toISOString(), messages: read.messages, more: read.more, error: read.error };
-    const link = this.link(channel.id, root, root === ts ? null : ts);
-    const material = read.text ? this.materials.add('slack', { channel: channel.name, link, messages: read.messages, cut: read.cut }, read.text) : null;
+    const link = this.link(channel, root, root === ts ? null : ts);
+    const material = read.text ? this.materials.add('slack', { channel: name, link, messages: read.messages, cut: read.cut }, read.text) : null;
     this.changed();
-    this.hand({ words: this.words(typeof e.text === 'string' ? e.text : '', names), material, channel: channel.name, link, error: read.error });
+    this.hand({ words: this.words(typeof e.text === 'string' ? e.text : '', names), material, channel: name, link, error: read.error });
+  }
+
+  // The channel's name as Slack has it now (conversations.info), when the app
+  // may read it; else the name the person set for it before, or its ID.
+  private async nameOf(id: string, s: SlackSetup): Promise<string> {
+    const may = !this.granted || this.granted.includes('channels:read') || this.granted.includes('groups:read');
+    try {
+      const r = may ? await this.web?.conversations.info({ channel: id }) : undefined;
+      if (r?.channel?.name) return r.channel.name.slice(0, 80);
+    } catch {
+      // not told: as set before, or the ID
+    }
+    return s.channels.find((c) => c.id === id)?.name ?? id;
   }
 
   // A tag taken once. The last SEEN_MAX are kept in the database, so one Slack
@@ -484,6 +519,7 @@ export class Slack {
     try {
       for (let page = 0; page < PAGES_MAX; page++) {
         const r = await web.conversations.replies({ channel, ts: root, limit: PAGE, ...(cursor ? { cursor } : {}) });
+        this.scopes(r);
         got.push(...((r.messages ?? []) as SlackMessage[]));
         cursor = r.response_metadata?.next_cursor || undefined;
         more = !!r.has_more && !!cursor;
