@@ -75,6 +75,7 @@ export interface MapState {
   // name in several places, none nearer (unresolved), or outside the SSOT.
   lines: { total: number; doc: number; file: number; ai: number; shape: number; path: number; several: number; outside: number; via: number };
   parts: number;
+  // Places a step of this start could not do (what the map had of them stays; the next run tries again).
   failed: number;
   // This start by the agent's own count. ms is the runs' own time added up
   // (waiting for a free run not counted), apiMs the part of it the agent says
@@ -262,12 +263,15 @@ function runCmd(cmd: Command, input: string, ms: number): Promise<{ code: number
 // The one JSON object in an answer; anything around it is dropped. The
 // object is found by its braces (strings minded), so words around it that
 // hold braces do no harm; a comma left before a closing brace is forgiven.
-export function jsonIn(text: string): Record<string, unknown> | null {
+// An object 'is' turns down is passed over: when the whole answer does not
+// parse (a quote left open in it), a piece inside it does, and that piece
+// must not be taken for the answer.
+export function jsonIn(text: string, is: (o: Record<string, unknown>) => boolean = () => true): Record<string, unknown> | null {
   const parse = (s: string): Record<string, unknown> | null => {
     for (const t of [s, s.replace(/,\s*([}\]])/g, '$1')]) {
       try {
         const o = JSON.parse(t) as unknown;
-        if (o && typeof o === 'object' && !Array.isArray(o)) return o as Record<string, unknown>;
+        if (o && typeof o === 'object' && !Array.isArray(o) && is(o as Record<string, unknown>)) return o as Record<string, unknown>;
       } catch {
         // try the next way
       }
@@ -442,6 +446,9 @@ export class MapWork {
   private paused = false;
   private gate = new Gate(AT_ONCE);
   private tried = 0;
+  // Runs of this start that failed, and the places a step of it could not do.
+  private turnedAway = 0;
+  private readonly missed = new Set<number>();
   private sinceUsage = 0;
   // A limit turned a run away: no run starts before this time (all runs wait together).
   private coolUntil = 0;
@@ -521,8 +528,11 @@ export class MapWork {
   }
 
   // Runs left going when the app closed are closed as stopped; the steps go again.
+  // A reading kept as done with nothing in it (before 12-25 an answer that was
+  // no map counted as one) is a failed one: its place is read again.
   unfinished(): void {
     this.db.prepare("UPDATE map_runs SET state = 'stopped', ended_at = started_at WHERE state = 'running'").run();
+    this.db.prepare("UPDATE map_runs SET state = 'failed', error = 'no map in the answer' WHERE step = 'browse' AND state = 'done' AND trim(coalesce(summary, '')) = ''").run();
   }
 
   pause(): MapState {
@@ -626,6 +636,8 @@ export class MapWork {
     });
     this.paused = false;
     this.tried = 0;
+    this.turnedAway = 0;
+    this.missed.clear();
     this.sinceUsage = 0;
     this.coolUntil = 0;
     this.limitedInRow = 0;
@@ -762,8 +774,8 @@ export class MapWork {
       } else if (r.ok) this.limitedInRow = 0;
       this.tried++;
       if (!r.ok) {
-        this.st.failed++;
-        if (this.tried >= FIRST_FAILS && this.st.failed === this.tried && this.st.spent.costUsd === 0 && this.st.spent.limited === 0) this.st.blocked = '지도 만들기가 잇달아 실패해 멈췄습니다. 에이전트 로그인을 확인해 주세요.';
+        this.turnedAway++;
+        if (this.tried >= FIRST_FAILS && this.turnedAway === this.tried && this.st.spent.costUsd === 0 && this.st.spent.limited === 0) this.st.blocked = '지도 만들기가 잇달아 실패해 멈췄습니다. 에이전트 로그인을 확인해 주세요.';
       }
       if (++this.sinceUsage >= USAGE_EVERY) {
         this.sinceUsage = 0;
@@ -786,6 +798,17 @@ export class MapWork {
     this.db
       .prepare('UPDATE map_runs SET state = ?, ended_at = ?, error = ?, summary = coalesce(?, summary), notes = ?, masked = ?, asked = ?, yes = ?, no = ?, unsure = ?, week_end = ? WHERE id = ?')
       .run(state, new Date().toISOString(), fields.error ?? null, fields.summary ?? null, fields.notes === undefined ? null : JSON.stringify(fields.notes), fields.masked ?? 0, fields.asked ?? 0, fields.yes ?? 0, fields.no ?? 0, fields.unsure ?? 0, this.st.week.now, run);
+  }
+
+  // A step that could not be done: nothing of the place was changed, and it is
+  // asked again next time. Held or stopped is no failure of the place. The kind
+  // of failure only: what was handed over and the answer never go to a log.
+  private lost(run: number, place: Place, what: string, e: unknown): void {
+    const error = (e as Error).message.slice(0, 80);
+    this.closeRun(run, 'failed', { error });
+    if (error !== 'stopped') this.missed.add(place.id);
+    this.st.failed = this.missed.size;
+    console.error(`[map] ${what} failed: ${error}`);
   }
 
   private parts(source: number): P.PartRow[] {
@@ -963,14 +986,13 @@ export class MapWork {
       this.st.spent.masked += input.masked;
       const { r } = await this.ask(agent, cmd, input.text, BROWSE_MS, run);
       if (!r.ok) throw new Error(failKind(r));
-      const o = jsonIn(r.text);
+      // Every reading is asked for what the place is: an answer without it is no map of the place.
+      const o = jsonIn(r.text, (x) => str(x.summary) !== '');
       if (!o) throw new Error('no map in the answer');
       const got = this.writeBrowse(place, o, f.texts, f.ranges, index, dir);
       this.closeRun(run, 'done', { summary: str(o.summary, 400), masked: f.stats.masked, notes: { folder: f.stats, checks: got.checks, followed: (Array.isArray(o.followed) ? o.followed : []).map((x) => str(x)).slice(0, 20), unknown: (Array.isArray(o.unknown) ? o.unknown : []).map((x) => str(x)).slice(0, 20) } });
     } catch (e) {
-      this.closeRun(run, 'failed', { error: (e as Error).message.slice(0, 80) });
-      // The kind of failure only: what was handed over and the answer never go to a log.
-      console.error(`[map] reading a place failed: ${(e as Error).message.slice(0, 80)}`);
+      this.lost(run, place, 'reading a place', e);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
@@ -1011,6 +1033,8 @@ export class MapWork {
       const t = P.nearest(place.id, c.part, ts);
       lines.push({ from, to: t?.id ?? null, name: name || str(x.to, 200), count: t ? 0 : ts.length, rel: str(x.rel, 40) || '가리킴', ...c, origin: str(x.origin).includes('문서') ? 'doc' : 'file', at: '', why: str(x.to, 200) });
     }
+    // It cites, and none of it is in the place: no reading of this place, so what the map had stays.
+    if (checks.miss && !parts.length && !lines.length) throw new Error('nothing cited is in the place');
     inTx(this.db, () => {
       this.db.prepare("DELETE FROM map_lines WHERE source_id = ? AND origin IN ('doc', 'file')").run(place.id);
       this.db.prepare('DELETE FROM map_parts WHERE source_id = ?').run(place.id);
@@ -1043,6 +1067,8 @@ export class MapWork {
       const us = P.units(cands, f.texts, f.ranges);
       const { decided, cards, failedCards } = await this.decideUnits(agent, args, place, f, us, run);
       if (this.stopped() && decided.size < us.length) throw new Error('stopped');
+      // No card could be read: the lines decided before stay.
+      if (cards > 0 && failedCards === cards) throw new Error(`${failedCards} of ${cards} cards failed`);
       const { lines, count } = this.linesOf(place, f, decided);
       // A path line saying again what a line of the same code line says: left out.
       const spots = this.lineSpots(place.id, ['doc', 'file'], lines.filter((l) => l.origin !== 'path'));
@@ -1052,7 +1078,7 @@ export class MapWork {
         // Its paths were asked about with the rest.
         this.db.prepare("DELETE FROM map_runs WHERE source_id = ? AND step = 'paths' AND state = 'wanted'").run(place.id);
       });
-      this.closeRun(run, failedCards === cards && cards > 0 ? 'failed' : 'done', {
+      this.closeRun(run, 'done', {
         asked: us.length, ...count, masked: f.stats.masked,
         notes: {
           candidates: stats,
@@ -1062,8 +1088,7 @@ export class MapWork {
         error: failedCards ? `${failedCards} of ${cards} cards failed` : undefined,
       });
     } catch (e) {
-      this.closeRun(run, 'failed', { error: (e as Error).message.slice(0, 80) });
-      console.error(`[map] sorting a place failed: ${(e as Error).message.slice(0, 80)}`);
+      this.lost(run, place, 'sorting a place', e);
     }
   }
 
@@ -1084,20 +1109,21 @@ export class MapWork {
       const us = P.units(open, f.texts, f.ranges).filter((u) => u.path);
       const { decided, cards, failedCards } = us.length ? await this.decideUnits(agent, args, place, f, us, run) : { decided: new Map<P.Unit, { d: Decision; shown: P.Target[] }>(), cards: 0, failedCards: 0 };
       if (this.stopped() && decided.size < us.length) throw new Error('stopped');
+      // No card could be read: the lines decided before stay.
+      if (cards > 0 && failedCards === cards) throw new Error(`${failedCards} of ${cards} cards failed`);
       const { lines, count } = this.linesOf(place, f, decided);
       inTx(this.db, () => {
         this.db.prepare("DELETE FROM map_lines WHERE source_id = ? AND origin = 'path'").run(place.id);
         this.insert(place, lines.filter((l) => !l.path || !overlaps(spots, `${l.part}:${l.line}`, l.path, [l.to])), new Date().toISOString());
         this.db.prepare("DELETE FROM map_runs WHERE source_id = ? AND step = 'paths' AND state = 'wanted'").run(place.id);
       });
-      this.closeRun(run, failedCards === cards && cards > 0 ? 'failed' : 'done', {
+      this.closeRun(run, 'done', {
         asked: us.length, ...count, masked: f.stats.masked,
         notes: { candidates: stats, units: { path: us.length }, cards, failedCards, pathsSig: sig },
         error: failedCards ? `${failedCards} of ${cards} cards failed` : undefined,
       });
     } catch (e) {
-      this.closeRun(run, 'failed', { error: (e as Error).message.slice(0, 80) });
-      console.error(`[map] asking a place about its paths failed: ${(e as Error).message.slice(0, 80)}`);
+      this.lost(run, place, 'asking a place about its paths', e);
     }
   }
 

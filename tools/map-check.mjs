@@ -59,7 +59,7 @@ let input = '';
 process.stdin.on('data', (d) => (input += d));
 process.stdin.on('end', () => {
   fs.appendFileSync(rec + '/runs', JSON.stringify({ cwd: process.cwd(), args: a, input }) + '\\n');
-  const done = (result) => console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, num_turns: 3, result: JSON.stringify(result), total_cost_usd: 0.01, usage: { input_tokens: 10, output_tokens: 5 } }));
+  const done = (result, text = JSON.stringify(result)) => console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, num_turns: 3, result: text, total_cost_usd: 0.01, usage: { input_tokens: 10, output_tokens: 5 } }));
   if (input.startsWith('# 프로그램이 센 것:')) {
     // The reading agent: what the folder holds, then lines cited as they are.
     const files = [];
@@ -75,6 +75,12 @@ process.stdin.on('end', () => {
     });
     links.push({ from: 'x', to: 'y', name: '', rel: '부름', file: files[0], line: 1, quote: 'no such line anywhere', origin: '파일에서 확인' });
     const first = files[0];
+    // An answer that is no map of the place (rec/bad says how), as a model gives now and then.
+    const bad = files.includes('src/client.ts') && fs.existsSync(rec + '/bad') ? fs.readFileSync(rec + '/bad', 'utf8') : '';
+    const part = { path: 'src/', what: '시험용 폴더', place: '', file: files[0], line: 1, quote: 'no such line anywhere' };
+    if (bad === 'open quote') return done(null, JSON.stringify({ summary: '시험용 레포', parts: [part], links, followed: [], unknown: [] }).replace(/no such line anywhere"(?=[^]*$)/g, 'no such "line" anywhere"'));
+    if (bad === 'no summary') return done({ parts: [], links: [] });
+    if (bad === 'nothing there') return done({ summary: '다른 레포', parts: [part], links: [{ from: 'x', to: 'y', name: '', rel: '부름', file: files[0], line: 1, quote: 'no such line anywhere', origin: '파일에서 확인' }], followed: [], unknown: [] });
     const answer = () => done({ summary: '시험용 레포', parts: [{ path: path.dirname(first) + '/', what: '시험용 폴더', place: '', file: first, line: 1, quote: fs.readFileSync(first, 'utf8').split('\\n')[0] }], links, followed: ['시험'], unknown: [] });
     // The code repo is read slowly the first time: its reading still goes on when the config repo is sorted.
     const slow = rec + '/slow';
@@ -90,6 +96,7 @@ process.stdin.on('end', () => {
       console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: true, num_turns: 1, result: 'API Error: 429 rate_limit_error', total_cost_usd: 0, usage: { input_tokens: 0, output_tokens: 0 } }));
       return;
     }
+    if (fs.existsSync(rec + '/bad') && 'cards ' + (input.match(/^# 가려낼 것: (\\S+)/) || [])[1] === fs.readFileSync(rec + '/bad', 'utf8')) return done(null, 'no decisions');
     const n = [...input.matchAll(/^## 묶음 (\\d+) · /gm)].map((m) => m[1]);
     // The first card is answered keyed by example (one key too many), as a model sometimes does.
     const once = rec + '/keyed-past';
@@ -256,6 +263,60 @@ try {
   expect('no text handed over reached the core log', [SECRETMARK, 'payments-api:8080'].some((s) => log.includes(s)), false);
   expect('an answer keyed past its units is not kept, and the card is asked again', log.includes('keyed past the units'), true);
 
+  {
+    // An answer that is no map (12-25: one with a quote left open was kept as an
+    // empty map, and the lines drawn before were gone): what the map had stays,
+    // the place is told as not done, and the next run reads it again.
+    const held = () => {
+      const d = new DatabaseSync(join(data, 'royal.db'), { readOnly: true });
+      const of = (sql) => JSON.stringify(d.prepare(sql).all(svcId));
+      const out = {
+        read: of("SELECT from_item, to_item, to_name, part, line, quote, origin, version FROM map_lines WHERE source_id = ? AND origin IN ('doc', 'file') ORDER BY id"),
+        parts: of('SELECT path, what, part, line, quote, version FROM map_parts WHERE source_id = ? ORDER BY rowid'),
+        sorted: of("SELECT from_item, to_item, to_name, part, line, quote, origin, version FROM map_lines WHERE source_id = ? AND origin IN ('ai', 'shape', 'path') ORDER BY id"),
+        last: (step) => d.prepare('SELECT state, error FROM map_runs WHERE source_id = ? AND step = ? ORDER BY id DESC LIMIT 1').get(svcId, step),
+      };
+      const lasts = { browse: out.last('browse'), sort: out.last('sort') };
+      d.close();
+      return { ...out, ...lasts };
+    };
+    const again = async (n) => {
+      writeFileSync(join(svc, 'src/notify.ts'), `export const hook = 'http://payments-api:8080/again${n}';\n`);
+      git(svc, 'add', '-A');
+      git(svc, 'commit', '-q', '-m', `again ${n}`);
+      await call('ssot.readAll');
+    };
+    const had = held();
+    expect('before the bad answers: lines read, a layout and lines sorted are there', [had.read, had.parts, had.sorted].every((x) => x.length > 20), true);
+    let turn = 0;
+    for (const [bad, error] of [['open quote', 'no map in the answer'], ['no summary', 'no map in the answer'], ['nothing there', 'nothing cited is in the place']]) {
+      await again(++turn);
+      writeFileSync(join(rec, 'bad'), bad);
+      const r = await call('map.run', { press: true });
+      const h = held();
+      expect(`a reading answered with ${bad}: failed, and the lines and layout read before stay`, `${h.browse.state} ${h.browse.error} ${h.read === had.read} ${h.parts === had.parts}`, `failed ${error} true true`);
+      expect(`a reading answered with ${bad}: one place not done is told, its sorting went on, and it waits for the next run`, `${r.state.failed} ${h.sort.state} ${(await call('map.jobs')).map((j) => `${j.name}:${j.step}`)} ${(await call('map.built')).waiting}`, '1 done svc-a:browse 1');
+    }
+    const sortedBefore = held().sorted;
+    await again(++turn);
+    writeFileSync(join(rec, 'bad'), 'cards svc-a');
+    const noCards = await call('map.run', { press: true });
+    const afterCards = held();
+    expect('a sorting none of whose cards could be read: failed, and the lines sorted before stay', `${afterCards.sort.state} ${/^(\d+) of \1 cards failed$/.test(afterCards.sort.error)} ${afterCards.sorted === sortedBefore} ${noCards.state.failed}`, 'failed true true 1');
+    expect('and only the sorting is asked again', (await call('map.jobs')).map((j) => `${j.name}:${j.step}`), ['svc-a:sort']);
+    // Another place fails in the next run: the one before it is no longer told.
+    writeFileSync(join(ops, 'README.md'), '# gitops\nDeploy documents for the shop, kept by hand.\n');
+    git(ops, 'add', '-A');
+    git(ops, 'commit', '-q', '-m', 'words');
+    await call('ssot.readAll');
+    writeFileSync(join(rec, 'bad'), 'cards gitops');
+    const other = await call('map.run', { press: true });
+    expect('what the last run could not do is not counted in this one', `${other.state.failed} ${(await call('map.jobs')).map((j) => `${j.name}:${j.step}`)}`, '1 gitops:sort');
+    rmSync(join(rec, 'bad'));
+    const mended = await call('map.run', { press: true });
+    expect('the next run does what was left, and nothing is told as not done', `${mended.ended} ${mended.state.failed} ${(await call('map.jobs')).length}`, 'done 0 0');
+  }
+
   // Shared packages (지도 ㉠): lib-pay imports lib-core; svc-a imports lib-pay.
   writeFileSync(join(ops, 'apps/more.yaml'), ['ledger-api', 'audit-api', 'fx-api', 'notice-api'].map((x) => `apiVersion: v1\nkind: Service\nmetadata:\n  name: ${x}\nspec:\n  ports:\n    - port: 80\n`).join('---\n'));
   git(ops, 'add', '-A');
@@ -351,6 +412,12 @@ try {
   git(ops, 'add', '-A');
   git(ops, 'commit', '-q', '-m', 'one more route');
   await call('ssot.readAll');
+  // None of its cards could be read: its path lines stay, and it still waits for its paths.
+  writeFileSync(join(rec, 'bad'), 'cards svc-a');
+  const unread = await call('map.run', { press: true });
+  const pathLines = (it) => JSON.stringify(it.out.filter((l) => l.origin === 'path').map((l) => l.id).sort());
+  expect('asked about its paths and no card could be read: its path lines stay, and it is asked again next time', `${pathLines(sa).length > 2} ${pathLines(await call('map.item', { id: place.id })) === pathLines(sa)} ${unread.state.failed} ${(await call('map.jobs')).map((j) => `${j.name}:${j.step}`)}`, 'true true 1 svc-a:paths');
+  rmSync(join(rec, 'bad'));
   const mark = runsNow().length;
   expect('the run after the route ends done', (await call('map.run', { press: true })).ended, 'done');
   expect('the routes changed: the place sorted already waits for its paths, nothing else of it', /\[map\] paths checked: \d+ places, 1 to ask about their paths/.test(log), true);
@@ -444,6 +511,21 @@ try {
   live.close();
   const db = new DatabaseSync(copy);
   const now = '2026-01-02T03:04:05.000Z';
+  // At a start: an empty reading an older Royal kept as done is a failed one; the others stay as they are.
+  const readings = () => db.prepare("SELECT state, count(*) AS n FROM map_runs WHERE step = 'browse' GROUP BY state ORDER BY state").all().map((r) => `${r.state} ${r.n}`).join(', ');
+  const wasDone = db.prepare("SELECT count(*) AS n FROM map_runs WHERE step = 'browse' AND state = 'done'").get().n;
+  const wasFailed = db.prepare("SELECT count(*) AS n FROM map_runs WHERE step = 'browse' AND state = 'failed'").get().n;
+  const hollow = db.prepare("INSERT INTO map_runs (source_id, step, version, started_at, ended_at, state, summary) VALUES (?, 'browse', 'v0', ?, ?, 'done', ?)");
+  hollow.run(svcId, now, now, '');
+  hollow.run(opsId, now, now, null);
+  MapWork.prototype.unfinished.call({ db });
+  const told = { missed: new Set(), st: {}, closeRun: () => undefined };
+  const say = console.error;
+  console.error = () => undefined;
+  for (const [id, why] of [[7, 'stopped'], [8, 'timeout'], [8, 'limited']]) MapWork.prototype.lost.call(told, 1, { id }, 'a step', new Error(why));
+  console.error = say;
+  expect('a step held before it was done is no failure, and a place is told once', `${told.st.failed} ${[...told.missed]}`, '1 8');
+  expect('at a start, readings kept as done with nothing in them are failed ones, no other changed', readings(), `done ${wasDone}, failed ${wasFailed + 2}`);
   const source = (name, kind = 'remote') => Number(db.prepare("INSERT INTO sources (kind, location, name, added_at, version) VALUES (?, ?, ?, ?, 'v2')").run(kind, `made-up/${name}`, name, now).lastInsertRowid);
   const itemOf = (src, part, kind, name) => Number(db.prepare('INSERT INTO items (source_id, part, kind, name, checked_at) VALUES (?, ?, ?, ?, ?)').run(src, part, kind, name, now).lastInsertRowid);
   const lineOf = (src, from, to, name, quote, more = {}) => db.prepare("INSERT INTO map_lines (source_id, from_item, to_item, to_name, to_count, rel, part, line, quote, origin, at, why, checked_at, version) VALUES (?, ?, ?, ?, ?, 'calls', ?, 7, ?, ?, ?, '', ?, 'v2')").run(src, from, to, name, to ? 1 : 0, more.part ?? '.ci/ship.yaml', quote, more.origin ?? 'file', more.at ?? '', now);
