@@ -817,11 +817,10 @@ export class Boards {
     this.send('board.removed', { id });
   }
 
-  // A board's name given or changed (12-24): by the person on its card, by
-  // Iris when the person asks, or by the board's own session, which names its
+  // A board's name given or changed (12-24): by Iris when the person asks, or by the board's own session, which names its
   // board once, while it has none. The program keeps that, not the
   // instructions: a session never changes a name the person or Iris gave.
-  rename(id: number, raw: unknown, by: 'person' | 'iris' | 'board'): Board {
+  rename(id: number, raw: unknown, by: 'iris' | 'board'): Board {
     const r = this.row(id);
     if (by === 'board' && r.name !== null) throw new Error(`This board is called "${r.name}" already, and only the person renames it.`);
     const name = this.takeName(raw, id, !!r.archived_at);

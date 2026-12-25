@@ -392,9 +392,17 @@ try {
   await call('boards.raise', { id: t.id, text: 'NAMEAGAIN 다른 이름' });
   await until('the reply to naming again', () => reports(t.id) === 4);
   expect('named already: its session cannot change the name', `${btext(t.id)} ${(await call('boards.view', { id: t.id })).name}`, 'name again: This board is called "TOUCH" already, and only the person renames it. TOUCH');
-  // The person renames it on its card; its session still cannot.
-  const renamed = await call('boards.rename', { id: t.id, name: '  사람이   지은 이름 ' });
-  expect('renamed by the person: spaces at the ends off, a run of them one', renamed.name, '사람이 지은 이름');
+  // The person has Iris rename it (J-121: not on its card); its session still cannot.
+  const renameTo = async (name) => {
+    const n = dones();
+    await call('iris.send', { text: `RENAME ${t.id} ${JSON.stringify(name)}` });
+    await until('Iris’s answer to the rename', () => dones() > n);
+    return texts().at(-1);
+  };
+  const nameNow = async () => (await call('boards.view', { id: t.id })).name;
+  await renameTo('  사람이   지은 이름 ');
+  expect('renamed at the person’s word: spaces at the ends off, a run of them one', await nameNow(), '사람이 지은 이름');
+  await refused('a card has no way to rename', 'boards.rename', { id: t.id, name: '카드 이름' }, 'unknown method');
   await call('boards.raise', { id: t.id, text: 'NAMEAGAIN 판이 지은 이름' });
   await until('the reply to naming after the person', () => reports(t.id) === 5);
   expect('the person’s name stays: the session cannot change it', `${btext(t.id).startsWith('name again: This board is called "사람이 지은 이름" already')} ${(await call('boards.view', { id: t.id })).name}`, 'true 사람이 지은 이름');
@@ -410,15 +418,17 @@ try {
     ['a number', '17', 'number'],
     ['판 and a number', '판 17', 'number'],
     ['not words', 17, 'empty'],
-  ]) await refused(`a name with ${label} is refused, and why`, 'boards.rename', { id: t.id, name }, `bad name (${why})`);
+  ]) expect(`a name with ${label} is refused, and why`, (await renameTo(name)).startsWith(`rename: bad name (${why})`), true);
   expect('a name refused changes nothing', (await call('boards.view', { id: t.id })).name, '사람이 지은 이름');
-  expect('twenty letters are a name', (await call('boards.rename', { id: t.id, name: '스무 글자 꽉 채운 이름입니다요 네요' })).name, '스무 글자 꽉 채운 이름입니다요 네요');
+  await renameTo('스무 글자 꽉 채운 이름입니다요 네요');
+  expect('twenty letters are a name', await nameNow(), '스무 글자 꽉 채운 이름입니다요 네요');
   // One name for one board on the lists, case and spaces aside; the archive may share it.
-  await refused('the name of another board on the lists is refused', 'boards.rename', { id: t.id, name: '디스크  경보' }, 'bad name (taken)');
+  expect('the name of another board on the lists is refused', (await renameTo('디스크  경보')).startsWith('rename: bad name (taken)'), true);
   await call('boards.archive', { id: bid });
-  expect('the name of a board in the archive is free', (await call('boards.rename', { id: t.id, name: '디스크 경보' })).name, '디스크 경보');
+  await renameTo('디스크 경보');
+  expect('the name of a board in the archive is free', await nameNow(), '디스크 경보');
   await refused('out of the archive not while a board on the lists has its name', 'boards.unarchive', { id: bid }, 'bad name (taken)');
-  await call('boards.rename', { id: t.id, name: 'TOUCH 다시' });
+  await renameTo('TOUCH 다시');
   expect('out of the archive once its name is free', (await call('boards.unarchive', { id: bid })).archivedAt, null);
 
   await call('boards.press', { id: t.id, button: 'fold' });
@@ -876,7 +886,7 @@ try {
     // Each name kept in the board's record, who gave it (12-24).
     const kept = new DatabaseSync(join(data, 'royal.db'), { readOnly: true });
     const names = (id) => kept.prepare("SELECT text FROM board_log WHERE board_id = ? AND kind = 'name' ORDER BY id").all(id).map((r) => { const o = JSON.parse(r.text); return `${o.by}:${o.from ?? '-'}>${o.to}`; }).join(' ');
-    expect('each name in the record, who gave it', `${names(bid)} | ${names(t.id)}`, 'iris:->BOARD 디스크 iris:BOARD 디스크>디스크 경보 | board:->TOUCH person:TOUCH>사람이 지은 이름 person:사람이 지은 이름>스무 글자 꽉 채운 이름입니다요 네요 person:스무 글자 꽉 채운 이름입니다요 네요>디스크 경보 person:디스크 경보>TOUCH 다시');
+    expect('each name in the record, who gave it', `${names(bid)} | ${names(t.id)}`, 'iris:->BOARD 디스크 iris:BOARD 디스크>디스크 경보 | board:->TOUCH iris:TOUCH>사람이 지은 이름 iris:사람이 지은 이름>스무 글자 꽉 채운 이름입니다요 네요 iris:스무 글자 꽉 채운 이름입니다요 네요>디스크 경보 iris:디스크 경보>TOUCH 다시');
     kept.close();
     expect('the names kept for the folder', values.find((v) => v.key === `mcp.known:${realpathSync(work)}`)?.value, '["alpha","beta","claude.ai Example Docs","gamma"]');
   }

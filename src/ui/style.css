@@ -491,12 +491,8 @@ button.ssot-total:hover { border-color: var(--muted); }
 .bpanes .dh[draggable] { cursor: grab; }
 .bpanes .dh > .dt { grid-area: title; min-width: 0; padding-top: 2px; }
 .bpanes .dh .title { font-size: 15.5px; font-weight: 700; line-height: 1.35; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
-/* A board's name (12-24): a press changes it in place; the line of what the work is under it, one line. */
-.bpanes .dh .title[data-act="rename"] { cursor: text; }
+/* Under a board's name (12-24), the line of what the work is, one line. */
 .bpanes .dh .desc { margin-top: 2px; font-size: 12.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.bpanes .dh .namebox { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-.bpanes .dh .nameinp { flex: 1 1 140px; min-width: 0; font: inherit; font-size: 15px; font-weight: 700; padding: 3px 8px; border: 1px solid var(--accent); border-radius: 6px; background: var(--panel); color: inherit; }
-.bpanes .dh .nameerr { flex: 1 1 100%; font-size: 12px; color: var(--red); }
 .bpanes .who { grid-area: who; min-height: 26px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; color: var(--muted); font-size: 12px; }
 .bpanes .lbl { font-size: 11px; font-weight: 700; padding: 1px 6px; border-radius: 2px; white-space: nowrap; display: inline-block; }
 .l-decide { color: var(--amber); border: 1px solid var(--amber); }

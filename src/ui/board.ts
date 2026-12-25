@@ -11,7 +11,7 @@ import type { Board, BoardView } from '../core/boards/boards';
 import type { ChatEvent } from '../core/types';
 import { call, onEvent } from './bridge';
 import { applyEvent, askEl, copyText, type Item, itemEl, itemsFromLog, markdown, type Picture, readPictures, thumbsEl, workingEl } from './chatview';
-import { aboutBy, calledBy, NAME_SAYS, nameKey, nameWhy, nameWhyOf } from '../core/boards/names';
+import { aboutBy, calledBy, nameWhyOf } from '../core/boards/names';
 import { $, el, errText, load, patch, save } from './dom';
 import { icon, named } from './icons';
 import { modelWindow, openPicker, pickLabel } from './pickmodel';
@@ -50,11 +50,6 @@ interface CardUi {
   more: boolean;
   prompt: boolean;
   result: string;
-  // The name being changed on the head (12-24): the box is open, what is typed
-  // in it, and why Royal did not take the last try (in the person's words).
-  naming: boolean;
-  nameText: string;
-  nameErr: string;
 }
 
 let boards: Board[] = [];
@@ -90,7 +85,7 @@ let late = false;
 
 const uiOf = (id: number): CardUi => {
   let u = uis.get(id);
-  if (!u) uis.set(id, (u = { pick: '1', own: '', pics: [], ask: '', archive: false, note: '', more: false, prompt: false, result: '', naming: false, nameText: '', nameErr: '' }));
+  if (!u) uis.set(id, (u = { pick: '1', own: '', pics: [], ask: '', archive: false, note: '', more: false, prompt: false, result: '' }));
   return u;
 };
 const openIds = (): number[] => cols.flat();
@@ -487,7 +482,7 @@ async function shelve(id: number, what: 'in' | 'out' | 'delete'): Promise<void> 
     if (what === 'delete') toast('판', `'${gone ? calledBy(gone) : ''}' 판을 지웠습니다.`);
   } catch (e) {
     // Out of the archive only once no board on the lists has its name (12-24).
-    toast('판', nameWhyOf(errText(e)) === 'taken' ? '목록에 같은 이름의 판이 있어 꺼내지 않았습니다. 한쪽 이름을 바꾼 뒤 꺼내세요.' : errText(e), 'red');
+    toast('판', nameWhyOf(errText(e)) === 'taken' ? '목록에 같은 이름의 판이 있어 꺼내지 않았습니다. Iris에게 말해 한쪽 이름을 바꾼 뒤 꺼내세요.' : errText(e), 'red');
   }
   await loadList();
   drawn = '';
@@ -848,23 +843,15 @@ function cardEl(b: Board, items: Item[]): HTMLElement {
   pv.title = '끝난 판을 잠깐 보는 카드입니다. 다른 끝난 판을 누르면 이 자리에서 바뀝니다. 계속 두려면 끌어서 놓으세요.';
   // Its name (12-24, user 10:54 via planning: "제목보다 뭔가 핵심단어로"), two
   // lines at most (style.css), and under it the line of what the work is. The
-  // number is in the name's hover only, to match the records kept by it. A
-  // press on the name changes it in place (nameBox); a board with no name yet
-  // shows its title there.
-  if (u.naming) left.append(pv, nameBox(b, u));
-  else {
-    const t = el('div', `title${b.name ? '' : ' noname'}`, calledBy(b));
-    t.dataset.act = 'rename';
-    t.title = `${aboutBy(b) ? `${aboutBy(b)}\n` : ''}판 번호 ${b.id} · 누르면 이름을 ${b.name ? '고칩니다' : '짓습니다'}`;
-    t.onclick = (e) => {
-      e.stopPropagation();
-      startNaming(b);
-    };
-    left.append(pv, t);
-    if (aboutBy(b)) left.append(el('div', 'desc', aboutBy(b)));
-    else if (going) left.append(el('div', 'desc', '이름 짓는 중'));
-    else if (!ended) left.append(el('div', 'desc', '이름 없음 · 이름을 눌러 짓기'));
-  }
+  // number is in the name's hover only, to match the records kept by it. The
+  // agents name boards, and the person asks Iris for another name (J-121,
+  // 12-24 user, of changing it here: "이거까진 필요없을거같아"). A board with no
+  // name yet shows its title there.
+  const t = el('div', `title${b.name ? '' : ' noname'}`, calledBy(b));
+  t.title = `${aboutBy(b) ? `${aboutBy(b)}\n` : ''}판 번호 ${b.id}`;
+  left.append(pv, t);
+  if (aboutBy(b)) left.append(el('div', 'desc', aboutBy(b)));
+  else if (!b.name && going) left.append(el('div', 'desc', '이름 짓는 중'));
   const hb = el('div', 'hbtn');
   // 기록 (K-84): what this board's session did, its tools included, under the
   // cards. A word: no picture says it to everyone (J-94).
@@ -907,8 +894,7 @@ function cardEl(b: Board, items: Item[]): HTMLElement {
     ]);
   };
   hb.append(rec, term, more, ...(ended ? [] : [minBtn(b.id)]), x);
-  // Not dragged while its name is being typed (the box's text is selected with the mouse).
-  dh.draggable = !u.naming;
+  dh.draggable = true;
   dh.append(left, hb, w);
   head.append(dh, stepsEl(b));
   pane.append(head);
@@ -1061,96 +1047,6 @@ function cardEl(b: Board, items: Item[]): HTMLElement {
   // The buttons, and what the person is asked for Check and Fold.
   if (!ended) pane.append(footEl(b, u, going));
   return pane;
-}
-
-// The box a board's name is changed in, on its head in place of the name:
-// Enter or 저장 keeps it, Esc or 그만 leaves it. What Royal does not take is
-// said under it in the person's words (names.ts), the box kept as typed.
-function nameBox(b: Board, u: CardUi): HTMLElement {
-  const box = el('div', 'namebox');
-  const inp = el('input', 'nameinp');
-  inp.dataset.act = 'name';
-  inp.value = u.nameText;
-  inp.placeholder = '핵심 낱말 1~3개, 20자 안';
-  inp.setAttribute('aria-label', '판 이름');
-  inp.oninput = () => {
-    u.nameText = inp.value;
-  };
-  inp.onkeydown = (e) => {
-    if (e.isComposing || e.keyCode === 229) return;
-    if (e.key === 'Enter') {
-      e.preventDefault();
-      void saveName(b.id);
-    } else if (e.key === 'Escape') {
-      // Taken here: the page's own Esc (app.ts) leaves a key already handled.
-      e.preventDefault();
-      stopNaming(b.id);
-    }
-  };
-  const ok = el('button', 'x', '저장');
-  ok.dataset.act = 'name-ok';
-  ok.onclick = (e) => {
-    e.stopPropagation();
-    void saveName(b.id);
-  };
-  const no = el('button', 'x', '그만');
-  no.dataset.act = 'name-no';
-  no.onclick = (e) => {
-    e.stopPropagation();
-    stopNaming(b.id);
-  };
-  box.append(inp, ok, no);
-  if (u.nameErr) box.append(el('div', 'nameerr', u.nameErr));
-  return box;
-}
-
-function startNaming(b: Board): void {
-  const u = uiOf(b.id);
-  u.naming = true;
-  u.nameText = b.name ?? '';
-  u.nameErr = '';
-  drawn = '';
-  changed();
-  requestAnimationFrame(() => {
-    const inp = document.querySelector<HTMLInputElement>(`#board-main .pane[data-id="${b.id}"] [data-act="name"]`);
-    inp?.focus();
-    inp?.select();
-  });
-}
-
-function stopNaming(id: number): void {
-  const u = uiOf(id);
-  u.naming = false;
-  u.nameText = '';
-  u.nameErr = '';
-  drawn = '';
-  changed();
-}
-
-// The name as typed goes to Royal, which takes it or says why not. The same
-// check runs here first (names.ts), so the reason shows without a round trip;
-// another board on the lists with the name is one (not for one in the archive).
-async function saveName(id: number): Promise<void> {
-  const u = uiOf(id);
-  const self = byId(id);
-  const taken = !self?.archivedAt && boards.some((x) => x.id !== id && !x.archivedAt && !!x.name && nameKey(x.name) === nameKey(u.nameText));
-  const why = nameWhy(u.nameText) ?? (taken ? 'taken' : null);
-  if (why) u.nameErr = NAME_SAYS[why];
-  else {
-    try {
-      await call<Board>('boards.rename', { id, name: u.nameText });
-      u.naming = false;
-      u.nameText = '';
-      u.nameErr = '';
-      await loadView(id);
-      await loadList();
-    } catch (e) {
-      const w = nameWhyOf(errText(e));
-      u.nameErr = w ? NAME_SAYS[w] : errText(e);
-    }
-  }
-  drawn = '';
-  changed();
 }
 
 function optionsEl(b: Board, u: CardUi): HTMLElement {
@@ -1355,7 +1251,7 @@ function baseKey(id: number, o: { view: BoardView; items: Item[] }): string {
   const last = o.items[o.items.length - 1];
   return JSON.stringify([o.view, pickLabel(o.view.pick), o.items.length, last && last.kind === 'text' ? last.text.length : 0, termId === id]);
 }
-const uiKey = (u: CardUi): string => JSON.stringify([u.pick, u.ask, u.archive, u.more, u.prompt, u.result, u.pics.length, u.naming, u.nameErr]);
+const uiKey = (u: CardUi): string => JSON.stringify([u.pick, u.ask, u.archive, u.more, u.prompt, u.result, u.pics.length]);
 // A card's own screen state: its UI, and the background lines opened to their last lines (bgEl).
 const cardUi = (id: number): string => uiKey(uiOf(id)) + JSON.stringify([...tailOpen].filter((k) => k.startsWith(`${id}:`)));
 

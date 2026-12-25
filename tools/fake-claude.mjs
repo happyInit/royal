@@ -388,7 +388,9 @@ rl.createInterface({ input: process.stdin }).on('line', async (line) => {
     reply = r.text || r.error;
   } else if (front && text.startsWith('RENAME ')) {
     // The person asks Iris to rename a board (12-24): RENAME <number> <name>.
-    const [, id, name] = /^RENAME (\\d+) (.+)$/.exec(text) || [];
+    // A name in quotes is JSON, for one no line can hold (a line break) or that is no text.
+    const [, id, said] = /^RENAME (\\d+) (.+)$/.exec(text) || [];
+    const name = /^(?:"|\\d+$)/.test(said) ? JSON.parse(said) : said;
     out({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 't4', name: 'mcp__royal__rename_board', input: { id: Number(id), name } }] } });
     const r = await mcpCall('rename_board', { id: Number(id), name });
     out({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 't4', is_error: !!r.isError, content: r.text || r.error }] } });

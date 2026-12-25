@@ -43,17 +43,6 @@ export const calledBy = (b: { name: string | null; title: string }): string => b
 // The line of what it is about, shown with the name: its title, unless that says the name again.
 export const aboutBy = (b: { name: string | null; title: string }): string => (b.name && nameKey(b.name) !== nameKey(b.title) ? b.title : '');
 
-// Why, for the person (the screen).
-export const NAME_SAYS: Record<NameWhy, string> = {
-  empty: '이름을 적어 주세요.',
-  short: '이름은 두 글자 이상이어야 합니다.',
-  long: `이름은 ${NAME_MAX}자 안이어야 합니다.`,
-  hidden: '줄바꿈이나 보이지 않는 글자는 이름에 쓸 수 없습니다.',
-  dash: '긴 줄표는 이름에 쓸 수 없습니다(붙임표 -는 됩니다).',
-  number: '번호만으로 된 이름은 쓸 수 없습니다.',
-  taken: '목록에 같은 이름의 판이 있습니다.',
-};
-
 // Why, for the agent (its tool's answer).
 const NAME_TELLS: Record<NameWhy, string> = {
   empty: 'the name is empty',
@@ -66,7 +55,7 @@ const NAME_TELLS: Record<NameWhy, string> = {
 };
 
 // Royal's answer to a name it does not take. Its first words name the reason,
-// so the screen can say it in the person's words (nameWhyOf).
+// so the screen can tell it from another failure (nameWhyOf).
 export class NameError extends Error {
   constructor(readonly why: NameWhy, detail = '') {
     super(`bad name (${why}): ${NAME_TELLS[why]}${detail}. Choose other words.`);
@@ -75,5 +64,5 @@ export class NameError extends Error {
 
 export const nameWhyOf = (message: string): NameWhy | null => {
   const why = /^bad name \((\w+)\)/.exec(message)?.[1];
-  return why && why in NAME_SAYS ? (why as NameWhy) : null;
+  return why && why in NAME_TELLS ? (why as NameWhy) : null;
 };

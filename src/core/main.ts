@@ -551,8 +551,6 @@ const handlers: Record<string, (p: Params) => unknown> = {
   'boards.list': () => boards.list(),
   'boards.view': (p) => boards.view(rowId(p.id)),
   'boards.open': (p) => boards.open(text(p.task, 'task').slice(0, 200_000)),
-  // A board's name, given or changed by the person on its card (12-24).
-  'boards.rename': (p) => boards.rename(rowId(p.id), p.name, 'person'),
   // A Raise and a Call with the person's own plan may carry pictures (the card's box, like the Iris window's).
   'boards.raise': (p) => boards.raise(rowId(p.id), typeof p.text === 'string' ? p.text.slice(0, 200_000) : '', images(p.images)),
   'boards.press': (p) =>

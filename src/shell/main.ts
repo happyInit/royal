@@ -20,7 +20,7 @@ const CORE_METHODS = new Set([
   // The week's usage for the battery by the refresh button (read by the core only).
   'usage.state',
   'boards.list', 'boards.view', 'boards.open', 'boards.raise', 'boards.press', 'boards.answer', 'boards.stop', 'boards.back', 'boards.news', 'boards.pick',
-  'boards.archive', 'boards.unarchive', 'boards.remove', 'boards.rename',
+  'boards.archive', 'boards.unarchive', 'boards.remove',
   // The side tasks boards handed on (12-24): their lines in the Iris window, and its 열지 않기.
   'boards.handoffs', 'boards.declineHandoff',
   'iris.state', 'iris.folder', 'iris.send', 'iris.stop', 'iris.reset', 'iris.answer', 'iris.pick', 'logins.state',
@@ -432,27 +432,21 @@ function createWindow(): void {
           console.log(`smoke: a second card beside the first, its approval on it=${two}`);
           await shot('board-4-two-cards');
           // A board the person opened is named by its own session (12-24). A press on
-          // a name changes it in place; what Royal does not take is said under the
-          // box in the person's words, the box keeping what was typed; Iris's row
-          // for the board changes in place too.
+          // the name changes nothing (J-121); told in words, Iris renames it, and its
+          // card, its approval and Iris's row for it say the new name in place.
           const named2 = await until(`document.querySelector('${P(2)} .dh .title')?.textContent === 'TOUCH'`, 15_000);
-          await click(`${P(2)} .dh [data-act="rename"]`);
-          const boxOpen = await until(`document.activeElement?.dataset.act === 'name' && document.activeElement.value === 'TOUCH'`, 3_000);
-          const typeName = (v: string): Promise<unknown> => run(`(() => { const i = document.querySelector('${P(2)} [data-act="name"]'); i.value = ${JSON.stringify(v)}; i.dispatchEvent(new Event('input')); i.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); return true; })()`);
-          await typeName('스물한 글자가 넘는 아주 긴 판 이름입니다');
-          const tooLong = await until(`document.querySelector('${P(2)} .nameerr')?.textContent === '이름은 20자 안이어야 합니다.' && document.querySelector('${P(2)} [data-act="name"]')?.value === '스물한 글자가 넘는 아주 긴 판 이름입니다'`, 3_000);
-          await typeName('board  디스크');
-          const takenSaid = await until(`document.querySelector('${P(2)} .nameerr')?.textContent === '목록에 같은 이름의 판이 있습니다.'`, 3_000);
-          await shot('board-4n-name-refused');
+          await click(`${P(2)} .dh .title`);
+          await wait(300);
+          const noBox = String(await run(`!document.querySelector('${P(2)} .dh input') && document.querySelector('${P(2)} .dh .title')?.title === '판 번호 2'`)) === 'true';
           // The longest name (20 Korean letters, the widest), so the narrow cards below are seen with it.
-          await typeName('스무 글자 꽉 채운 이름입니다요 네요');
-          const renamed = await until(`document.querySelector('${P(2)} .dh .title')?.textContent === '스무 글자 꽉 채운 이름입니다요 네요' && document.querySelector('${P(2)} .dh .desc')?.textContent === 'TOUCH' && !document.querySelector('${P(2)} [data-act="name"]') && /^'스무 글자 꽉 채운 이름입니다요 네요' 판이 허락을 구합니다/.test(document.querySelector('${P(2)} .imaskt')?.textContent ?? '')`, 5_000);
+          await core.call('iris.send', { text: 'RENAME 2 스무 글자 꽉 채운 이름입니다요 네요' });
+          const renamed = await until(`document.querySelector('${P(2)} .dh .title')?.textContent === '스무 글자 꽉 채운 이름입니다요 네요' && document.querySelector('${P(2)} .dh .desc')?.textContent === 'TOUCH' && /^'스무 글자 꽉 채운 이름입니다요 네요' 판이 허락을 구합니다/.test(document.querySelector('${P(2)} .imaskt')?.textContent ?? '')`, 15_000);
           await shot('board-4n-renamed');
           // Iris's row for it, in the chatbot (drawn while it shows), changed in place.
           await click('#fab');
           const irisRow2 = await until(`!document.getElementById('chatw').hidden && document.querySelector('#msgs .imboard[data-board="2"] b')?.textContent === '스무 글자 꽉 채운 이름입니다요 네요'`, 5_000);
           await click('#cw-close');
-          console.log(`smoke: a board the person opened named by its session; a press on the name changes it in place, refused names said under the box as typed, the approval by the new name, Iris's row changed in place=${named2 && boxOpen && tooLong && takenSaid && renamed && irisRow2}: ${named2} ${boxOpen} ${tooLong} ${takenSaid} ${renamed} ${irisRow2}`);
+          console.log(`smoke: a board the person opened named by its session; a press on the name opens nothing, and renamed by Iris its card, its approval and Iris's row change in place=${named2 && noBox && renamed && irisRow2}: ${named2} ${noBox} ${renamed} ${irisRow2}`);
           // Cards side by side in the narrowest window (900) keep a width a card reads well
           // at (480, its head still wide) and the cards scroll sideways (12-22 user: "옆으로도
           // 스크롤이 되야할 거 같긴한대"). A card made narrower by hand (a column's least by
