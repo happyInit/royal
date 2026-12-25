@@ -17,6 +17,7 @@ import { initScan, renderScan, scanShown } from './scan';
 import { closeSlackModals, initSlack, onSlack, slackDown, slackModalOpen, slackRows } from './slack';
 import { initSound } from './sound';
 import { initSsot, loadSsot, renderSsot, ssotShown } from './ssot';
+import { initPlace, placeRows } from './place';
 import { busy, down, loadPlugins, onChange, plugins, refreshAll, registered, setRegistered, statusOf, usable, type PluginView } from './state';
 import { initTerminals, openTab, setDock, toggleDock } from './terminals';
 import { initBell, renderBellList, toast } from './toasts';
@@ -159,6 +160,8 @@ function renderLoginList(): void {
   }
   // Slack: the person's tag in a thread goes to Iris (J-112).
   box.append(...slackRows());
+  // Where the boards' own folders go (J-119).
+  box.append(...placeRows());
   patch($('loginlist'), [...box.childNodes]);
 }
 
@@ -380,6 +383,7 @@ async function init(): Promise<void> {
   initIris();
   initSlack();
   onSlack(render);
+  initPlace(render);
   onChange(render);
 
   // 최신화: a press starts it (or goes on where it stopped); while it runs, its steps and 멈춤.

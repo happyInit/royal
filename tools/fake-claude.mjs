@@ -78,7 +78,7 @@ if (a[0] === 'mcp' && a[1] === 'list') {
   console.log('Checking MCP server health...\\n\\nalpha: node alpha.js - ✓ Connected\\nbeta: https://example.invalid/mcp - ✓ Connected\\nclaude.ai Example Docs: https://example.invalid/docs - ✓ Connected');
   process.exit(0);
 }
-fs.appendFileSync(rec + '/starts', JSON.stringify({ pid: process.pid, cwd: process.cwd(), args: a, connectors: process.env.ENABLE_CLAUDEAI_MCP_SERVERS || null }) + '\\n');
+fs.appendFileSync(rec + '/starts', JSON.stringify({ pid: process.pid, cwd: process.cwd(), args: a, connectors: process.env.ENABLE_CLAUDEAI_MCP_SERVERS || null, boardDir: process.env.ROYAL_BOARD_DIR || null }) + '\\n');
 // Whether a turn is under way (from its init to its result): a turn of the
 // session's own waits for it, as the real one queues its notices.
 let turnRunning = false;

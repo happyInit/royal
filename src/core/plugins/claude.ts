@@ -527,6 +527,11 @@ export class ClaudePlugin extends CliAgent implements AgentPlugin {
     // launch only: the flag leaves the person's saved size as it is (model-config,
     // "Set the auto-compact window"; cli-reference: v2.1.221 or later).
     if (opts.compactAt && compareVersions(inst.version, '2.1.221') >= 0) args.push('--autocompact', String(opts.compactAt));
+    // A board's own folder (J-119), beside the work folder: "Add additional
+    // working directories for Claude to read and edit files" (cli-reference);
+    // settings are still read from the work folder only. The flag takes every
+    // word up to the next flag, so one follows it (loadArgs, --append-system-prompt).
+    if (opts.dirs?.length) args.push('--add-dir', ...opts.dirs);
     // A board's conversation has the browser tools (CHROME_SERVER); the front desk does not.
     if (!opts.front) args.push('--chrome');
     const load = opts.front ? frontArgs(opts.royalTools ?? []) : loadArgs(opts.tools, opts.royalTools ?? []);

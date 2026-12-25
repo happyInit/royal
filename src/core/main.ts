@@ -572,6 +572,11 @@ const handlers: Record<string, (p: Params) => unknown> = {
     boards.remove(rowId(p.id));
     return { removed: rowId(p.id) };
   },
+  // Where the boards' own folders go (J-119), and another place for the ones made from now on.
+  'boards.place': () => boards.place(),
+  'boards.setPlace': (p) => boards.setPlace(p.folder === null ? null : text(p.folder, 'folder')),
+  // A board's folder, whole: for the shell, which opens it (shell.openBoardFolder).
+  'boards.folder': (p) => boards.folderOf(rowId(p.id)),
   // Today's briefing: what the boards reported since a time (the last day when none is given).
   'boards.news': (p) => boards.reported(since(p.since)),
   // The side tasks boards handed on (12-24): their lines in the Iris window, and its 열지 않기.

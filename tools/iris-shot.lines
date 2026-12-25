@@ -127,8 +127,11 @@ a watch on the card says what ends it, since when and how long, and what it saw 
 shot royal-board-over-writing.png
 shot royal-board-over.png
 a long board handed to a new session: the card says the note is being written with its buttons live, a word sent meanwhile is taken, then one line says a session took over with the rest of the card as it was, and 앞 세션으로 goes back
+a board's card says its own folder, whole, 폴더 열기 opens that folder, and it says git has no name there
 shot royal-slack-0-login.png
 the login list has the Slack row
+shot royal-place-login.png
+the login list says where the boards' folders go, takes another place, says why one is refused, and goes back to Royal's own
 shot royal-slack-1-setup.png
 set up from the login list, connected, the token boxes emptied
 the setup asks for no channel and says what the app lacks

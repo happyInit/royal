@@ -104,6 +104,10 @@ export interface ChatWho {
   opening?: () => { fresh: boolean; text: string } | null;
   // The size (tokens) near which the agent shortens the conversation itself.
   compactAt?: number;
+  // A place of its own for what the work makes (a board's folder, J-119):
+  // asked as the conversation's process starts, before its instructions.
+  // null: none.
+  place?: () => Promise<{ dirs: string[]; env: Record<string, string> } | null>;
 }
 
 const IRIS: ChatWho = { tag: 'iris', name: 'Iris', key: 'iris', events: 'iris' };
@@ -445,11 +449,13 @@ export class AgentChat {
     const royalTools = Object.keys(this.who.tools ?? {}).map((n) => `mcp__${OWN_SERVER}__${n}`);
     const chosen = front ? [] : this.chosenTools();
     const known = front ? [] : await this.knownTools(agent, folder);
+    const place = (await this.who.place?.()) ?? null;
     const cmd = await agent.chatCommand({
       cwd: folder,
       modelArgs: launch.args,
       resume: fresh ? undefined : (this.get(`${this.who.key}.session`) ?? undefined),
       compactAt: this.who.compactAt,
+      dirs: place?.dirs,
       ask: { mcpConfig: this.mcpConfig, tool: `mcp__${OWN_SERVER}__ask` },
       tools: { chosen, known },
       name: this.who.name,
@@ -458,10 +464,11 @@ export class AgentChat {
       royalTools,
       permissionMode: this.models.permissionMode(),
     });
-    const p = spawn(cmd.file, cmd.args, { cwd: cmd.cwd, env: cmd.env, stdio: ['pipe', 'pipe', 'pipe'] });
+    const env = { ...cmd.env, ...place?.env };
+    const p = spawn(cmd.file, cmd.args, { cwd: cmd.cwd, env, stdio: ['pipe', 'pipe', 'pipe'] });
     this.proc = p;
     this.agent = agent;
-    this.agentEnv = { ...(cmd.env ?? {}) };
+    this.agentEnv = env;
     this.loaded = { chosen: new Set(chosen), leftOut: new Set(known.filter((n) => !chosen.includes(n))) };
     this.restartAfterTurn = false;
     p.stdin!.on('error', () => undefined);

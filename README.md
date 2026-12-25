@@ -52,6 +52,10 @@ tools/install-local.sh
 
 `npm run package`가 `out/`에 Royal.app을 만들고, `tools/install-local.sh`가 그것을 `~/Applications`에 넣고 엽니다. 넣기 전에 앱 자료를 백업하고, 앞의 판은 Royal.prev.app으로 남깁니다(`--rollback`으로 되돌림). 서명하지 않으므로 그 앱을 만든 맥에서만 씁니다.
 
+### 판 폴더
+
+판을 열면 Royal이 `~/.royal/boards` 아래에 그 판의 폴더를 하나 만들어 에이전트에게 줍니다. 에이전트는 받은 레포 복사본과 시험 결과를 작업 폴더가 아니라 그곳에 둡니다. 자리는 로그인 목록의 '판 폴더 자리'에서 바꿉니다. 판이 끝나도 Royal은 이 폴더를 지우지 않으니, 필요 없으면 직접 지웁니다.
+
 ### 슬랙에서 Iris 부르기(선택)
 
 슬랙 글타래에 `@iris`를 달면 Royal이 그 글타래를 읽어 Iris에게 넘기고, Iris가 판을 엽니다. 태그와 함께 쓴 문장이 요청이고, 글타래의 나머지는 남이 쓴 자료로 표시해 넘깁니다. 슬랙에는 아무것도 쓰지 않습니다.
@@ -122,6 +126,10 @@ tools/install-local.sh
 ```
 
 `npm run package` makes Royal.app in `out/`, and `tools/install-local.sh` puts it in `~/Applications` and opens it. It backs up the app's data first and keeps the one before as Royal.prev.app (`--rollback` puts it back). It is not signed, so use it on the Mac that built it.
+
+#### Board folders
+
+When a board opens, Royal makes a folder for it under `~/.royal/boards` and gives it to the agent, which keeps copies of repositories and test results there instead of in the work folder. Change the place in the login list (판 폴더 자리). Royal does not delete these folders when a board ends; delete the ones you no longer need yourself.
 
 #### Calling Iris from Slack (optional)
 

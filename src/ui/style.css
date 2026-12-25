@@ -62,6 +62,10 @@ button:disabled { cursor: default; opacity: .55; }
 .lrow { display: grid; grid-template-columns: 1fr auto auto; gap: 8px; align-items: center; padding: 6px 4px; border-bottom: 1px solid var(--line); }
 .lrow .sc { color: var(--muted); font-size: 11px; }
 .lrow .sc.mono { word-break: break-all; }
+/* A long path wraps where it must, so the row's buttons stay in the box. */
+#lt-place > div { min-width: 0; }
+#lt-place .sc { overflow-wrap: anywhere; }
+#lt-place button { white-space: nowrap; }
 .lrow .la { display: flex; gap: 4px; align-items: center; justify-content: flex-end; }
 .lsub { margin: 10px 4px 2px; font-size: 11.5px; color: var(--muted); }
 .belllist { position: absolute; right: 14px; top: 44px; width: 340px; background: var(--panel); border: 1px solid var(--line); border-radius: 2px;
@@ -737,6 +741,10 @@ button.mapend { background: none; border: 0; padding: 0; color: var(--fg); font:
 /* The line of a board a new session took over (J-120). */
 .bpanes .prompt.over { color: var(--muted); margin-top: 4px; cursor: default; }
 .bpanes .prompt.over .x { margin-left: 4px; }
+/* The board's own folder (J-119): its path whole, never cut. */
+.bpanes .prompt.place { color: var(--muted); margin-top: 4px; cursor: default; display: block; overflow-wrap: anywhere; }
+.bpanes .prompt.place .x { margin-left: 4px; }
+.bpanes .prompt.place .nogit { color: var(--amber); }
 
 /* Every code block in a report or a conversation copies whole (12-24). */
 .codebox { position: relative; }

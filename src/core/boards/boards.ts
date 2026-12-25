@@ -15,6 +15,7 @@ import { mapToolsNoting } from '../iris/maptools';
 import type { MapReader } from '../map/agent';
 import { markedBlock, type Material, materialBlock, materialName, type Materials } from '../materials';
 import type { AgentPlugin, BgTask, ChatEvent, ChatMessage, FoundTool, ModelPick } from '../types';
+import { type BoardFolder, BoardFolders, type BoardPlace, homeShort } from './folders';
 import { boardInstructions, type Card, type Flow, IMPACT_ROW, readCard, readHeader, type Stage, STAGES } from './flow';
 import { broughtBack, carried, COMPACT_AT, FAILS_MAX, type Note, NOTE_TRIES, readTakeover, RECORD_KINDS, type RecordRow, recordText, TAKEOVER_AGAIN, TAKEOVER_ASK, TAKEOVER_WAIT, type Takeover, takeNote, takeoverAt, type TakeoverLine } from './takeover';
 import { calledBy, cleanName, NameError, nameKey, nameWhy } from './names';
@@ -78,6 +79,10 @@ export interface Board {
   // message starts the new one (ready); last: the last time one took over, or
   // the person went back; back: whether the person can go back to the one before.
   takeover: { now: 'writing' | 'ready' | null; last: TakeoverLine | null; back: boolean };
+  // The folder of its own, where what its work makes goes (J-119), as the
+  // person reads the path; git: whether git has a name for a repository in it
+  // (null: not known). null: none yet, or gone.
+  folder: { path: string; git: boolean | null } | null;
 }
 
 // A side task a board's session handed to Iris (12-24, user 12:24 via
@@ -118,6 +123,9 @@ const QUIET_AFTER_TASKS = 15_000;
 // The line Royal ends each message to a board's session with while the board
 // has no name (12-24, tell): the session names it in that reply (flow.ts).
 export const NAME_ASK = '[Royal] This board has no name yet: before anything else in this reply, name it with name_board (one to three key words that say what the work is, at most 20 characters).';
+
+// Why a board's folder could not be made, in the person's words.
+const FOLDER_WHY: Record<string, string> = { ENOENT: '고른 자리가 없음', EACCES: '쓸 권한이 없음', EPERM: '쓸 권한이 없음', EROFS: '읽기 전용 자리', ENOSPC: '디스크가 가득 참', ENOTDIR: '폴더가 아닌 자리' };
 
 // A line of the briefing's 받은 보고: a board's report or its end.
 export interface BoardNews {
@@ -208,6 +216,7 @@ export class Boards {
   // Boards whose session writes its note for a new one (J-120), what it gave, and how often Royal sent it back.
   private taking = new Map<number, { note: Note | null; refused: number }>();
   private closing = false;
+  private readonly folders: BoardFolders;
 
   constructor(
     private readonly db: DatabaseSync,
@@ -230,7 +239,48 @@ export class Boards {
     // A board that was working when the app closed waits for the person: the
     // stage stays as it was, and the next button goes on with the same conversation.
     db.prepare("UPDATE boards SET state = 'mine' WHERE state = 'going'").run();
+    this.folders = new BoardFolders(db, dataDir);
     this.sweepChatFiles();
+  }
+
+  // ---- A folder of its own for each board (J-119, folders.ts)
+
+  // Where the folders go, and the person's pick of another place (null: Royal's own).
+  place(): BoardPlace {
+    const p = this.folders.place();
+    return { ...p, folder: homeShort(p.folder) };
+  }
+
+  setPlace(folder: string | null): BoardPlace {
+    this.folders.setPlace(folder);
+    return this.place();
+  }
+
+  // The board's folder, whole, for the shell to open it.
+  folderOf(id: number): string {
+    const f = this.folders.of(id, this.row(id).created_at);
+    if (!f) throw new Error('no folder');
+    return f.path;
+  }
+
+  private folder(r: Row): BoardFolder | null {
+    const f = this.folders.of(r.id, r.created_at);
+    return f && { path: homeShort(f.path), git: f.git };
+  }
+
+  // As the board's session starts: its folder, made when it has none. A
+  // folder that cannot be made does not stop the work; the card says why.
+  private async placeFor(id: number): Promise<{ dirs: string[]; env: Record<string, string> } | null> {
+    try {
+      const f = await this.folders.ensure(id, this.row(id).created_at);
+      this.changed(id);
+      return { dirs: [f.path], env: { ROYAL_BOARD_DIR: f.path } };
+    } catch (e) {
+      const why = (e as NodeJS.ErrnoException).code ?? (e as Error).message;
+      console.error(`[board ${id}] folder: ${String(why).slice(0, 80)}`);
+      this.chats.get(id)?.notice({ type: 'notice', text: `판 폴더를 만들지 못했습니다(${FOLDER_WHY[String(why)] ?? why}). 판은 폴더 없이 이어 갑니다.` });
+      return null;
+    }
   }
 
   // The conversation config files of boards that have ended or are gone (data
@@ -895,6 +945,7 @@ export class Boards {
         return { id: h.id, request: handLine(h.request), state: h.state, opened: h.opened };
       }),
       from: this.fromOf(r.id),
+      folder: this.folder(r),
       takeover: { now: this.taking.has(r.id) ? 'writing' : over.next === 'new' ? 'ready' : null, last: lastOver, back: !!over.prev && !over.held && lastOver?.kind === 'new' && r.state !== 'done' && r.state !== 'folded' },
     };
   }
@@ -979,7 +1030,9 @@ export class Boards {
       key: `board.${id}`,
       events: 'board',
       // A board with no name yet is asked to name itself first (name_board).
-      instructions: () => boardInstructions(this.flow(), this.row(id).name),
+      // Its folder is made before they are asked for (place).
+      instructions: () => boardInstructions(this.flow(), this.row(id).name, this.folders.of(id, r.created_at)),
+      place: () => this.placeFor(id),
       // A long board goes on in a new session (J-120).
       opening: () => this.opening(id),
       compactAt: COMPACT_AT,

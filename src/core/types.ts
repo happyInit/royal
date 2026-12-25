@@ -206,6 +206,9 @@ export interface ChatOptions {
   // for this conversation only (J-120: the net under a board's takeover). An
   // agent that cannot be told keeps its own.
   compactAt?: number;
+  // Folders beside the work folder the conversation may read and write (a
+  // board's own, J-119). An agent that cannot be given more is only told of them.
+  dirs?: string[];
   // How calls are approved: 'auto' lets the agent's own safety check decide
   // (risky calls blocked, the rest run without asking), 'manual' asks the
   // person each time a rule does not allow the call.

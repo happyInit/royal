@@ -3,6 +3,7 @@
 // example to Tauri) should only touch this folder.
 import { app, BrowserWindow, dialog, ipcMain, nativeTheme, powerMonitor, shell } from 'electron';
 import { execFileSync, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import * as fs from 'node:fs';
 import { mkdtemp, writeFile } from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -21,6 +22,8 @@ const CORE_METHODS = new Set([
   'usage.state',
   'boards.list', 'boards.view', 'boards.open', 'boards.raise', 'boards.press', 'boards.answer', 'boards.stop', 'boards.back', 'boards.news', 'boards.pick',
   'boards.archive', 'boards.unarchive', 'boards.remove',
+  // Where the boards' own folders go (J-119). One board's folder is opened by the shell (shell.openBoardFolder).
+  'boards.place', 'boards.setPlace',
   // The side tasks boards handed on (12-24): their lines in the Iris window, and its 열지 않기.
   'boards.handoffs', 'boards.declineHandoff',
   'iris.state', 'iris.folder', 'iris.send', 'iris.stop', 'iris.reset', 'iris.answer', 'iris.pick', 'logins.state',
@@ -1157,6 +1160,15 @@ function createWindow(): void {
           await click(`${overBox} [data-act="back"]`);
           const overBack = await until(`/^앞 세션으로 돌아옴 · \\d\\d:\\d\\d$/.test(document.querySelector('${overBox}')?.textContent ?? '')`, 5_000);
           console.log(`smoke: a long board handed to a new session: the card says the note is being written with its buttons live, a word sent meanwhile is taken, then one line says a session took over with the rest of the card as it was, and 앞 세션으로 goes back=${overWriting && overFree && overHeld && overDone && overSame && overBack}: ${JSON.stringify({ overWriting, overFree, overHeld, overDone, overSame, overBack, overLine })}`);
+          // The board's own folder (J-119, 12-25): one line with its path, whole, a
+          // press that opens it (here: says what would open), and, as this home has
+          // no git name, a word that a commit there needs one.
+          const placeBox = `${P(longId)} .prompt.place`;
+          const placeLine = String(await run(`(() => { const p = document.querySelector('${placeBox}'); return JSON.stringify([p?.childNodes[0]?.textContent ?? '', p?.querySelector('.nogit')?.textContent ?? '', !!p && p.scrollWidth <= p.clientWidth && p.scrollHeight <= p.clientHeight + 1]); })()`));
+          await click(`${placeBox} [data-act="folder"]`);
+          for (let i = 0; i < 40 && !openedFolder; i++) await wait(50);
+          const placeWhole = path.join(fs.realpathSync(os.homedir()), '.royal', 'boards', `b${longId}`);
+          console.log(`smoke: a board's card says its own folder, whole, 폴더 열기 opens that folder, and it says git has no name there=${placeLine === JSON.stringify([`판 폴더 · ~/.royal/boards/b${longId}`, 'git 이름 없음 · 이 폴더에서 커밋하려면 이름과 메일을 먼저 정해야 합니다', true]) && openedFolder === placeWhole && fs.existsSync(placeWhole)}: ${placeLine}`);
           await run('delete document.hasFocus; true');
           // Slack (J-112): tools/iris-shot.mjs runs a stand-in Slack on this
           // computer (ROYAL_SLACK_API) that tags Iris once the app connects. The
@@ -1168,6 +1180,23 @@ function createWindow(): void {
             const row = await until(`!!document.getElementById('lt-slack')`, 5_000);
             await shot('slack-0-login');
             console.log(`smoke: the login list has the Slack row=${row}`);
+            // Where the boards' folders go (J-119): the row says the place, takes
+            // another, says why one is refused, and goes back to Royal's own.
+            const placeRow = `[...document.querySelectorAll('#lt-place .sc')].map((x) => x.textContent).join(' | ')`;
+            const placeWas = String(await run(placeRow));
+            smokePick = process.env.ROYAL_SMOKE_IRIS ?? '';
+            await click('#lt-place-pick');
+            const placeNo = await until(`${placeRow} === '~/.royal/boards | 작업 폴더 안에는 둘 수 없습니다. 레포 복사본이 작업 폴더에 섞입니다'`, 5_000);
+            smokePick = path.join(app.getPath('userData'), '..', 'my boards');
+            fs.mkdirSync(smokePick, { recursive: true });
+            await click('#lt-place-pick');
+            const placeYes = await until(`/\\/my boards \\| 다음에 만드는 판 폴더부터 이 자리에 둡니다$/.test(${placeRow}) && !!document.getElementById('lt-place-default')`, 5_000);
+            const placeFits = String(await run(`(() => { const box = document.getElementById('loginlist').getBoundingClientRect(); return [...document.querySelectorAll('#lt-place button')].every((b) => { const r = b.getBoundingClientRect(); return r.right <= box.right && r.left >= box.left && r.height < 40; }); })()`)) === 'true';
+            await shot('place-login');
+            await click('#lt-place-default');
+            const placeOwn = await until(`/^~\\/\\.royal\\/boards/.test(${placeRow}) && !document.getElementById('lt-place-default')`, 5_000);
+            smokePick = '';
+            console.log(`smoke: the login list says where the boards' folders go, takes another place, says why one is refused, and goes back to Royal's own=${placeWas === '~/.royal/boards' && placeNo && placeYes && placeFits && placeOwn}: ${JSON.stringify({ placeWas, placeNo, placeYes, placeFits, placeOwn })}`);
             await click('#lt-slack');
             await until(`!document.getElementById('slack-scrim').hidden`, 5_000);
             await run(`(() => { const v = ${JSON.stringify(slackSmoke)}; const set = (id, x) => { document.getElementById(id).value = x; }; set('sk-app', v.app); set('sk-bot', v.bot); set('sk-user', v.user); return true; })()`);
@@ -1466,6 +1495,10 @@ const uiUrl = (): string => pathToFileURL(path.join(__dirname, '..', 'ui', 'inde
 
 // The vault: secrets by name, encrypted with the OS keychain (a check's run: a stand-in).
 let vault: Vault;
+// The board folder a check's press would have opened (shell.openBoardFolder).
+let openedFolder = '';
+// The folder a check picks (shell.pickFolder).
+let smokePick = '';
 // Slack's token shapes (src/core/slack.ts checks the same).
 const APP_TOKEN = /^xapp-[A-Za-z0-9-]{10,}$/;
 const BOT_TOKEN = /^xoxb-[A-Za-z0-9-]{10,}$/;
@@ -1509,10 +1542,26 @@ ipcMain.handle('royal:call', async (event, method: unknown, params: unknown) => 
     await shell.openExternal(url);
     return null;
   }
+  // A board's own folder (J-119) in Finder: the page names the board, and the
+  // core says the path, of a folder that holds Royal's mark for that board.
+  if (method === 'shell.openBoardFolder') {
+    const dir = await core.call('boards.folder', { id: (params as { id?: unknown } | null)?.id });
+    if (typeof dir !== 'string' || !/^b\d+(-\d+)?$/.test(path.basename(dir))) throw new Error('not a board folder');
+    // A check of the window opens nothing outside it: it says what would open.
+    if (smokeShot) {
+      openedFolder = dir;
+      return null;
+    }
+    const failed = await shell.openPath(dir);
+    if (failed) throw new Error(failed);
+    return null;
+  }
   // Not the folder the app started in: an app the Mac opens starts in /. The
   // terminal asks the core for the work folder (terminal.folder).
   if (method === 'app.info') return { home: os.homedir() };
   if (method === 'shell.pickFolder') {
+    // A check of the window picks without the Mac's own dialog.
+    if (smokeShot && smokePick) return smokePick;
     const r = await dialog.showOpenDialog(win!, { properties: ['openDirectory'] });
     return r.canceled ? null : (r.filePaths[0] ?? null);
   }

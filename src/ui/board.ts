@@ -703,6 +703,28 @@ function overEl(b: Board): HTMLElement | null {
   return line;
 }
 
+// The board's own folder (J-119): where what its work makes goes, opened in
+// Finder. A commit in it needs a git name, which the person's settings may
+// give by folder: said when they give none here.
+function folderEl(b: Board): HTMLElement | null {
+  if (!b.folder) return null;
+  const line = el('div', 'prompt place', `판 폴더 · ${b.folder.path}`);
+  line.title = '이 판이 받은 레포 복사본과 시험 결과가 모이는 폴더입니다. 판이 끝나도 Royal이 지우지 않습니다.';
+  const open = el('button', 'x', '폴더 열기');
+  open.dataset.act = 'folder';
+  open.onclick = (e) => {
+    e.stopPropagation();
+    void call('shell.openBoardFolder', { id: b.id }).catch((err: unknown) => toast('판', errText(err).includes('no folder') ? '판 폴더가 없습니다. 다음에 이 판의 세션이 뜰 때 다시 만듭니다.' : errText(err), 'red'));
+  };
+  line.append(open);
+  if (b.folder.git === false) {
+    const git = el('div', 'nogit', 'git 이름 없음 · 이 폴더에서 커밋하려면 이름과 메일을 먼저 정해야 합니다');
+    git.title = '지금 git 설정이 이 폴더의 레포에 이름과 메일을 주지 않습니다. 판은 커밋하기 전에 무엇을 쓸지 묻습니다. git 설정(~/.gitconfig)은 Royal이 고치지 않습니다.';
+    line.append(git);
+  }
+  return line;
+}
+
 // What the strip shows, for its colours (style.css .pane.mini[data-min]).
 const minKind = (b: Board): string => (waits(b) ? (b.asks.length ? 'ask' : 'turn') : b.state === 'going' ? 'busy' : 'rest');
 
@@ -942,6 +964,8 @@ function cardEl(b: Board, items: Item[]): HTMLElement {
   }
   const over = overEl(b);
   if (over) ps.append(over);
+  const place = folderEl(b);
+  if (place) ps.append(place);
   pane.append(ps);
 
   // While the session works: what it says it is doing now, and how long it has
