@@ -744,7 +744,6 @@ button.mapend { background: none; border: 0; padding: 0; color: var(--fg); font:
 /* The board's own folder (J-119): its path whole, never cut. */
 .bpanes .prompt.place { color: var(--muted); margin-top: 4px; cursor: default; display: block; overflow-wrap: anywhere; }
 .bpanes .prompt.place .x { margin-left: 4px; }
-.bpanes .prompt.place .nogit { color: var(--amber); }
 
 /* Every code block in a report or a conversation copies whole (12-24). */
 .codebox { position: relative; }

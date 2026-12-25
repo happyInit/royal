@@ -15,7 +15,7 @@ import { mapToolsNoting } from '../iris/maptools';
 import type { MapReader } from '../map/agent';
 import { markedBlock, type Material, materialBlock, materialName, type Materials } from '../materials';
 import type { AgentPlugin, BgTask, ChatEvent, ChatMessage, FoundTool, ModelPick } from '../types';
-import { type BoardFolder, BoardFolders, type BoardPlace, homeShort } from './folders';
+import { BoardFolders, type BoardPlace, homeShort } from './folders';
 import { boardInstructions, type Card, type Flow, IMPACT_ROW, readCard, readHeader, type Stage, STAGES } from './flow';
 import { broughtBack, carried, COMPACT_AT, FAILS_MAX, type Note, NOTE_TRIES, readTakeover, RECORD_KINDS, type RecordRow, recordText, TAKEOVER_AGAIN, TAKEOVER_ASK, TAKEOVER_WAIT, type Takeover, takeNote, takeoverAt, type TakeoverLine } from './takeover';
 import { calledBy, cleanName, NameError, nameKey, nameWhy } from './names';
@@ -80,9 +80,8 @@ export interface Board {
   // the person went back; back: whether the person can go back to the one before.
   takeover: { now: 'writing' | 'ready' | null; last: TakeoverLine | null; back: boolean };
   // The folder of its own, where what its work makes goes (J-119), as the
-  // person reads the path; git: whether git has a name for a repository in it
-  // (null: not known). null: none yet, or gone.
-  folder: { path: string; git: boolean | null } | null;
+  // person reads the path. null: none yet, or gone.
+  folder: { path: string } | null;
 }
 
 // A side task a board's session handed to Iris (12-24, user 12:24 via
@@ -263,9 +262,9 @@ export class Boards {
     return f.path;
   }
 
-  private folder(r: Row): BoardFolder | null {
+  private folder(r: Row): Board['folder'] {
     const f = this.folders.of(r.id, r.created_at);
-    return f && { path: homeShort(f.path), git: f.git };
+    return f && { path: homeShort(f.path) };
   }
 
   // As the board's session starts: its folder, made when it has none. A

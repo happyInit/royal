@@ -137,7 +137,8 @@ try {
   expect('another board has another folder', started().dir, join(place, `b${b}`));
 
   // 2. git's name. This home has none: the card and the session are told.
-  expect('git has no name here: the card says so', v.folder.git, false);
+  expect('git has no name here: the card says nothing of it (the person’s own setting)', JSON.stringify(v.folder), JSON.stringify({ path: `~/.royal/boards/b${a}` }));
+  expect('git has no name here: Royal knows', JSON.parse(setting(`board.${a}.folder`)).git, false);
   expect('git has no name here: the session is told to ask', s.told.includes(NO_NAME), true);
   expect('git would have made one up from the computer’s name', s.told.includes('nor with the one git makes from the computer'), true);
   writeFileSync(join(da, 'result.tsv'), 'kept\n');
@@ -145,14 +146,14 @@ try {
   writeFileSync(join(home, '.gitconfig'), `[includeIf "gitdir:~/other/"]\n\tpath = ~/who\n`);
   await again();
   await raise(a, '이름은 다른 폴더에만');
-  expect('a name for another folder is none here', (await view(a)).folder.git, false);
+  expect('a name for another folder is none here', JSON.parse(setting(`board.${a}.folder`)).git, false);
   writeFileSync(join(home, '.gitconfig'), `[includeIf "gitdir:~/.royal/boards/"]\n\tpath = ~/who\n`);
   await again();
   await raise(a, '다시 켠 뒤');
   s = started();
   expect('after a restart: the same conversation, the same folder', `${s.resume} ${s.dir === da} ${s.env === da}`, 'true true true');
   expect('what was in it stays, and nothing is left behind', readdirSync(da).sort().join(' '), '.royal-board.json result.tsv');
-  expect('git has a name by folder: the card says nothing, the instructions say so', `${(await view(a)).folder.git} ${s.told.includes(NO_NAME)} ${s.told.includes(HAS_NAME)}`, 'true false true');
+  expect('git has a name by folder: the instructions say so', `${JSON.parse(setting(`board.${a}.folder`)).git} ${s.told.includes(NO_NAME)} ${s.told.includes(HAS_NAME)}`, 'true false true');
   expect('the name itself is kept nowhere', `${/example\.invalid/.test(setting(`board.${a}.folder`))} ${log.includes('t@example.invalid')}`, 'false false');
 
   // 3. The folder deleted by hand, and a board opened before this: the next start makes one.

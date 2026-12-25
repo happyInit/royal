@@ -704,8 +704,9 @@ function overEl(b: Board): HTMLElement | null {
 }
 
 // The board's own folder (J-119): where what its work makes goes, opened in
-// Finder. A commit in it needs a git name, which the person's settings may
-// give by folder: said when they give none here.
+// Finder. Whether git has a name there is the person's own setting (12-25
+// user: "개인의 세팅이라고 봐야할듯"): the card does not say, and the board's
+// session asks when it is about to commit without one (flow.ts).
 function folderEl(b: Board): HTMLElement | null {
   if (!b.folder) return null;
   const line = el('div', 'prompt place', `판 폴더 · ${b.folder.path}`);
@@ -717,11 +718,6 @@ function folderEl(b: Board): HTMLElement | null {
     void call('shell.openBoardFolder', { id: b.id }).catch((err: unknown) => toast('판', errText(err).includes('no folder') ? '판 폴더가 없습니다. 다음에 이 판의 세션이 뜰 때 다시 만듭니다.' : errText(err), 'red'));
   };
   line.append(open);
-  if (b.folder.git === false) {
-    const git = el('div', 'nogit', 'git 이름 없음 · 이 폴더에서 커밋하려면 이름과 메일을 먼저 정해야 합니다');
-    git.title = '지금 git 설정이 이 폴더의 레포에 이름과 메일을 주지 않습니다. 판은 커밋하기 전에 무엇을 쓸지 묻습니다. git 설정(~/.gitconfig)은 Royal이 고치지 않습니다.';
-    line.append(git);
-  }
   return line;
 }
 

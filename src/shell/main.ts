@@ -1160,15 +1160,15 @@ function createWindow(): void {
           await click(`${overBox} [data-act="back"]`);
           const overBack = await until(`/^앞 세션으로 돌아옴 · \\d\\d:\\d\\d$/.test(document.querySelector('${overBox}')?.textContent ?? '')`, 5_000);
           console.log(`smoke: a long board handed to a new session: the card says the note is being written with its buttons live, a word sent meanwhile is taken, then one line says a session took over with the rest of the card as it was, and 앞 세션으로 goes back=${overWriting && overFree && overHeld && overDone && overSame && overBack}: ${JSON.stringify({ overWriting, overFree, overHeld, overDone, overSame, overBack, overLine })}`);
-          // The board's own folder (J-119, 12-25): one line with its path, whole, a
-          // press that opens it (here: says what would open), and, as this home has
-          // no git name, a word that a commit there needs one.
+          // The board's own folder (J-119, 12-25): one line with its path, whole, and
+          // a press that opens it (here: says what would open). This home has no git
+          // name, and the card says nothing of it (12-25 user: the person's own setting).
           const placeBox = `${P(longId)} .prompt.place`;
-          const placeLine = String(await run(`(() => { const p = document.querySelector('${placeBox}'); return JSON.stringify([p?.childNodes[0]?.textContent ?? '', p?.querySelector('.nogit')?.textContent ?? '', !!p && p.scrollWidth <= p.clientWidth && p.scrollHeight <= p.clientHeight + 1]); })()`));
+          const placeLine = String(await run(`(() => { const p = document.querySelector('${placeBox}'); return JSON.stringify([p?.textContent ?? '', !!p && p.scrollWidth <= p.clientWidth && p.scrollHeight <= p.clientHeight + 1]); })()`));
           await click(`${placeBox} [data-act="folder"]`);
           for (let i = 0; i < 40 && !openedFolder; i++) await wait(50);
           const placeWhole = path.join(fs.realpathSync(os.homedir()), '.royal', 'boards', `b${longId}`);
-          console.log(`smoke: a board's card says its own folder, whole, 폴더 열기 opens that folder, and it says git has no name there=${placeLine === JSON.stringify([`판 폴더 · ~/.royal/boards/b${longId}`, 'git 이름 없음 · 이 폴더에서 커밋하려면 이름과 메일을 먼저 정해야 합니다', true]) && openedFolder === placeWhole && fs.existsSync(placeWhole)}: ${placeLine}`);
+          console.log(`smoke: a board's card says its own folder, whole, 폴더 열기 opens that folder, and nothing is said of git=${placeLine === JSON.stringify([`판 폴더 · ~/.royal/boards/b${longId}폴더 열기`, true]) && openedFolder === placeWhole && fs.existsSync(placeWhole)}: ${placeLine}`);
           await run('delete document.hasFocus; true');
           // Slack (J-112): tools/iris-shot.mjs runs a stand-in Slack on this
           // computer (ROYAL_SLACK_API) that tags Iris once the app connects. The
