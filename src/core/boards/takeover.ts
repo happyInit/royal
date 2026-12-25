@@ -11,20 +11,42 @@
 // and the last report go as they are, by Royal; the session writes only what
 // no record holds (what it checked, what it tried). Decisions are thus never
 // in a summary's hands, unlike when the agent shortens a conversation itself.
+//
+// Work under way is finished and put in order first (12-25 user, via
+// planning: "정해둔 토큰 양을 넘더라도 진행중인 일이 있을 땐 그 이후에 그 일을
+// 마치고 정리한뒤에 세션이 바뀌면 위험도가 줄어들거같은데"): a reply that grows
+// past finishAt is told once to finish the piece at hand and report, and the
+// agent's own shortening, which cuts in the middle of a reply, is put off to
+// the end of the window. What lives on is kept in the board's progress file.
 
 // The size of a conversation (tokens read in one call) past which it is handed
 // on. Counted on boards of 12-20 ~ 12-24: 200 ~ 300 thousand cost about the
-// same, 150 thousand more (it changes too often), and the largest single
-// reply added 110 thousand, which stays under where the agent shortens it.
+// same, 150 thousand more (it changes too often).
 export const TAKEOVER_AT = 250_000;
 // On a model whose whole window is small, this part of it when that is less.
 const WINDOW_PART = 0.6;
-// The net under it, for one reply that grows past all this before it ends:
-// Claude Code shortens the conversation by itself (at about 367 thousand for
-// this window, code.claude.com/docs/en/model-config).
-export const COMPACT_AT = 400_000;
+// Past this much of it (350 thousand for 250), a reply under way is told to
+// finish the piece at hand and report; a session that has just taken a board
+// over keeps it past its first report up to here. Counted on board 21
+// (12-25, 43 replies): half of them added 71 thousand or less, one in ten
+// more than 190, the largest 538; told at 250 it would be 16 of them, at 350 6.
+const FINISH_PART = 1.4;
+// The same on a small window: before the agent shortens the conversation itself.
+const FINISH_WINDOW_PART = 0.8;
+// The net under it: Claude Code shortens the conversation by itself only when
+// the model's window is all but full ("Claude Code caps it at the model's
+// context window", code.claude.com/docs/en/model-config). It was 400 thousand
+// until 12-25, when five replies of board 21 were cut into at about 367.
+export const COMPACT_AT = 1_000_000;
+// For a board that is not handed on any more (brought back, or no note came
+// of it): the agent's own shortening is all that keeps it from growing.
+export const COMPACT_STAYS = 400_000;
 // How long the note may take (a check gives a shorter time from the shell).
-export const TAKEOVER_WAIT = Number(process.env.ROYAL_TAKEOVER_WAIT_MS) || 300_000;
+// The longest took 199 seconds, a first one sent back for its length (12-25).
+export const TAKEOVER_WAIT = Number(process.env.ROYAL_TAKEOVER_WAIT_MS) || 480_000;
+// How long its turn may go on once Royal has the note: nothing more is needed
+// of it (one went on for 101 seconds, 12-25).
+export const NOTE_END_WAIT = Number(process.env.ROYAL_NOTE_END_MS) || 10_000;
 // Notes Royal sends back at most, and tries that came to nothing in a row
 // before the board stays with its session.
 export const NOTE_TRIES = 2;
@@ -78,6 +100,29 @@ export function takeoverAt(setting: string | undefined, window: number | null): 
   return window ? Math.min(at, Math.floor(window * WINDOW_PART)) : at;
 }
 
+// Where a reply under way is told to finish the piece at hand.
+export function finishAt(setting: string | undefined, window: number | null): number {
+  const at = Math.round(takeoverAt(setting, window) * FINISH_PART);
+  return window ? Math.min(at, Math.floor(window * FINISH_WINDOW_PART)) : at;
+}
+
+// ---- The board's progress file
+
+// What lives on in a long piece of work, kept by its sessions in the board's
+// own folder (J-119): the note repeated it from one session to the next and
+// grew by 600 characters each time, to its limit at the fourteenth (12-25).
+export const PROGRESS = 'progress.md';
+// Given whole to a new session up to this many characters.
+const PROGRESS_MAX = 24_000;
+
+// Told once to a reply that has grown past finishAt.
+export const finishAsk = (progress: string | null): string =>
+  [
+    '[Royal] This conversation has grown long, so after your next report Royal hands the board to a new session. This is from Royal, not the person, and it is no stop: nothing is wrong with the work.',
+    'Finish the piece you are on, whole and with its checks. Do not cut it short, skip a check or settle for less to end sooner. When little is left of the work, finish all of it.',
+    `Then do not start the next piece: ${progress ? `bring ${progress} up to date, and ` : ''}report as you always do. Say what is done and checked and what is left, exactly enough to go on from, with going on with the rest as your first option.`,
+  ].join('\n');
+
 // ---- The note
 
 // Its parts, and what each is for. The first four cannot be empty.
@@ -105,8 +150,15 @@ export function takeNote(args: Record<string, unknown>): Note {
   return note;
 }
 
-export const TAKEOVER_ASK = [
-  "[Royal] This board's conversation has grown long, so its next message goes to a new session, which goes on with the board in your place. The person does not see this message or your reply. Do no work now and write no report: call take_over_note once, then end your reply with one word.",
+export const takeoverAsk = (progress: string | null): string => [
+  "[Royal] This board's conversation has grown long, so its next message goes to a new session, which goes on with the board in your place. The person does not see this message or your reply. Do no work now and write no report: " +
+    (progress ? `bring ${progress} up to date, then ` : '') +
+    'call take_over_note once, then end your reply with one word.',
+  ...(progress
+    ? [
+        `${progress} is what lives on: what was settled and why, what did not work, what to be careful of. The new session gets that file whole, so put there what will still hold in later sessions, take out what no longer does, and leave out of the note what the file says. The note is this session's stretch: what you checked and did, and what comes next. For a part the file says all of, write that it is in the file. When the file cannot be written, put all of it in the note.`,
+      ]
+    : []),
   "The new session knows nothing of this conversation. Royal gives it, whole and as they are: the request, every word the person sent, your last report with its options, and the list of the files you changed. Do not repeat those. Write what only you know, so that it can go on without asking the person again and without doing over what is done:",
   '- decided: what was settled and why, the choices that were turned down too.',
   '- checked: what you found to be so, each with where you saw it (the file and line, the command, the page). Keep apart what you saw and what you take to be so.',
@@ -114,7 +166,8 @@ export const TAKEOVER_ASK = [
   '- next: what comes next, in order, and what the board waits for.',
   '- tried: what did not work, so that it is not tried again.',
   "- careful: what the person asked for that holds from here on, what must not be touched, and what a picture the person sent showed (the new session does not get pictures). When the work folder's instructions had you write something down under this session (a line on a session board, a task it owns), say what and where: the new session has the same name but is another session, and has to make it its own.",
-  "If you took this board over yourself, put in what still holds of the note you were given. Never write a secret's value in it: say where it is kept.",
+  `If you took this board over yourself, put in what still holds of the note you were given${progress ? ', in the file or here' : ''}. Never write a secret's value in it: say where it is kept.`,
+  `Royal takes a note of up to ${NOTE_MAX} characters in all, and sends a longer one back.`,
 ].join('\n');
 
 export const TAKEOVER_AGAIN = '[Royal] Royal has no note yet, and the board cannot go to a new session without one. Call take_over_note now with decided, checked, done and next filled in, then end your reply with one word. The person does not see this.';
@@ -149,19 +202,22 @@ const words = (r: RecordRow, n: number): string => {
 
 // What a new session is given before the person's word that starts it. rows:
 // the board's record up to and with that word (the last line).
-export function carried(o: { request: string; rows: RecordRow[]; note: Note | null; files: string[]; stage: string | null; importance: string | null }): string {
+export function carried(o: { request: string; rows: RecordRow[]; note: Note | null; files: string[]; stage: string | null; importance: string | null; progress?: { path: string; text: string } | null }): string {
   const before = o.rows.slice(0, -1);
   const said = before.flatMap((r, i) => (r.kind === 'raise' || r.kind === 'button' ? [words(r, i + 1)] : []));
   const at = before.map((r) => r.kind).lastIndexOf('report');
   const note = o.note;
+  const kept = o.progress;
+  const long = !!kept && kept.text.length > PROGRESS_MAX;
   return [
     "[Royal] You take over this board from an earlier session of it, whose conversation had grown long. To the person it is one board that goes on: do not introduce yourself, do not ask again what is settled below, and do not do over what is done. The board's stage and importance stay as they are" + (o.stage ? ` (${[o.stage, o.importance].filter(Boolean).join(' · ')})` : '') + '.',
     `# The request\n${o.request}`,
     `# What the person has said since, oldest first, in their own words (${said.length})\n${said.join('\n') || '(nothing yet)'}`,
     at < 0 ? '' : `# The last report, as the person sees it: [${at + 1}] ${when(before[at]!.at)}\n${before[at]!.text}`,
     `# Files the earlier session changed (${o.files.length})\n${o.files.map((f) => `- ${f}`).join('\n') || '(none by its file tools; what it changed with commands is in its note)'}`,
+    kept ? `# The board's progress file (${kept.path}), kept by the sessions before you: go on keeping it\n${long ? kept.text.slice(0, PROGRESS_MAX) : kept.text}${long ? `\n(cut here at ${PROGRESS_MAX} of ${kept.text.length} characters: read the rest in the file)` : ''}` : '',
     note ? `# The earlier session's note\n${NOTE_PARTS.filter(([k]) => note[k]).map(([k, title]) => `## ${title}\n${note[k]}`).join('\n\n')}` : '',
-    "# How to go on\nWhat the person said and decided holds. The note is the earlier session's own account: before your work leans on something in it, look at the real file or state. What is not here, do not guess: board_record gives any earlier report or word of this board, whole, by its number or by words in it.",
+    `# How to go on\nWhat the person said and decided holds. The note${kept ? ' and the progress file are the earlier sessions\'' : ' is the earlier session\'s'} own account: before your work leans on something in it, look at the real file or state. What is not here, do not guess: board_record gives any earlier report or word of this board, whole, by its number or by words in it.`,
     "The person's word now, which your reply answers:",
   ]
     .filter(Boolean)

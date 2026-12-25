@@ -35,7 +35,7 @@ const events = [];
 const asks = [];
 const irisEvents = [];
 const boot = () => {
-  core = spawn(electron, ['dist/core/main.js'], { env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', ROYAL_DATA_DIR: data, HOME: home, ROYAL_STOP_WAIT_MS: '800', ROYAL_TAKEOVER_WAIT_MS: '2500', ROYAL_TAKEOVER_AT: '' }, stdio: ['pipe', 'pipe', 'pipe'] });
+  core = spawn(electron, ['dist/core/main.js'], { env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', ROYAL_DATA_DIR: data, HOME: home, ROYAL_STOP_WAIT_MS: '800', ROYAL_TAKEOVER_WAIT_MS: '2500', ROYAL_NOTE_END_MS: '300', ROYAL_TAKEOVER_AT: '' }, stdio: ['pipe', 'pipe', 'pipe'] });
   core.stderr.on('data', (d) => (log += d));
   createInterface({ input: core.stdout }).on('line', (line) => {
     const m = JSON.parse(line);
@@ -73,6 +73,8 @@ const starts = () => lines('starts').filter((s) => !s.args.join(' ').includes('d
 const said = () => lines('said').filter((x) => !x.front);
 const notes = () => lines('notes');
 const given = () => lines('given');
+const midturn = () => lines('midturn');
+const startOf = (pid) => starts().find((x) => x.pid === pid);
 const view = (id) => call('boards.view', { id });
 const reportsOf = async (id) => (await view(id)).records.filter((r) => r.kind === 'report');
 const alive = (pid) => {
@@ -152,7 +154,7 @@ try {
   v = await view(a);
   const st = starts().at(-1);
   expect('the person’s next word starts a new conversation, on the same board', `${st.args.includes('--resume')} ${sessionOf(a) !== s1} ${v.records.filter((r) => r.kind === 'report').at(-1).text}`, 'false true echo: Raise · Flop: 세 번째 말씀');
-  expect('the agent’s own shortening is set for the launch', st.args[st.args.indexOf('--autocompact') + 1], '400000');
+  expect('the agent’s own shortening is set for the launch', st.args[st.args.indexOf('--autocompact') + 1], '1000000');
   const g = given().at(-1).text;
   expect('given: the request whole', g.includes('# The request\nBOARD 길어지는 판의 첫 요청\n둘째 줄도 그대로'), true);
   expect('given: every word of the person, in order, as said', ['Raise: 첫 말씀 SIZE 249999', 'Raise: EDIT /tmp/example/one.yaml', 'Button: Call: 제 방식대로 HDR:Flop 가 주세요', 'Raise: 두 번째 말씀 HDR:Flop SIZE 260000'].map((w) => g.indexOf(w)).every((x, i, all) => x > 0 && (!i || x > all[i - 1])), true);
@@ -190,6 +192,9 @@ try {
   expect('the earlier conversation goes on (resumed), given what it missed', `${st3[st3.indexOf('--resume') + 1] === s2} ${g3.startsWith('[Royal] The person brought this board back to you')} ${g3.includes('Raise: 여섯 번째 말씀')} ${g3.includes('Report of the other session:\necho: Raise · Flop: 여섯 번째 말씀')} ${g3.includes('다섯 번째 말씀')} ${g3.includes('일곱 번째 말씀')}`, 'true true true true false false');
   await wait(400);
   expect('a board brought back stays with that session, however long', `${(await view(a)).takeover.now} ${stateOf(a).held}`, 'null true');
+  expect('there the agent shortens it earlier, since nothing else does', st3[st3.indexOf('--autocompact') + 1], '400000');
+  await raise(a, 'TOOLS 360000 EACH 400');
+  expect('and a long reply there is not told to finish', midturn().length, 0);
   await call('boards.press', { id: a, button: 'fold' });
 
   // 5. Back before the new session has begun: nothing was missed, nothing is given.
@@ -350,6 +355,119 @@ try {
   await until('its first report', async () => (await reportsOf(r)).length === 1);
   await raise(r, 'SIZE 260000');
   await ready(r);
+
+  // 15a. Work under way is finished first (12-25). A reply past 350 thousand is
+  // told once, while a tool of it runs, to finish the piece at hand and report.
+  const FIN = '[Royal] This conversation has grown long, so after your next report';
+  const w = await open('BOARD 일하다 길어지는 판');
+  await raise(w, 'TOOLS 300000,349999 EACH 300');
+  await ready(w);
+  expect('under 350 thousand: not told; handed on after the report as before', `${midturn().length} ${stateOf(w).lines.at(-1).before}`, '0 349999');
+  await raise(w, 'TOOLS 60000,349999 EACH 300');
+  await wait(400);
+  v = await view(w);
+  expect('a session that has just taken over keeps the board past its first report under 350 thousand', `${v.takeover.now} ${v.takeover.last.after}`, 'null 349999');
+  await raise(w, 'SIZE 251000');
+  await ready(w);
+  expect('and hands it on after the next, past 250 thousand', stateOf(w).lines.at(-1).before, 251000);
+  nn = notes().length;
+  const own0 = irisEvents.filter((e) => e.type === 'board').length;
+  await call('boards.raise', { id: w, text: 'TOOLS 340000,351000,360000,365000 EACH 400' });
+  await until('it is told', () => midturn().length === 1);
+  v = await view(w);
+  expect('past 350 thousand: told while the tool runs, read with its result, the reply going on', `${midturn()[0].how} ${midturn()[0].after} ${midturn()[0].text.startsWith(FIN)} ${v.state} ${v.replying} ${notes().length - nn}`, 'read 2 true going true 0');
+  const dirW = startOf(midturn()[0].pid).boardDir;
+  expect('told where to put it in order, and that it is no stop', `${midturn()[0].text.includes(`bring ${join(dirW, 'progress.md')} up to date`)} ${midturn()[0].text.includes('it is no stop')} ${midturn()[0].text.includes('Do not cut it short, skip a check')}`, 'true true true');
+  await until('its report', async () => (await reportsOf(w)).length === 5);
+  await ready(w);
+  v = await view(w);
+  expect('once a reply; then the report, and the board is handed on though it was the first', `${midturn().length} ${notes().length - nn} ${stateOf(w).lines.at(-1).before} ${(await reportsOf(w)).length} ${v.state}`, '1 1 365000 5 mine');
+  expect('the window has a line of it, the board’s record none, the words none of the person’s', `${v.log.filter((x) => !x.me && x.ev.type === 'notice' && x.ev.text.startsWith('대화가 길어져, 하던 조각을')).length} ${v.records.some((x) => x.text?.includes('grown long'))} ${v.log.some((x) => x.me && x.text.includes('[Royal]'))}`, '1 false false');
+  expect('Iris’s screen has the report’s news only', irisEvents.filter((e) => e.type === 'board').length - own0, 2);
+  // A tool that ends at once would be over before the message came: nothing is sent.
+  await raise(w, 'TOOLS 355000,356000 EACH 20 THEN 500');
+  await ready(w);
+  expect('with quick tools only it is not told; handed on after the report', midturn().length, 1);
+
+  // Not read before the reply ended: the turn the session starts for it is
+  // ended as it starts, and the word sent meanwhile waits for what comes.
+  await call('boards.raise', { id: w, text: 'TOOLS 355000 EACH 400 UNREAD' });
+  await until('its report', async () => (await reportsOf(w)).length === 7);
+  await call('boards.raise', { id: w, text: '바로 이어서 한 말' });
+  await until('the word answered', async () => (await reportsOf(w)).length === 8);
+  v = await view(w);
+  expect('not read: its own turn is stopped, no report of it', `${midturn().length} ${midturn().at(-1).how} ${midturn().at(-1).stopped} ${JSON.stringify(v.records).includes('UNREAD-REPLY')} ${v.log.some((x) => !x.me && x.ev.type === 'notice' && x.ev.text.startsWith('멈췄습니다'))}`, '2 own true false false');
+  expect('the word sent meanwhile is answered once', `${said().filter((x) => x.text.includes('바로 이어서 한 말')).length} ${(await reportsOf(w)).at(-1).text}`, `1 echo: Raise · Preflop: 바로 이어서 한 말`);
+  await call('boards.press', { id: w, button: 'fold' });
+  const w2 = await open('BOARD 닿지 않은 판');
+  await raise(w2, 'TOOLS 355000 EACH 400 UNREAD');
+  await ready(w2);
+  expect('not read, nothing sent: handed on after its own turn is over', `${midturn().length} ${midturn().at(-1).stopped} ${stateOf(w2).lines.length} ${stateOf(w2).lines[0].kind}`, '3 true 1 new');
+  await call('boards.press', { id: w2, button: 'fold' });
+
+  // The person stops such a reply: no hand-off without a report, and the same session goes on.
+  const w3 = await open('BOARD 멈추는 판');
+  const s3 = sessionOf(w3);
+  nn = notes().length;
+  await call('boards.raise', { id: w3, text: 'TOOLS 355000 EACH 3000' });
+  await until('the line that it was told', async () => (await view(w3)).log.some((x) => !x.me && x.ev.type === 'notice' && x.ev.text.startsWith('대화가 길어져, 하던 조각을')));
+  await call('boards.stop', { id: w3 });
+  await until('what was not read ended too', () => midturn().length === 4);
+  await wait(1400);
+  v = await view(w3);
+  expect('stopped by the person: what was not read ends too, no note is asked', `${midturn().at(-1).how} ${midturn().at(-1).stopped} ${notes().length - nn} ${v.state} ${v.takeover.now} ${(await reportsOf(w3)).length}`, 'own true 0 mine null 1');
+  await raise(w3, 'SIZE 100000');
+  expect('the same session goes on', sessionOf(w3) === s3, true);
+  await call('boards.press', { id: w3, button: 'fold' });
+
+  // With work in the background a turn that starts by itself may be that work's: it goes on.
+  const w4 = await open('BOARD 뒤에서도 도는 판');
+  await raise(w4, 'TOOLS 355000 EACH 400 UNREAD WITHBG');
+  await until('its own turn over', () => midturn().length === 5);
+  expect('with work in the background its own turn is not stopped', midturn().at(-1).stopped, false);
+  await ready(w4);
+  await call('boards.press', { id: w4, button: 'fold' });
+
+  // 15b. Once Royal has the note, its turn is not waited for.
+  const y = await open('BOARD 글을 주고 안 끝나는 판');
+  await raise(y, 'NOTESTAY SIZE 260000');
+  await ready(y);
+  expect('the note is in: its turn is ended soon, well before its time', `${stateOf(y).lines.at(-1).kind} ${stateOf(y).lines.at(-1).ms < 2000}`, 'new true');
+  const ask = said().filter((x) => x.text.startsWith("[Royal] This board's conversation has grown long")).at(-1);
+  const file = join(startOf(ask.pid).boardDir, 'progress.md');
+  expect('the note is asked for with its limit, and the file for what lives on', `${ask.text.includes('up to 16000 characters')} ${ask.text.includes(`bring ${file} up to date, then call take_over_note once`)}`, 'true true');
+  await raise(y, '파일이 없을 때의 말');
+  expect('no progress file: nothing is said of one', given().at(-1).text.includes('progress file'), false);
+
+  // 15c. The progress file goes to the new session whole, and a very long one cut.
+  writeFileSync(file, '# 정한 것\n가 안으로 간다(까닭: 되돌리기 쉬움)\n');
+  await raise(y, '한 번 더');
+  await raise(y, 'NOTEOK SIZE 260000');
+  await ready(y);
+  await raise(y, '파일이 있을 때의 말');
+  const gy = given().at(-1).text;
+  expect('the progress file is given whole, saying where it is', gy.includes(`# The board's progress file (${file}), kept by the sessions before you: go on keeping it\n# 정한 것\n가 안으로 간다(까닭: 되돌리기 쉬움)\n\n# The earlier session's note`), true);
+  writeFileSync(file, '나'.repeat(25000));
+  await raise(y, '두 번 더');
+  await raise(y, 'NOTEOK SIZE 260000');
+  await ready(y);
+  await raise(y, '파일이 길 때의 말');
+  const gl = given().at(-1).text;
+  expect('a very long one is cut, saying so', `${gl.includes('나'.repeat(24000))} ${gl.includes('나'.repeat(24001))} ${gl.includes('(cut here at 24000 of 25000 characters: read the rest in the file)')}`, 'true false true');
+  await call('boards.press', { id: y, button: 'fold' });
+
+  // 15d. On a small window it is told before the agent shortens the conversation itself.
+  writeFileSync(join(rec, 'small-window'), '');
+  const z = await open('BOARD 창이 작은 긴 판');
+  const mz = midturn().length;
+  await raise(z, 'TOOLS 159000 EACH 300');
+  await ready(z);
+  expect('a window of 200 thousand: not told under 160 thousand', midturn().length - mz, 0);
+  await raise(z, 'TOOLS 161000,162000 EACH 300');
+  await until('its report over', async () => (await view(z)).takeover.now === 'ready');
+  expect('told past it', `${midturn().length - mz} ${midturn().at(-1).how}`, '1 read');
+  await call('boards.press', { id: z, button: 'fold' });
+  rmSync(join(rec, 'small-window'));
 
   // 16. The app closed and opened again with a new session made ready: nothing is lost.
   await quit();

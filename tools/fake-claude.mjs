@@ -31,13 +31,21 @@
 //   Royal, a board gives one (each try in rec/notes), unless an earlier message
 //   said otherwise: NOTEFIX leaves a part out the first time, NOTEBAD each
 //   time, NOTENEVER gives none, NOTELATE takes 1.5 s, NOTEHANG does not end by
-//   itself, NOTEDIE ends the process, NOTECMD asks to run a command first. What Royal puts before the
+//   itself, NOTESTAY gives it and does not end, NOTEDIE ends the process,
+//   NOTECMD asks to run a command first. What Royal puts before the
 //   person's word for a session that takes a board over is noted in
 //   rec/given and left out of the word it answers. RECORD <JSON> reads the
 //   board's record; TAKENOTE gives a note no one asked for.
 //   MARK {"fixed": "…"} (12-25): a Turn report (MARK-AT <stage>: at another)
 //   whose card block carries those keys. CALLS 90000,130000: that many calls to
 //   the model in this reply, each reading so much, each said twice under one id.
+//   TOOLS 300000,360000 EACH 300: a call to the model for each, reading so
+//   much and running a tool for so long (ms). A message that comes meanwhile
+//   is read when the tool running then ends, as the real one does (rec/midturn:
+//   read, after which tool), or, with UNREAD, or when the reply ends or is
+//   stopped first, by a turn of the session's own after it (own, whether it
+//   was stopped). THEN 500: so long (ms) with no tool before its last words.
+//   WITHBG: work runs in the background during it.
 // Each message it gets is written down in rec/said. Given tokens to look for
 // (rec/needles, the Slack check), it writes down only whether any is in its
 // environment or arguments (rec/env-hits), never the values.
@@ -167,6 +175,36 @@ if (a[0] === '-p' && flag('--output-format') === 'json') {
 }
 // The reply under way, when it can be stopped (SLOW): ends it at once.
 let cancelTurn = null;
+// A reply that uses tools (TOOLS), and what came while it did.
+let tooling = false;
+let unread = false;
+const queued = [];
+const midturn = (o) => fs.appendFileSync(rec + '/midturn', JSON.stringify({ pid: process.pid, session, ...o }) + '\\n');
+const textIn = (l) => (JSON.parse(l).message.content.find((c) => c.type === 'text') || {}).text || '';
+const cancellable = async (ms) => {
+  const stopped = await new Promise((r) => {
+    const t = setTimeout(() => r(false), ms);
+    cancelTurn = () => {
+      clearTimeout(t);
+      r(true);
+    };
+  });
+  cancelTurn = null;
+  return stopped;
+};
+// What was not read before the reply ended: a turn of its own.
+const unreadTurn = async () => {
+  if (!queued.length) return;
+  unread = true;
+  const text = queued.splice(0).map(textIn).join('\\n');
+  await new Promise((r) => setTimeout(r, 120));
+  out({ type: 'system', subtype: 'init', session_id: session, model: 'test-model', slash_commands: ['compact', 'usage', 'review'] });
+  const stopped = await cancellable(1200);
+  midturn({ how: 'own', stopped, text });
+  if (!stopped) out({ type: 'assistant', message: { model: 'test-model', usage: usage(), content: [{ type: 'text', text: 'UNREAD-REPLY' }] } });
+  out({ type: 'result', subtype: stopped ? 'error_during_execution' : 'success', is_error: stopped, total_cost_usd: 0, modelUsage: modelUsage() });
+  unread = false;
+};
 // Work left running in the background (BGWAIT), by task id.
 const bgLive = new Map();
 let bgCount = 0;
@@ -250,6 +288,12 @@ rl.createInterface({ input: process.stdin }).on('line', async (line) => {
     out({ type: 'control_response', response: { subtype: 'error', request_id: msg.request_id, error: 'Unsupported control request subtype: ' + msg.request.subtype } });
     return;
   }
+  if (tooling) {
+    queued.push(line);
+    return;
+  }
+  // One turn at a time, as the real one: the next message waits.
+  while (unread) await new Promise((r) => setTimeout(r, 20));
   const m = msg.message;
   const whole = (m.content.find((c) => c.type === 'text') || {}).text || '';
   const cut = whole.indexOf(NAME_ASK);
@@ -267,7 +311,7 @@ rl.createInterface({ input: process.stdin }).on('line', async (line) => {
   }
   const sized = /SIZE (\\d+)/.exec(text);
   if (sized) fs.writeFileSync(sizeFile, String((size = Number(sized[1]))));
-  const mode = /NOTE(FIX|BAD|NEVER|LATE|HANG|DIE|CMD|OK)/.exec(text);
+  const mode = /NOTE(FIX|BAD|NEVER|LATE|HANG|STAY|DIE|CMD|OK)/.exec(text);
   if (mode) noteMode = mode[1];
   const img = m.content.find((c) => c.type === 'image');
   fs.appendFileSync(rec + '/said', JSON.stringify({ pid: process.pid, front, text: whole }) + '\\n');
@@ -297,6 +341,10 @@ rl.createInterface({ input: process.stdin }).on('line', async (line) => {
     else if (noteMode === 'BAD') { if (!(await give(true))) await give(true); }
     else if (noteMode === 'FIX') { if (!(await give(true))) await give(false); }
     else await give(false);
+    if (noteMode === 'STAY' && (await cancellable(20000))) {
+      out({ type: 'result', subtype: 'error_during_execution', is_error: true, total_cost_usd: 0, modelUsage: modelUsage() });
+      return;
+    }
     out({ type: 'assistant', message: { model: 'test-model', usage: usage(), content: [{ type: 'text', text: 'NOTE-TURN-REPLY' }] } });
     out({ type: 'result', subtype: 'success', is_error: false, total_cost_usd: 0.01, modelUsage: modelUsage() });
     return;
@@ -320,6 +368,29 @@ rl.createInterface({ input: process.stdin }).on('line', async (line) => {
       if (!taken(r)) break;
       name = nameFor(words).slice(0, 16) + ' ' + OTHER[i];
     }
+  }
+  const work = /TOOLS ([\\d,]+) EACH (\\d+)/.exec(text);
+  if (work) {
+    tooling = true;
+    if (text.includes('WITHBG')) out({ type: 'system', subtype: 'background_tasks_changed', tasks: [{ task_id: 'bgt', task_type: 'local_bash', description: '시험 감시' }] });
+    let stopped = false;
+    for (const [i, n] of work[1].split(',').entries()) {
+      fs.writeFileSync(sizeFile, String((size = Number(n))));
+      const id = 'tw' + process.pid + '-' + turns + '-' + i;
+      out({ type: 'assistant', message: { id: 'msg-' + id, model: 'test-model', usage: usage(), content: [{ type: 'tool_use', id, name: 'Bash', input: { command: 'sleep' } }] } });
+      if ((stopped = await cancellable(Number(work[2])))) break;
+      out({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, is_error: false, content: 'ok' }] } });
+      if (!text.includes('UNREAD')) for (const l of queued.splice(0)) midturn({ how: 'read', after: i + 1, text: textIn(l) });
+    }
+    if (text.includes('WITHBG')) out({ type: 'system', subtype: 'background_tasks_changed', tasks: [] });
+    const then = /THEN (\\d+)/.exec(text);
+    if (then && !stopped) stopped = await cancellable(Number(then[1]));
+    if (!stopped) out({ type: 'assistant', message: { id: 'msg-end' + process.pid + '-' + turns, model: 'test-model', usage: usage(), content: [{ type: 'text', text: 'echo: ' + text }] } });
+    turns++;
+    out({ type: 'result', subtype: stopped ? 'error_during_execution' : 'success', is_error: stopped, total_cost_usd: 0.01, modelUsage: modelUsage() });
+    tooling = false;
+    void unreadTurn();
+    return;
   }
   if (text.includes('SLOWDEAF')) await new Promise((r) => setTimeout(r, 30000));
   else if (text.includes('SLOW')) {

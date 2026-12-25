@@ -79,6 +79,11 @@ const LOG_MAX = 2000;
 // How long a stopped reply has to end on its own before its process ends
 // (a check gives a shorter wait from the shell: ROYAL_STOP_WAIT_MS).
 const STOP_WAIT = Number(process.env.ROYAL_STOP_WAIT_MS) || 10_000;
+// A tool still running after this long takes a message in with its result
+// (finishSoon); and how long after the reply one that was not read may start a
+// turn of its own.
+const TOOL_RUNS = 150;
+const SETTLE_WAIT = 1000;
 // How often a watch's last lines are read for the card (12-24; a check gives
 // a shorter time from the shell: ROYAL_TAIL_MS).
 const TAIL_EVERY = Number(process.env.ROYAL_TAIL_MS) || 3000;
@@ -117,8 +122,14 @@ export interface ChatWho {
   opening?: () => { fresh: boolean; text: string } | null;
   // Told how much each call to the model read, once a call (tally.ts).
   read?: (tokens: number) => void;
-  // The size (tokens) near which the agent shortens the conversation itself.
-  compactAt?: number;
+  // The size (tokens) near which the agent shortens the conversation itself,
+  // asked as its process starts.
+  compactAt?: () => number;
+  // What a reply under way is told, once, when the conversation has grown so
+  // much (takeover.ts, 12-25); null: nothing. Asked as it uses a tool.
+  finish?: (size: { tokens: number; window: number | null }) => string | null;
+  // A reply that was told so has ended by itself, and nothing of the message is left.
+  settled?: () => void;
   // A place of its own for what the work makes (a board's folder, J-119):
   // asked as the conversation's process starts, before its instructions.
   // null: none.
@@ -199,6 +210,15 @@ export class AgentChat {
   // tells whoever asked that the turn is over.
   private held = false;
   private asideDone: ((ok: boolean) => void) | null = null;
+  // The reply under way was told to finish the piece at hand (finishSoon).
+  // toolNow: the tool the message goes in with; hadTasks: work ran in the
+  // background during the reply.
+  private told = false;
+  private toolNow: string | null = null;
+  private hadTasks = false;
+  // That reply is over: a turn that starts now of itself is of the message it
+  // did not read (settle). tell: it ended by itself, so who.settled is told.
+  private settling: { timer: NodeJS.Timeout; tell: boolean } | null = null;
   // Lines of Royal's instructions the running process's conversation has not
   // been told (newsFor), and all of them once they went to it with a message:
   // kept as told when that turn ends (settings, <key>.told).
@@ -312,7 +332,7 @@ export class AgentChat {
     if (!msg.text.trim() && !msg.images.length) throw new Error('empty message');
     const from = origin?.from ?? null;
     const shown = origin?.shown ?? msg.text;
-    if (this.busy || this.delivering || this.starting || this.held) {
+    if (this.busy || this.delivering || this.starting || this.held || this.settling) {
       this.inbox.push({ msg, from, shown });
       return this.state();
     }
@@ -394,7 +414,7 @@ export class AgentChat {
   // limitMs is stopped. The conversation is held until release: what the
   // person sends meanwhile waits.
   async aside(text: string, limitMs: number): Promise<boolean> {
-    if (this.busy || this.delivering || this.starting || this.stopping || this.asideDone) return false;
+    if (this.busy || this.delivering || this.starting || this.stopping || this.asideDone || this.settling) return false;
     this.held = true;
     if (!this.proc) await this.ready();
     const p = this.proc;
@@ -415,6 +435,57 @@ export class AgentChat {
     });
   }
 
+  // What it was for is done: a turn still going is ended now.
+  endAside(): void {
+    if (this.asideDone && this.proc && !this.stopping) this.stopOwnTurn(this.proc);
+  }
+
+  // Tells the reply under way what who.finish says, once a reply, while a tool
+  // of it runs: "A message you send during tool calls reaches Claude after
+  // those tool calls finish. … If the turn ends first, Claude starts a new turn
+  // for it" (code.claude.com/docs/en/agent-sdk/streaming-input; seen on
+  // 12-22, board 7). The person sees a line, not the message.
+  private finishSoon(p: ChildProcess, tool: string): void {
+    this.toolNow = tool;
+    if (!this.who.finish || this.told) return;
+    setTimeout(() => {
+      if (this.proc !== p || !this.busy || this.stopping || this.asideDone || this.told || this.toolNow !== tool) return;
+      const text = this.who.finish!(this.contextSize());
+      if (!text) return;
+      this.told = true;
+      p.stdin!.write(this.agent!.chatInput!({ text, images: [] }));
+      this.notice({ type: 'notice', text: '대화가 길어져, 하던 조각을 마치면 정리해서 보고하라고 알렸습니다. 그 보고 뒤에 새 세션이 이어받습니다.' });
+    }, TOOL_RUNS).unref();
+  }
+
+  // A reply that was told is over (tell: by itself, not by a stop). When the
+  // tool ended before the message came, it was not read, and the session
+  // starts a turn of its own for it: that turn is ended as it starts. Not
+  // when work ran in the background: the turn may be of what that work found.
+  private settle(tell: boolean): void {
+    const told = this.told;
+    this.told = false;
+    this.toolNow = null;
+    if (!told || this.hadTasks) return;
+    const timer = setTimeout(() => this.settleDone(), SETTLE_WAIT);
+    timer.unref();
+    this.settling = { timer, tell };
+  }
+
+  private settleDone(): void {
+    const s = this.settling;
+    if (!s) return;
+    clearTimeout(s.timer);
+    this.settling = null;
+    this.drain();
+    if (s.tell) this.who.settled?.();
+  }
+
+  // Whether a reply that was told is only just over (settle).
+  isSettling(): boolean {
+    return !!this.settling;
+  }
+
   // The hold is over. swap: the session's process ends, and the next message
   // starts one as who.opening says; else the same session goes on. What
   // waited goes now.
@@ -430,8 +501,10 @@ export class AgentChat {
   // the process ends, and the next message starts the one kept now.
   leave(): void {
     this.end();
-    this.size = null;
-    this.set(`${this.who.key}.context`, null);
+    // The model's window is the same for the next one.
+    const { window } = this.contextSize();
+    this.size = window ? { tokens: 0, window } : null;
+    this.set(`${this.who.key}.context`, this.size ? JSON.stringify(this.size) : null);
     this.changed();
   }
 
@@ -492,7 +565,7 @@ export class AgentChat {
   // A start again waiting for the reply to end (restartAfterTurn) goes first:
   // the message then goes to the new process.
   private drain(): void {
-    if (this.delivering || this.busy || this.starting || this.stopping || this.restartAfterTurn || this.held || !this.inbox.length) return;
+    if (this.delivering || this.busy || this.starting || this.stopping || this.restartAfterTurn || this.held || this.settling || !this.inbox.length) return;
     const next = this.inbox.shift()!;
     this.delivering = true;
     this.deliver(next.msg, next.from, next.shown)
@@ -526,7 +599,7 @@ export class AgentChat {
       cwd: folder,
       modelArgs: launch.args,
       resume,
-      compactAt: this.who.compactAt,
+      compactAt: this.who.compactAt?.(),
       dirs: place?.dirs,
       ask: { mcpConfig: this.mcpConfig, tool: `mcp__${OWN_SERVER}__ask` },
       tools: { chosen, known },
@@ -585,14 +658,18 @@ export class AgentChat {
           this.busy = false;
           this.turned = true;
           this.keepTold();
+          const unread = this.settling;
+          this.settle(false);
           this.stopped(ev.costUsd, this.hushing);
           this.hushing = false;
           this.afterTurn();
+          if (unread) this.settleDone();
           continue;
         }
         if (ev.type === 'tasks') {
           if (this.proc !== p) continue;
           this.tasks = ev.tasks;
+          if (ev.tasks.length) this.hadTasks = true;
           this.keepTails();
           this.emit(`${this.who.events}.event`, ev);
           this.changed();
@@ -612,15 +689,20 @@ export class AgentChat {
           // is replying. After a stop, it is stopped as it starts.
           if (!this.busy && this.turned && this.proc === p) {
             this.busy = true;
-            if (this.hushed) this.stopOwnTurn(p);
+            if (this.settling) clearTimeout(this.settling.timer);
+            if (this.hushed || this.settling) this.stopOwnTurn(p);
           }
+          this.hadTasks = this.tasks.length > 0;
         }
+        if (ev.type === 'tool' && this.proc === p) this.finishSoon(p, ev.id);
+        if (ev.type === 'toolResult' && ev.id === this.toolNow) this.toolNow = null;
         if (ev.type === 'done') {
           this.busy = false;
           this.turned = true;
           if (this.proc === p) {
             this.keepSize();
             this.keepTold();
+            this.settle(true);
           }
         }
         this.record(ev);
@@ -968,6 +1050,11 @@ export class AgentChat {
     this.turned = false;
     this.hushed = false;
     this.hushing = false;
+    this.told = false;
+    this.toolNow = null;
+    this.hadTasks = false;
+    if (this.settling) clearTimeout(this.settling.timer);
+    this.settling = null;
     // The background work ends with the process: the boards are told.
     if (this.tasks.length) {
       this.tasks = [];

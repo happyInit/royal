@@ -3,6 +3,7 @@
 // (flow.json, a later bundle replacing the list), so a team names its own.
 import * as fs from 'node:fs';
 import type { BoardFolder } from './folders';
+import { PROGRESS } from './takeover';
 
 export const STAGES = ['Preflop', 'Flop', 'Turn', 'River', 'Showdown'] as const;
 export type Stage = (typeof STAGES)[number];
@@ -45,6 +46,10 @@ export const IMPACT_ROW = '영향받을 수 있는 곳';
 function folderInstructions(folder: BoardFolder): string[] {
   return [
     `This board has a folder of its own, given to you beside the work folder: ${folder.path} (also in the variable ROYAL_BOARD_DIR). Put there what this work makes that nobody reads again: copies of repositories, git worktrees, downloads, test and conversion results, one-time scripts. Do so also when the work folder's instructions name another place, or a command that makes one, for such things: those are for sessions outside Royal. What the person reads again (records, notes) goes where the work folder's instructions keep it, not in this folder. What this work already put elsewhere stays where it is. The folders beside this one belong to other boards: leave them alone. Royal clears nothing in this folder yet.`,
+    // 12-25 (user, via planning: the work is finished and put in order before
+    // the session changes): what lives on is in a file, whatever becomes of
+    // the conversation.
+    `For work that takes more than a few steps, keep ${folder.path}/${PROGRESS} as you go, not at the end: what was settled and why (what was turned down too), what was tried and did not work, what to be careful of, what is done and where it stands, and what comes next. Keep it short and true: change a line that no longer holds instead of adding one below it. Never write a secret's value in it. When this conversation has been shortened, read it before you go on.`,
     ...(folder.git === false
       ? ['git has no name and email for repositories in that folder. Before you commit in one, ask the person which name and email to use, and set them in that repository only (git config, without --global). Never commit with a name you made up, nor with the one git makes from the computer\'s name.']
       : folder.git

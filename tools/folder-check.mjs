@@ -125,6 +125,7 @@ try {
   expect('a flag follows it (the flag takes every word up to the next one)', s.next.startsWith('--'), true);
   expect('it works in the work folder as before', realpathSync(s.cwd), work);
   expect('its variable says the folder too', s.env, da);
+  expect('its instructions say to keep the progress there as it goes, and to read it when the conversation was shortened', `${s.told.includes(`keep ${da}/progress.md as you go, not at the end`)} ${s.told.includes('When this conversation has been shortened, read it before you go on.')}`, 'true true');
   expect('its instructions say the folder and what goes there', `${s.told.includes(`beside the work folder: ${da} `)} ${s.told.includes('copies of repositories')} ${s.told.includes('Royal clears nothing in this folder yet')}`, 'true true true');
   expect('the folder and the place are the person’s only', [da, place, join(home, '.royal')].map((d) => (statSync(d).mode & 0o777).toString(8)).join(' '), '700 700 700');
   let v = await view(a);

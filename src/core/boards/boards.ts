@@ -17,7 +17,7 @@ import { markedBlock, type Material, materialBlock, materialName, type Materials
 import type { AgentPlugin, BgTask, ChatEvent, ChatMessage, FoundTool, ModelPick } from '../types';
 import { BoardFolders, type BoardPlace, homeShort } from './folders';
 import { boardInstructions, type Card, type Flow, IMPACT_ROW, readCard, readHeader, type Stage, STAGES } from './flow';
-import { broughtBack, carried, COMPACT_AT, FAILS_MAX, type Note, NOTE_TRIES, readTakeover, RECORD_KINDS, type RecordRow, recordText, TAKEOVER_AGAIN, TAKEOVER_ASK, TAKEOVER_WAIT, type Takeover, takeNote, takeoverAt, type TakeoverLine } from './takeover';
+import { broughtBack, carried, COMPACT_AT, COMPACT_STAYS, FAILS_MAX, finishAsk, finishAt, type Note, NOTE_END_WAIT, NOTE_TRIES, PROGRESS, readTakeover, RECORD_KINDS, type RecordRow, recordText, TAKEOVER_AGAIN, takeoverAsk, TAKEOVER_WAIT, type Takeover, takeNote, takeoverAt, type TakeoverLine } from './takeover';
 import { calledBy, cleanName, NameError, nameKey, nameWhy } from './names';
 import { type DayRow, type Mark, type MarkKind, Tally } from './tally';
 
@@ -473,9 +473,50 @@ export class Boards {
     const t = this.takeover(id);
     if (t.held || t.next || t.fails >= FAILS_MAX || this.taking.has(id) || !this.setting(`board.${id}.session`)) return false;
     const c = this.chat(id);
-    if (c.isBusy() || c.inAside() || c.liveTasks().length || c.state().asks.length) return false;
+    if (c.isBusy() || c.inAside() || c.isSettling() || c.liveTasks().length || c.state().asks.length) return false;
     const size = c.contextSize();
-    return size.tokens >= takeoverAt(this.setting('takeover.at'), size.window);
+    // A session that has just taken the board over reads much again in its
+    // first reply: it goes on past that report while under finishAt, so that
+    // a session is not over after one report (12-25, five of board 21's were).
+    return size.tokens >= (this.justTookOver(id, t) ? finishAt : takeoverAt)(this.setting('takeover.at'), size.window);
+  }
+
+  // Whether the session has given one report at most since it took the board over.
+  private justTookOver(id: number, t: Takeover): boolean {
+    if (t.lines.findLast((l) => l.kind !== 'failed')?.kind !== 'new') return false;
+    const n = this.db.prepare("SELECT count(*) AS n FROM board_log WHERE board_id = ? AND kind = 'report' AND id > ?").get(id, t.since) as unknown as { n: number };
+    return Number(n.n) <= 1;
+  }
+
+  // Whether the board can still be handed on: not when the person took it
+  // back to a session, nor when no note came of three tries.
+  private handsOn(t: Takeover): boolean {
+    return !t.held && t.fails < FAILS_MAX;
+  }
+
+  // What a reply under way is told once it has grown long (AgentChat.finishSoon):
+  // to finish the piece at hand, put it in order and report. null: nothing.
+  private finish(id: number, size: { tokens: number; window: number | null }): string | null {
+    if (size.tokens < finishAt(this.setting('takeover.at'), size.window) || !this.handsOn(this.takeover(id))) return null;
+    return finishAsk(this.progressPath(id));
+  }
+
+  // The board's progress file (J-119's folder; null: it has none).
+  private progressPath(id: number): string | null {
+    const dir = this.folders.of(id, this.row(id).created_at)?.path;
+    return dir ? path.join(dir, PROGRESS) : null;
+  }
+
+  // What its sessions wrote there. null: nothing yet, or it cannot be read.
+  private progress(id: number): { path: string; text: string } | null {
+    const file = this.progressPath(id);
+    try {
+      if (!file || !fs.lstatSync(file).isFile()) return null;
+      const text = fs.readFileSync(file, 'utf8').trim();
+      return text ? { path: file, text } : null;
+    } catch {
+      return null;
+    }
   }
 
   // A report waits for the person: a good place to hand the conversation on,
@@ -504,7 +545,7 @@ export class Boards {
     this.taking.set(id, now);
     try {
       for (let i = 0; i < NOTE_TRIES && !now.note && now.refused < NOTE_TRIES; i++) {
-        const turn = c.aside(i ? TAKEOVER_AGAIN : TAKEOVER_ASK, TAKEOVER_WAIT);
+        const turn = c.aside(i ? TAKEOVER_AGAIN : takeoverAsk(this.progressPath(id)), TAKEOVER_WAIT);
         if (!i) this.changed(id);
         if (!(await turn)) break;
       }
@@ -535,6 +576,11 @@ export class Boards {
       if (now.refused < NOTE_TRIES) throw e;
       throw new Error('Royal took no note, and this session goes on with the board. End your reply now.');
     }
+    // Its turn has nothing more to do: it is ended when it does not end by itself soon.
+    const c = this.chats.get(id);
+    setTimeout(() => {
+      if (this.taking.get(id) === now) c?.endAside();
+    }, NOTE_END_WAIT).unref();
     return 'Royal has the note, and the new session gets it. End your reply now with one word.';
   }
 
@@ -547,7 +593,7 @@ export class Boards {
     const rows = this.rows(id);
     if (t.next === 'back') return { fresh: false, text: broughtBack(rows, t.since) };
     const r = this.row(id);
-    return { fresh: true, text: carried({ request: this.requestOf(id, r.task), rows, note: t.note, files: this.filesChanged(id), stage: r.stage, importance: r.importance }) };
+    return { fresh: true, text: carried({ request: this.requestOf(id, r.task), rows, note: t.note, files: this.filesChanged(id), stage: r.stage, importance: r.importance, progress: this.progress(id) }) };
   }
 
   // The person goes back to the session before (the line's 앞 세션으로): the
@@ -1102,7 +1148,9 @@ export class Boards {
       place: () => this.placeFor(id),
       // A long board goes on in a new session (J-120).
       opening: () => this.opening(id),
-      compactAt: COMPACT_AT,
+      compactAt: () => (this.handsOn(this.takeover(id)) ? COMPACT_AT : COMPACT_STAYS),
+      finish: (size) => this.finish(id, size),
+      settled: () => this.afterReport(id),
       read: (tokens) => this.tally.read(id, tokens),
       tools: {
         // The map's tools, each question kept as one line of the board's record
