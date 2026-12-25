@@ -14,6 +14,7 @@
 import { spawn, execFileSync } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { createRequire } from 'node:module';
+import { DatabaseSync } from 'node:sqlite';
 import { chmodSync, existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -372,8 +373,8 @@ try {
   bundle('src/core/map/tooldefs.ts', join(root, 'tooldefs.cjs'));
   const A = require(join(root, 'agent.cjs'));
   const { MAP_TOOLS } = require(join(root, 'tooldefs.cjs'));
-  expect('two map tools, find by name and read one item', MAP_TOOLS.map((t) => `${t.name}:${t.inputSchema.required.join(',')}`), ['map_find:query', 'map_item:id']);
-  expect('find says it searches names only', MAP_TOOLS[0].description.includes('Only names are searched, not descriptions or file text'), true);
+  expect('two map tools, find a word and read one item', MAP_TOOLS.map((t) => `${t.name}:${t.inputSchema.required.join(',')}`), ['map_find:query', 'map_item:id']);
+  expect('find says the four places it looks in, and what it does not search', ['the names of items', "the names the map's lines point to", "the paths of the repos' files", 'the evidence lines', 'the whole text of the files are not searched', 'every repo it is in'].every((w) => MAP_TOOLS[0].description.includes(w)), true);
   expect('item says what each of the six origins means, and the marks', ['file (', 'doc (', 'ai (', 'shape (', 'path (', 'program (', "'test or helper script'", "'repo changed since'", "'Lines that only name it'", 'through shared packages'].every((w) => MAP_TOOLS[1].description.includes(w)), true);
   const svcDoc = (name) => `apiVersion: v1\nkind: Service\nmetadata:\n  name: ${name}\nspec:\n  ports:\n    - port: 8080\n`;
   writeFileSync(join(ops, 'apps/seed.yaml'), svcDoc('seed-api'));
@@ -429,10 +430,72 @@ try {
   expect("a line tied to no item though one item has the name says so (not that no item has it)", `${placeText.includes("'ledger-api' (one item has that name; the map did not tie the line to it)")} ${placeText.includes('no item in Royal')}`, 'true false');
   const ledgerText = A.describeItem(await call('map.item', { id: (await services('ledger-api'))[0].id }), built2);
   expect('and its service lists it as writing a path a route sends to it', /- ← #\d+ Repository svc-a \[svc-a: \(the repo itself\)\] writes a path a route sends to 'ledger-api' \(one item has that name; the map did not tie the line to it\)/.test(ledgerText), true);
-  const reader = { built: () => built2, find: (q, n) => (q === 'payments-api' ? payFound.slice(0, n) : []), item: (id) => { if (id === payFound[0].id) return later; throw new Error(`no item ${id}`); } };
+  // Where a word is (12-25): the app's own data with made-up repos beside it.
+  // Thirty repos call one shared workflow; the map wrote its end as the
+  // workflow's whole path for twenty of them and as the repo's name for ten.
+  // The core's own code answers, on a copy the running core never opens.
+  bundle('src/core/map/map.ts', join(root, 'mapw.cjs'));
+  bundle('src/core/iris/maptools.ts', join(root, 'maptools.cjs'));
+  const { MapWork } = require(join(root, 'mapw.cjs'));
+  const { mapToolsNoting } = require(join(root, 'maptools.cjs'));
+  const copy = join(root, 'find.db');
+  const live = new DatabaseSync(join(data, 'royal.db'), { readOnly: true });
+  live.exec(`VACUUM INTO '${copy}'`);
+  live.close();
+  const db = new DatabaseSync(copy);
+  const now = '2026-01-02T03:04:05.000Z';
+  const source = (name, kind = 'remote') => Number(db.prepare("INSERT INTO sources (kind, location, name, added_at, version) VALUES (?, ?, ?, ?, 'v2')").run(kind, `made-up/${name}`, name, now).lastInsertRowid);
+  const itemOf = (src, part, kind, name) => Number(db.prepare('INSERT INTO items (source_id, part, kind, name, checked_at) VALUES (?, ?, ?, ?, ?)').run(src, part, kind, name, now).lastInsertRowid);
+  const lineOf = (src, from, to, name, quote, more = {}) => db.prepare("INSERT INTO map_lines (source_id, from_item, to_item, to_name, to_count, rel, part, line, quote, origin, at, why, checked_at, version) VALUES (?, ?, ?, ?, ?, 'calls', ?, 7, ?, ?, ?, '', ?, 'v2')").run(src, from, to, name, to ? 1 : 0, more.part ?? '.ci/ship.yaml', quote, more.origin ?? 'file', more.at ?? '', now);
+  const fileOf = (src, part, state = 'listed') => db.prepare('INSERT INTO parts (source_id, part, state) VALUES (?, ?, ?)').run(src, part, state);
+  const shared = source('shared-ci');
+  const sharedItem = itemOf(shared, '', 'Repository', 'shared-ci');
+  fileOf(shared, 'flows/release-train.yaml');
+  const USES = 'uses: team/shared-ci/flows/release-train.yaml@main';
+  const callers = Array.from({ length: 30 }, (_, k) => `caller-${String(k + 1).padStart(2, '0')}`);
+  callers.forEach((name, k) => {
+    const src = source(name);
+    const it = itemOf(src, '', 'Repository', name);
+    // The first one drawn is a helper script's; caller-02 has a second line, of the other kind.
+    lineOf(src, it, sharedItem, k < 20 ? 'team/shared-ci/flows/release-train.yaml@main' : 'shared-ci', USES, k === 0 ? { at: '시험이나 보조 스크립트' } : {});
+    if (k === 1) lineOf(src, it, sharedItem, 'shared-ci', USES, { part: '.ci/again.yaml' });
+    if (k === 2) lineOf(src, it, null, 'http://ledger.internal.example.invalid', "const host = 'http://ledger.internal.example.invalid';", { part: 'src/host.ts' });
+    if (k === 3) lineOf(src, it, null, 'rate_100%', 'rate_100%', { part: 'src/rate.ts' });
+    if (k === 4) lineOf(src, it, null, 'rateX1000', 'rateX1000', { part: 'src/rate.ts' });
+    if (k === 5) fileOf(src, 'config/closed-values.yaml', 'unread');
+  });
+  fileOf(source('made-up account', 'aws'), 'release-train.yaml', 'parsed');
+  const mw = Object.create(MapWork.prototype);
+  Object.defineProperty(mw, 'db', { value: db });
+  const reader = { built: () => built2, search: (q, n, m) => mw.search(q, n, m), item: (id) => { if (id === payFound[0].id) return later; if (id === sharedItem) return mw.item(id); throw new Error(`no item ${id}`); } };
   const tools = A.mapTools(() => reader);
-  expect('map_find lists what it found, and says when there is more', `${tools.map_find({ query: 'payments-api' }).includes(`#${payFound[0].id} Service payments-api [gitops: apps/payments.yaml]`)} ${tools.map_find({ query: 'payments-api', limit: 1 }).includes('More items hold it than the 1 shown')}`, 'true true');
-  expect('an empty find says only names are searched', tools.map_find({ query: 'nothing-like-it' }).includes("No item's name holds \"nothing-like-it\". Only names are searched"), true);
+  expect('map_find lists what it found, and with a shorter list the repos of all of it', `${tools.map_find({ query: 'payments-api' }).includes(`#${payFound[0].id} Service payments-api [gitops: apps/payments.yaml]`)} ${/All of these items by repo \(2 repos\): gitops 1 · gitops-staging 1$/m.test(tools.map_find({ query: 'payments-api', limit: 1 }))}`, 'true true');
+  expect('the items it finds by name are those the screen finds, in that order', JSON.stringify(mw.search('payments', 20, 5).names.rows), JSON.stringify(mw.find('payments', 20)));
+  const train = tools.map_find({ query: 'release-train.yaml' });
+  const rowsAfter = (text, title) => { const ls = text.split('\n'); const i = ls.findIndex((l) => l.startsWith(title)); const out = []; for (let j = i + 1; i >= 0 && j < ls.length && ls[j].startsWith('- '); j++) out.push(ls[j]); return out; };
+  const byEnd = rowsAfter(train, 'Lines that point to a name that holds it (3 of 20):');
+  const byQuote = rowsAfter(train, 'Lines found by their evidence only');
+  expect('a word in the names lines point to: three rows of twenty', byEnd.length, 3);
+  expect('a line whose end has another name is found by its evidence, with the name the map wrote', `${train.includes('(3 of 11):')} ${byQuote.length} ${byQuote.every((l) => l.includes(`→ #${sharedItem} Repository shared-ci · calls`) && l.includes(`"${USES}"`))}`, 'true 3 true');
+  const everyRepo = /^Every repo with a line of either kind, 31 lines in all \(30 repos\): (.*)$/m.exec(train)?.[1].split(' · ') ?? [];
+  expect('every repo with a line is in the answer, a line counted once', `${everyRepo[0]} ${callers.filter((c) => !everyRepo.some((e) => e.replace(/ \d+$/, '') === c)).length} ${everyRepo.length}`, 'caller-02 2 0 30');
+  expect('a helper script line comes after the running ones, and says so when shown', `${byEnd.some((l) => l.includes('Repository caller-01 '))} ${rowsAfter(tools.map_find({ query: 'release-train.yaml', limit: 20 }), 'Lines that point to a name').at(-1)?.includes('Repository caller-01 ')} ${/Repository caller-01 .*marks: test or helper script/.test(tools.map_find({ query: 'release-train.yaml', limit: 20 }))}`, 'false true true');
+  expect('the file itself is listed, said to be no item; a part of an account is no file', `${rowsAfter(train, 'Files whose path holds it (1):').join()} ${train.includes('What leans on a file that is not an item is not known, except where a line here writes its name.')}`, '- shared-ci: flows/release-train.yaml · not an item of the map true');
+  expect('a file that defines items gives their numbers', rowsAfter(tools.map_find({ query: 'apps/payments.yaml' }), 'Files whose path holds it').some((l) => l.includes(`defines #${payFound[0].id} Service payments-api`)), true);
+  expect('a file Royal does not read says so', rowsAfter(tools.map_find({ query: 'closed-values' }), 'Files whose path holds it').join(), '- caller-06: config/closed-values.yaml · Royal does not read this file · not an item of the map');
+  const host = tools.map_find({ query: 'ledger.internal.example' });
+  expect('a host no item has is found where a line points to it, with its evidence', rowsAfter(host, 'Lines that point to a name').map((l) => `${l.includes('Repository caller-03 ')} ${l.includes("'http://ledger.internal.example.invalid' (the map tied it to no item)")} ${l.includes('evidence src/host.ts:7 ')} ${l.includes('checked 2026-01-02')}`), ['true true true true']);
+  expect('a list shown whole has no list of repos; the places with nothing are named', `${host.includes('Every repo with a line')} ${host.includes('Nothing in: item names; file paths; evidence lines of other ends.')}`, 'false true');
+  expect('% and _ are taken as they are', [mw.search('rate_', 20, 5).ends.total, mw.search('100%', 20, 5).ends.total], [1, 1]);
+  const nothing = tools.map_find({ query: 'nothing-like-it' });
+  expect('an empty find says where it looked, and to search the files before saying it is not there', `${nothing.includes('Nothing on the map has "nothing-like-it": no item\'s name, no name a line points to, no file\'s path, no evidence line.')} ${nothing.includes("search the repos' files before you say it is not there")} ${nothing.split('\n').length}`, 'true true 2');
+  const asked = [];
+  const noting = mapToolsNoting(() => reader, (a) => asked.push(a));
+  for (const q of ['release-train.yaml', 'nothing-like-it', 'p']) noting.map_find({ query: q });
+  expect('each question is noted with how much each place held; empty only when none did', asked.map((a) => `${a.empty} ${Object.values(a.by).join(',')}`), ['false 0,20,1,11', 'true 0,0,0,0', 'true 0,0,0,0']);
+  const sharedCard = tools.map_item({ id: sharedItem });
+  expect('an item with more lines than shown ends them with every repo they are in', `${sharedCard.includes('What leans on it (30 of 31):')} ${callers.every((c) => /^All 31 of these lines by repo \(30 repos\): (.*)$/m.exec(sharedCard)?.[1].split(' · ').some((e) => e.replace(/ \d+$/, '') === c))} ${tools.map_item({ id: sharedItem, limit: 40 }).includes('of these lines by repo')}`, 'true true false');
+  db.close();
   expect('a find of one letter asks for more', tools.map_find({ query: 'p' }), 'Give at least two characters of a name, as {"query": "ledger"}.');
   expect('an item that is gone says to find it again', tools.map_item({ id: 999999 }).startsWith('No item #999999: Royal has read its records again since, and that number is gone. Find it again with map_find.'), true);
   let thrown = '';
@@ -453,7 +516,7 @@ try {
   expect('a count no group fits: cannot be told', ids(lineCandidates(four, 3)), null);
   // Lines past the limit, a long quote and a long reason are cut.
   const prog = (n) => ({ id: 0, other: { id: 90 + n, kind: 'Deployment', name: 'web', where: 'gitops', part: `apps/web-${n}.yaml` }, name: 'web', count: 0, rel: '배포함', origin: 'program', at: '', why: '배포 문서의 이미지 이름', evidence: null, checkedAt: null, version: null });
-  const long = { ...later, in: [prog(1), prog(2), ...Array.from({ length: 45 }, (_, k) => ({ id: k + 1, other: { id: 7, kind: 'Repository', name: 'web', where: 'web', part: '' }, name: 'payments-api', count: 0, rel: '부름', origin: 'ai', at: '도는 코드', why: 'w'.repeat(400), evidence: { where: 'web', part: 'src/made-up.ts', line: k + 1, quote: 'q'.repeat(500) }, checkedAt: '2026-01-02T03:04:05.000Z', version: 'v1' }))], inTotal: 45 };
+  const long = { ...later, inRepos: [{ where: 'web', n: 45 }, { where: 'gitops', n: 2 }], in: [prog(1), prog(2), ...Array.from({ length: 45 }, (_, k) => ({ id: k + 1, other: { id: 7, kind: 'Repository', name: 'web', where: 'web', part: '' }, name: 'payments-api', count: 0, rel: '부름', origin: 'ai', at: '도는 코드', why: 'w'.repeat(400), evidence: { where: 'web', part: 'src/made-up.ts', line: k + 1, quote: 'q'.repeat(500) }, checkedAt: '2026-01-02T03:04:05.000Z', version: 'v1' }))], inTotal: 45 };
   const longText = A.describeItem(long, built2);
   const firstIn = longText.split('\n').find((l) => l.includes('src/made-up.ts:1 '));
   expect('thirty lines a part by default, with how many there are (the deploy documents counted)', `${/What leans on it \(30 of 47\):/.test(longText)} ${longText.split('\n').filter((l) => l.includes('src/made-up.ts:')).length}`, 'true 28');

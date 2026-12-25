@@ -1,19 +1,21 @@
 // Royal's map tools as an agent is shown them (MCP tools/list). Plain data
 // with no import: Royal's MCP server (iris/ask.ts) is a small program of its
 // own and lists them as they are. The answers are worded in agent.ts.
+// Rows map_find shows of item names, and of each other place it looks in.
 export const MAP_FIND_LIMIT = { default: 20, max: 50 };
+export const MAP_FIND_REST = { default: 3, max: 20 };
 export const MAP_ITEM_LIMIT = { default: 30, max: 100 };
 
 export const MAP_TOOLS = [
   {
     name: 'map_find',
     description:
-      "Royal's map of the repos and what they lean on: finds items whose name holds the given text. Items are repos, the objects their files define (Kubernetes objects, Terraform blocks and the like) and cloud resources. Only names are searched, not descriptions or file text. Each item comes with its number, kind, name, where it is (repo and file) and how many map lines leave it and reach it; read one with map_item. The answer starts with when the map was made and whether every repo is read at the version Royal holds now: while one is not, an empty answer does not mean the thing is not there.",
+      "Royal's map of the repos and what they lean on: finds where a word is on the map. It looks in four places, in this order: the names of items (repos, the objects their files define such as Kubernetes objects and Terraform blocks, and cloud resources); the names the map's lines point to, tied to an item or not (hosts, images, workflows, packages); the paths of the repos' files; and the evidence lines whose end the map wrote under another name. Each row says where it was found, and a line comes with its evidence and when it was checked. A list too long to show whole ends with every repo it is in and how many are there, so an answer about which repos is whole. A file found by its path is not an item: what leans on it is not known unless it defines items. Read an item with map_item. Descriptions and the whole text of the files are not searched: when the answer is empty, search the repos' files. The answer starts with when the map was made and whether every repo is read at the version Royal holds now: while one is not, an empty answer does not mean the thing is not there.",
     inputSchema: {
       type: 'object',
       properties: {
-        query: { type: 'string', description: 'Part of a name: a service, repo, object or resource name. At least two characters.' },
-        limit: { type: 'number', description: `At most this many items (default ${MAP_FIND_LIMIT.default}, up to ${MAP_FIND_LIMIT.max}).` },
+        query: { type: 'string', description: 'Part of a name, a path or a line: a service, repo, object, resource, host, image, workflow or file name. At least two characters.' },
+        limit: { type: 'number', description: `At most this many rows of each place (default ${MAP_FIND_LIMIT.default} item names and ${MAP_FIND_REST.default} of each other, up to ${MAP_FIND_LIMIT.max} and ${MAP_FIND_REST.max}).` },
       },
       required: ['query'],
     },

@@ -1,14 +1,15 @@
 // What a board's agent reads when it asks the map (J-73: after the map is
 // made, the boards' agents read it; K-37 · K-39: two read-only tools on
-// Royal's own MCP server, answered by the core). map_find: items by name.
+// Royal's own MCP server, answered by the core). map_find: a word in four
+// places, item names, the names lines point to, file paths and evidence lines.
 // map_item: one item and its lines. Every line says where the map got it, its
 // evidence (repo, file, line, the line itself) and when it was checked, and
 // what makes it weaker: a test or helper script line, a comment, a repo that
 // changed since, a name in several places. This file only words what the
 // map holds (map.ts); the tools' definitions are in tooldefs.ts, and the board
 // side serves them (mapTools as the session's own tools).
-import type { MapEnd, MapItem, MapLine, MapVia } from './map';
-import { MAP_FIND_LIMIT, MAP_ITEM_LIMIT } from './tooldefs';
+import type { MapEnd, MapFile, MapHit, MapHits, MapItem, MapLine, MapVia, RepoCount } from './map';
+import { MAP_FIND_LIMIT, MAP_FIND_REST, MAP_ITEM_LIMIT } from './tooldefs';
 
 export interface MapBuilt {
   builtAt: string | null;
@@ -17,15 +18,17 @@ export interface MapBuilt {
   // Places waiting to be read or sorted at the version Royal holds now.
   waiting?: number;
 }
-export type MapFound = MapEnd & { id: number; out: number; in: number };
 // What the tools read: the map's own functions (MapWork).
 export interface MapReader {
   built(): MapBuilt;
-  find(q: string, limit?: number): MapFound[];
+  // names, rest: rows shown of item names, and of each other place.
+  search(q: string, names: number, rest: number): MapHits;
   item(id: number): MapItem;
 }
 
 const QUOTE = 200;
+// A quote in what map_find shows: the line is found again with map_item, or in the file.
+const FOUND_QUOTE = 160;
 const WHY = 300;
 const PARTS = 20;
 const ABOUT = 300;
@@ -116,17 +119,83 @@ function viaText(arrow: string, v: MapVia): string {
   return `- ${bits.join(' · ')}`;
 }
 
+// Every repo of a list that is cut, with how many of it are there: what is
+// asked of the map is often which repos, and none of them may be left out.
+const repoLine = (title: string, rs: RepoCount[]): string => `${title} (${rs.length} repo${rs.length === 1 ? '' : 's'}): ${rs.map((r) => `${r.where} ${r.n}`).join(' · ')}`;
+
+const originsSaid = (origins: Set<string>): string[] => {
+  const said = [...origins].filter((o) => FROM[o]).map((o) => `${o} = ${FROM[o]}`);
+  return said.length ? [`Where the lines came from: ${said.join('; ')}.`] : [];
+};
+
+// A line found by a word: the item it leaves, its other end, and the evidence.
+// The name the line writes is said when its end is an item of another name.
+// A repo as a whole is said by its name alone.
+const itemShort = (e: MapEnd): string => (e.part === '' && e.name === e.where ? `#${e.id} ${e.kind} ${e.name}` : endText(e, '', 0));
+function hitText(h: MapHit): string {
+  const end = h.other ? `${itemShort(h.other)}${h.other.name === h.name ? '' : ` (written '${cut(h.name, FOUND_QUOTE)}')`}` : endText(null, cut(h.name, FOUND_QUOTE), h.count);
+  const bits = [`- ${itemShort(h.from)} → ${end}`];
+  if (h.rel) bits.push(h.rel);
+  bits.push(`from ${h.origin}`);
+  if (h.at) bits.push(`at ${h.at}`);
+  if (h.evidence) bits.push(`evidence ${h.evidence.part}:${h.evidence.line} "${cut(h.evidence.quote, FOUND_QUOTE)}"`);
+  if (h.checkedAt) bits.push(`checked ${day(h.checkedAt)}`);
+  const m = marksOf(h);
+  if (m.length) bits.push(`marks: ${m.join(', ')}`);
+  return bits.join(' · ');
+}
+
+// A file found by its path. It is no item: the map ties lines to the items a
+// file defines, not to the file (NO_ITEM, said once under the list).
+const NO_ITEM = 'What leans on a file that is not an item is not known, except where a line here writes its name.';
+function fileText(f: MapFile): string {
+  const its = f.items.map((i) => `#${i.id} ${i.kind} ${i.name}`).join(', ');
+  const more = f.itemCount - f.items.length;
+  const bits = [`- ${f.where}: ${f.part}`];
+  if (f.generated) bits.push('a file a tool made from another');
+  if (f.state === 'unread') bits.push('Royal does not read this file');
+  if (f.state === 'failed') bits.push('Royal could not read this file');
+  bits.push(f.itemCount ? `defines ${its}${more > 0 ? ` and ${more} more` : ''}` : 'not an item of the map');
+  return bits.join(' · ');
+}
+
 // map_find's answer.
-export function describeFound(q: string, rows: MapFound[], limit: number, b: MapBuilt): string {
+export function describeFound(q: string, h: MapHits, b: MapBuilt): string {
   const out = [stateLine(b)];
-  if (!rows.length) {
-    out.push(`No item's name holds "${q}". Only names are searched, not descriptions or file text: try another part of the name.`);
+  const lines = h.ends.total + h.quotes.total;
+  if (!h.names.total && !h.files.total && !lines) {
+    out.push(
+      `Nothing on the map has "${q}": no item's name, no name a line points to, no file's path, no evidence line. The map does not hold the whole text of the files: search the repos' files before you say it is not there, or try another part of the name.`,
+    );
     return out.join('\n');
   }
-  out.push(`Items whose name holds "${q}" (names only, not descriptions or file text):`);
-  for (const r of rows.slice(0, limit)) out.push(`- ${endText(r, r.name, 0)} · ${r.out} map line${r.out === 1 ? '' : 's'} leave it, ${r.in} reach it`);
-  if (rows.length > limit) out.push(`More items hold it than the ${limit} shown: give a longer part of the name, or a higher limit (up to ${MAP_FIND_LIMIT.max}).`);
-  out.push('Read one with map_item {"id": <its number>}: it also has the lines that only name it, those through shared packages and the deploy documents, which these counts leave out.');
+  const origins = new Set<string>();
+  const empty: string[] = [];
+  const part = <T>(title: string, none: string, p: { rows: T[]; total: number }, text: (r: T) => string): void => {
+    if (!p.total) {
+      empty.push(none);
+      return;
+    }
+    out.push(`${title} (${shown(p.rows.length, p.total)}):`, ...p.rows.map(text));
+  };
+  part(`Items whose name holds "${q}"`, 'item names', h.names, (r) => `- ${endText(r, r.name, 0)} · ${r.out} map line${r.out === 1 ? '' : 's'} leave it, ${r.in} reach it`);
+  if (h.names.total > h.names.rows.length) out.push(repoLine('All of these items by repo', h.names.repos));
+  part('Lines that point to a name that holds it', 'the names lines point to', h.ends, (r) => {
+    origins.add(r.origin);
+    return hitText(r);
+  });
+  part('Files whose path holds it', 'file paths', h.files, fileText);
+  if (h.files.rows.some((f) => !f.itemCount)) out.push(NO_ITEM);
+  if (h.files.total > h.files.rows.length) out.push(repoLine('All of these files by repo', h.files.repos));
+  part('Lines found by their evidence only (the file\'s line holds it, the map wrote another name for the end)', 'evidence lines of other ends', h.quotes, (r) => {
+    origins.add(r.origin);
+    return hitText(r);
+  });
+  if (lines > h.ends.rows.length + h.quotes.rows.length) out.push(repoLine(`Every repo with a line of either kind, ${lines} lines in all`, h.lineRepos));
+  if (empty.length) out.push(`Nothing in: ${empty.join('; ')}.`);
+  out.push(...originsSaid(origins));
+  if (h.names.total || lines || h.files.rows.some((f) => f.itemCount)) out.push('Read an item with map_item {"id": <its number>}: it has more than these counts, such as the lines through shared packages and the deploy documents.');
+  out.push("For every place a word is written, search the repos' files: the map does not hold their whole text.");
   return out.join('\n');
 }
 
@@ -143,25 +212,28 @@ export function describeItem(c: MapItem, b: MapBuilt, limit = MAP_ITEM_LIMIT.def
     }
   }
   const origins = new Set<string>();
-  const section = (title: string, lines: MapLine[], total: number, arrow: string, named = false): void => {
+  const section = (title: string, lines: MapLine[], total: number, arrow: string, named = false, repos: RepoCount[] = []): void => {
     const ls = running(lines).slice(0, limit);
-    out.push(`${title} (${ls.length ? shown(ls.length, Math.max(total, lines.length)) : 'none on the map'})${ls.length ? ':' : '.'}`);
+    const all = Math.max(total, lines.length);
+    out.push(`${title} (${ls.length ? shown(ls.length, all) : 'none on the map'})${ls.length ? ':' : '.'}`);
     for (const l of ls) {
       origins.add(l.origin);
       out.push(lineText(arrow, l, named));
     }
+    if (repos.length && all > ls.length) out.push(repoLine(`All ${all} of these lines by repo`, repos));
   };
   const progs = (ls: MapLine[]): number => ls.filter((l) => l.origin === 'program').length;
   section('What it leans on', c.out, c.outTotal + progs(c.out), '→');
-  section('What leans on it', c.in, c.inTotal + progs(c.in), '←');
+  section('What leans on it', c.in, c.inTotal + progs(c.in), '←', false, c.inRepos);
   section(
     'Lines that only name it (tied to no item: other items have the same name, one per environment say, and the map did not choose; check where the line runs)',
     c.named.lines,
     c.named.total,
     '←',
     true,
+    c.named.repos,
   );
-  const vias = (title: string, vs: MapVia[], total: number, arrow: string): void => {
+  const vias = (title: string, vs: MapVia[], total: number, arrow: string, repos: RepoCount[] = []): void => {
     const ls = running(vs.map((v) => ({ ...v, test: v.line.test, note: v.line.note }))).slice(0, limit);
     if (!ls.length) return;
     out.push(`${title} (${shown(ls.length, total)}):`);
@@ -169,19 +241,18 @@ export function describeItem(c: MapItem, b: MapBuilt, limit = MAP_ITEM_LIMIT.def
       origins.add(v.line.origin);
       out.push(viaText(arrow, v));
     }
+    if (repos.length && total > ls.length) out.push(repoLine('All of them, with how many package lines each', repos));
   };
   vias('What it may call through shared packages (lines in package files it imports, not its own lines)', c.via.out, c.via.outTotal, '⇢');
-  vias('Who may call it through shared packages', c.via.in, c.via.inTotal, '⇠');
-  const said = [...origins].filter((o) => FROM[o]).map((o) => `${o} = ${FROM[o]}`);
-  if (said.length) out.push(`Where the lines came from: ${said.join('; ')}.`);
+  vias('Who may call it through shared packages', c.via.in, c.via.inTotal, '⇠', c.via.inRepos);
+  out.push(...originsSaid(origins));
   return out.join('\n');
 }
 
 export function findText(map: MapReader, args: Record<string, unknown>): string {
   const q = typeof args.query === 'string' ? args.query.trim().slice(0, 200) : '';
   if (q.length < 2) return 'Give at least two characters of a name, as {"query": "ledger"}.';
-  const limit = limitOf(args.limit, MAP_FIND_LIMIT);
-  return describeFound(q, map.find(q, limit + 1), limit, map.built());
+  return describeFound(q, map.search(q, limitOf(args.limit, MAP_FIND_LIMIT), limitOf(args.limit, MAP_FIND_REST)), map.built());
 }
 
 export function itemText(map: MapReader, args: Record<string, unknown>): string {

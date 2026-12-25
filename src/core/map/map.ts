@@ -132,12 +132,48 @@ export interface MapItem {
   inTotal: number;
   // What a place may call through the shared packages it imports, and who
   // may call this item that way (follow.ts): never among the lines above.
-  via: { out: MapVia[]; in: MapVia[]; outTotal: number; inTotal: number };
+  via: { out: MapVia[]; in: MapVia[]; outTotal: number; inTotal: number; inRepos: RepoCount[] };
+  // Every repo a line that leans on this item is in (the lists are cut, this is not).
+  inRepos: RepoCount[];
   // Lines that write this item's name while items of that name are in
   // several places (one per environment, say): the map did not choose which
   // one (J-101), so they are not among the lines that lean on it. other: the
   // item each line comes from. Running lines first.
-  named: { lines: MapLine[]; total: number };
+  named: { lines: MapLine[]; total: number; repos: RepoCount[] };
+}
+
+// How many of what was found are in each repo, all of them: a list too long
+// to show whole still says every repo it reaches.
+export interface RepoCount {
+  where: string;
+  n: number;
+}
+// A line of the map found by a word: the item it leaves (from) and the line.
+export type MapHit = MapLine & { from: MapEnd & { id: number } };
+export interface MapFile {
+  where: string;
+  part: string;
+  state: string;
+  generated: boolean;
+  // The items the file defines (a few of them), and how many there are.
+  items: (MapEnd & { id: number })[];
+  itemCount: number;
+}
+export interface MapPart<T> {
+  rows: T[];
+  total: number;
+  repos: RepoCount[];
+}
+// Where a word is on the map: item names, the names lines point to, file
+// paths, and evidence lines whose end has another name (the readers name the
+// same end in more than one way). lineRepos: every repo with a line of
+// either kind, a line counted once.
+export interface MapHits {
+  names: MapPart<MapEnd & { id: number; out: number; in: number }>;
+  ends: MapPart<MapHit>;
+  files: MapPart<MapFile>;
+  quotes: MapPart<MapHit>;
+  lineRepos: RepoCount[];
 }
 
 // One 'may call' through shared code: the other end (out: what the package's
@@ -179,6 +215,10 @@ const PATHS = 'map.paths';
 const FIRST_FAILS = 3;
 const USAGE_EVERY = 10;
 const LIST_MAX = 200;
+// Items named beside a file found by its path.
+const FILE_ITEMS = 3;
+// A word as a LIKE pattern: anywhere in the text, its own % and _ as they are.
+const like = (text: string): string => `%${text.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
 // 'May call' through shared packages (follow.ts): the lines the map drew in
 // the package files a place reaches. Not those of a file that makes its
 // address from what it is given (a line there whose other end is written at
@@ -340,6 +380,13 @@ const marks = (at: string, was: string | null, now: string | null): { stale?: bo
   ...(at && PLACES[3]!.includes(at) ? { test: true } : {}),
   ...(at && PLACES[4]!.includes(at) ? { note: true } : {}),
 });
+
+// Items per repo, the most first.
+const byRepo = (wheres: string[]): RepoCount[] => {
+  const n = new Map<string, number>();
+  for (const w of wheres) n.set(w, (n.get(w) ?? 0) + 1);
+  return [...n].map(([where, c]) => ({ where, n: c })).sort((a, b) => b.n - a.n || (a.where < b.where ? -1 : 1));
+};
 
 export function parseDecisions(text: string, n: number): Map<number, Decision> {
   const o = jsonIn(text);
@@ -1211,7 +1258,88 @@ export class MapWork {
          WHERE i.name LIKE ? ESCAPE '\\'
          ORDER BY (i.part = '') DESC, i.generated, length(i.name), s.name, i.part LIMIT ?`,
       )
-      .all(`%${text.replace(/[\\%_]/g, (c) => `\\${c}`)}%`, limit) as unknown as (MapEnd & { id: number; out: number; in: number })[];
+      .all(like(text), limit) as unknown as (MapEnd & { id: number; out: number; in: number })[];
+  }
+
+  // Where a word is on the map, for an agent that asks: not only item names.
+  // A line's end the map could tie to no item has no item to find it by, and
+  // the readers name one end in more than one way ('actions', 'org/actions',
+  // the workflow's whole path), while the evidence line is the file's own
+  // text. Each part shows a few rows and counts all of them by repo.
+  search(q: string, names: number, rest: number): MapHits {
+    const text = q.trim();
+    const none = <T>(): MapPart<T> => ({ rows: [], total: 0, repos: [] });
+    if (text.length < 2) return { names: none(), ends: none(), files: none(), quotes: none(), lineRepos: [] };
+    const pat = like(text);
+    const nameRepos = this.db
+      .prepare(`SELECT s.name AS "where", count(*) AS n FROM items i JOIN sources s ON s.id = i.source_id WHERE i.name LIKE ? ESCAPE '\\' GROUP BY s.name ORDER BY n DESC, s.name`)
+      .all(pat) as unknown as RepoCount[];
+    const sum = (rs: RepoCount[]): number => rs.reduce((a, r) => a + r.n, 0);
+
+    type Row = {
+      id: number; fid: number; fkind: string; fname: string; fwhere: string; fpart: string;
+      oid: number | null; okind: string | null; oname: string | null; owhere: string | null; opart: string | null;
+      name: string; count: number; rel: string; origin: MapOrigin; at: string; why: string; part: string; line: number; quote: string; checkedAt: string; version: string | null; evNow: string | null;
+    };
+    const END = "l.to_name LIKE ? ESCAPE '\\'";
+    const QUOTE = "l.quote LIKE ? ESCAPE '\\' AND l.to_name NOT LIKE ? ESCAPE '\\'";
+    const lines = (cond: string, args: string[]): MapPart<MapHit> => {
+      const repos = this.db
+        .prepare(`SELECT s.name AS "where", count(*) AS n FROM map_lines l JOIN sources s ON s.id = l.source_id WHERE ${cond} GROUP BY s.name ORDER BY n DESC, s.name`)
+        .all(...args) as unknown as RepoCount[];
+      if (!repos.length) return none();
+      // Running lines first (as an item's lists), then the surer origins.
+      const rows = this.db
+        .prepare(
+          `SELECT l.id, f.id AS fid, f.kind AS fkind, f.name AS fname, es.name AS fwhere, f.part AS fpart,
+             o.id AS oid, o.kind AS okind, o.name AS oname, os.name AS owhere, o.part AS opart,
+             l.to_name AS name, l.to_count AS count, l.rel, l.origin, l.at, l.why, l.part, l.line, l.quote, l.checked_at AS checkedAt, l.version, es.version AS evNow
+           FROM map_lines l JOIN items f ON f.id = l.from_item JOIN sources es ON es.id = l.source_id LEFT JOIN items o ON o.id = l.to_item LEFT JOIN sources os ON os.id = o.source_id
+           WHERE ${cond}
+           ORDER BY (l.at <> '' AND (instr(?, l.at) > 0 OR instr(?, l.at) > 0)), CASE l.origin WHEN 'file' THEN 0 WHEN 'doc' THEN 1 WHEN 'ai' THEN 2 WHEN 'path' THEN 2 ELSE 3 END, l.id LIMIT ?`,
+        )
+        .all(...args, PLACES[3]!, PLACES[4]!, rest) as unknown as Row[];
+      return {
+        rows: rows.map((r) => ({
+          id: r.id, from: { id: r.fid, kind: r.fkind, name: r.fname, where: r.fwhere, part: r.fpart },
+          other: r.oid === null ? null : { id: r.oid, kind: r.okind ?? '', name: r.oname ?? '', where: r.owhere ?? '', part: r.opart ?? '' },
+          name: r.name, count: r.count, rel: r.rel, origin: r.origin, at: r.at, why: r.why,
+          evidence: { where: r.fwhere, part: r.part, line: r.line, quote: r.quote }, checkedAt: r.checkedAt, version: r.version,
+          ...marks(r.at, r.version, r.evNow),
+        })),
+        total: sum(repos),
+        repos,
+      };
+    };
+    const ends = lines(END, [pat]);
+    const quotes = lines(QUOTE, [pat, pat]);
+    const all = new Map<string, number>();
+    for (const r of [...ends.repos, ...quotes.repos]) all.set(r.where, (all.get(r.where) ?? 0) + r.n);
+
+    // Files of the repos by path (an account's parts are no files): the file's
+    // own name before its folders', written by hand before made by a tool.
+    const low = text.toLowerCase();
+    type FileRow = { source: number; where: string; part: string; state: string; generated: number };
+    const files = (this.db
+      .prepare(`SELECT p.source_id AS source, s.name AS "where", p.part, p.state, p.generated FROM parts p JOIN sources s ON s.id = p.source_id WHERE s.kind <> 'aws' AND p.part LIKE ? ESCAPE '\\'`)
+      .all(pat) as unknown as FileRow[])
+      .map((f) => ({ ...f, folder: f.part.slice(f.part.lastIndexOf('/') + 1).toLowerCase().includes(low) ? 0 : 1 }))
+      .sort((a, b) => a.folder - b.folder || a.generated - b.generated || a.part.length - b.part.length || (a.where < b.where ? -1 : a.where > b.where ? 1 : a.part < b.part ? -1 : 1));
+    const held = this.db.prepare('SELECT id, kind, name FROM items WHERE source_id = ? AND part = ? ORDER BY id');
+    return {
+      names: { rows: nameRepos.length ? this.find(text, names) : [], total: sum(nameRepos), repos: nameRepos },
+      ends,
+      files: {
+        rows: files.slice(0, rest).map((f) => {
+          const its = held.all(f.source, f.part) as unknown as { id: number; kind: string; name: string }[];
+          return { where: f.where, part: f.part, state: f.state, generated: f.generated === 1, items: its.slice(0, FILE_ITEMS).map((i) => ({ ...i, where: f.where, part: f.part })), itemCount: its.length };
+        }),
+        total: files.length,
+        repos: byRepo(files.map((f) => f.where)),
+      },
+      quotes,
+      lineRepos: [...all].map(([where, n]) => ({ where, n })).sort((a, b) => b.n - a.n || (a.where < b.where ? -1 : 1)),
+    };
   }
 
   // One item: what it leans on and what leans on it, each line with its
@@ -1321,15 +1449,18 @@ export class MapWork {
     const viaOut = it.part === '' ? grouped(viaRows('r.source_id = ?', it.source), 'out') : [];
     const viaIn = grouped(viaRows('l.to_item = ?', id), 'in');
     const { skind: _, ...base } = it;
+    const progIn = prog('in');
+    const lineRepos = this.db.prepare('SELECT s.name AS "where", count(*) AS n FROM map_lines l JOIN sources s ON s.id = l.source_id WHERE l.to_item = ? GROUP BY s.name').all(id) as unknown as RepoCount[];
     return {
       item: { ...base, generated: it.generated === 1 },
       place,
       out: [...prog('out'), ...out],
-      in: [...prog('in'), ...inn],
+      in: [...progIn, ...inn],
+      inRepos: byRepo([...progIn.map((l) => l.other!.where), ...lineRepos.flatMap((r) => Array<string>(r.n).fill(r.where))]),
       outTotal: total('from_item'),
       inTotal: total('to_item'),
-      via: { out: viaOut.slice(0, LIST_MAX), in: viaIn.slice(0, LIST_MAX), outTotal: viaOut.length, inTotal: viaIn.length },
-      named: { lines: named.slice(0, LIST_MAX), total: named.length },
+      via: { out: viaOut.slice(0, LIST_MAX), in: viaIn.slice(0, LIST_MAX), outTotal: viaOut.length, inTotal: viaIn.length, inRepos: viaIn.map((v) => ({ where: v.other!.where, n: v.ways })) },
+      named: { lines: named.slice(0, LIST_MAX), total: named.length, repos: byRepo(named.map((l) => l.other!.where)) },
     };
   }
 }
