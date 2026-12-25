@@ -1071,7 +1071,7 @@ export interface Unit {
 // What a place's path units are (the paths, and the services each may be):
 // when it changes, only those units are asked again.
 const markOf = (rows: string[]): string => (rows.length ? createHash('sha1').update(rows.sort().join('\n')).digest('hex').slice(0, 16) : '');
-const itemsOf = (ts: Target[]): string[] => ts.map((t) => `${t.where}:${t.part}:${t.kind}:${t.name}`);
+const itemsOf = (ts: Target[]): string[] => ts.map(itemMark);
 export const pathsSig = (us: Unit[]): string =>
   markOf(us.filter((u) => u.by === 'path').map((u) => `${u.key} → ${[...new Set(u.members.flatMap((m) => itemsOf(m.targets)))].sort().join(' ')}`));
 
@@ -1165,6 +1165,57 @@ export function units(cands: Cand[], texts: Map<string, string>, ranges: Map<str
     }
   }
   return [...out.values()];
+}
+
+// ---- Whether a unit was asked about before (12-25 사용자: 줄이 그대로면 앞
+// 답을 둔다). A model asked again about the same line gives another answer now
+// and then, so lines of the map came and went with every commit of their repo.
+// An answer is kept with what it was given for (map.ts standing), and given
+// again as long as that is still there.
+
+// How many of the items a name may be a card shows, the nearest first.
+export const SHOWN = 6;
+
+// What a line says, its versions aside: an image's tag or a digest changes with
+// every release and tells nothing of what the line points at. Of a long line (a
+// list of services in one expression), its start and the text around the name:
+// a word added elsewhere in the list leaves the rest as it was.
+const plain = (s: string): string => squash(s).replace(/\b(?=[0-9a-f]*\d)[0-9a-f]{7,64}\b/gi, '#').replace(/\d+/g, '#');
+const LONG_LINE = 160;
+const LINE_START = 40;
+const AROUND_NAME = 60;
+export function saying(line: string, name: string): string {
+  const s = plain(line);
+  const at = s.toLowerCase().indexOf(plain(name).toLowerCase());
+  if (s.length <= LONG_LINE || at < 0) return s;
+  return `${s.slice(0, LINE_START)} … ${s.slice(Math.max(0, at - AROUND_NAME), at + name.length + AROUND_NAME)}`;
+}
+
+const short = (s: string): string => createHash('sha1').update(s).digest('hex').slice(0, 16);
+
+// A member's line as an answer keeps it: its file, its name and what it says
+// (not its number: lines above it come and go).
+export function lineMarks(texts: Map<string, string>): (m: Member) => string {
+  const lines = new Map<string, string[]>();
+  const made = new Map<Member, string>();
+  return (m) => {
+    let mark = made.get(m);
+    if (mark === undefined) {
+      let ls = lines.get(m.file);
+      if (!ls) lines.set(m.file, (ls = (texts.get(m.file) ?? '').split('\n')));
+      made.set(m, (mark = short(`${m.file}\n${m.name}\n${saying(ls[m.line - 1] ?? '', m.name)}`)));
+    }
+    return mark;
+  };
+}
+
+// What a card shows beside a member's name: the items it may be, and where its
+// route or its address goes. Who receives an address alone is the program's to
+// find (map.ts tieHosts), so it is no part of the question.
+export const itemMark = (t: Target): string => `${t.where}:${t.part}:${t.kind}:${t.name}`;
+export function endsMark(source: number, m: Member): string {
+  if (m.host) return short(`host ${m.host.service ?? ''}`);
+  return short([...byNearness(source, m.file, m.targets).slice(0, SHOWN).map(itemMark), m.route?.dest ?? ''].join('\n'));
 }
 
 // The lines around one line of a file, the line itself marked.

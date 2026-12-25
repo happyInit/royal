@@ -362,6 +362,20 @@ interface Decision {
   why: string;
 }
 
+// A unit's answer, as the lines are made from it: a decision just read off a
+// card, or one kept from before (standing). ex: the member it was decided on ·
+// seen: the members the worker saw · end: the item chosen (to: null, one of
+// that kind only), and whether it lies in another source.
+interface Answer {
+  v: Decision['v'];
+  rel: string;
+  at: string;
+  why: string;
+  ex: P.Member;
+  seen: P.Member[];
+  end: { kind: string; far: boolean; item: string; to: P.Target | null } | null;
+}
+
 const VERDICT: Record<string, Decision['v']> = { 가리킨다: 'yes', 아니다: 'no', 모르겠다: 'unsure' };
 
 // The examples of a unit go by letter (a unit has at most three).
@@ -429,6 +443,20 @@ interface NewLine {
   // A path or an address line: the words that would say the same (not kept; for telling overlaps).
   words?: string[];
 }
+
+// A line shown for an answer, as it is kept: its mark, the mark of the items
+// beside it (prep.ts), and which it is of the file's lines with that mark.
+type Seen = [line: string, ends: string, nth: number];
+
+// Why a line stands that was decided by the shape it shares with an example.
+const SAME_SHAPE = '같은 모양 · 보기 ';
+
+// The name a member's line has for its other end, and its code line as kept.
+const endName = (m: P.Member): string => (m.route ? (m.targets[0]?.name ?? m.name).split('/').pop()! : (m.host?.service ?? m.host?.host)) ?? m.name;
+const quoteOf = (line: string | undefined): string => (line ?? '').trim().slice(0, 300);
+
+// The instructions an answer was given under, by a mark: changed, all is asked anew.
+const toldOf = (text: string): string => createHash('sha1').update(text).digest('hex').slice(0, 16);
 
 // The lines a code line has already: the names they were drawn for (lower
 // case) and the items they reach, by 'file:line'.
@@ -1115,7 +1143,7 @@ export class MapWork {
       this.st.spent.masked += f.stats.masked;
       const { cands, stats } = P.scan(f.texts, f.ranges, index, this.selfNames(place), routes.paths, routes.selfOf.get(place.id), routes.hosts);
       const us = P.units(cands, f.texts, f.ranges);
-      const { decided, cards, failedCards } = await this.decideUnits(agent, args, place, f, us, run);
+      const { decided, tally, cards, failedCards } = await this.decideUnits(agent, args, place, f, us, run);
       if (this.stopped() && decided.size < us.length) throw new Error('stopped');
       // No card could be read: the lines decided before stay.
       if (cards > 0 && failedCards === cards) throw new Error(`${failedCards} of ${cards} cards failed`);
@@ -1125,13 +1153,14 @@ export class MapWork {
       inTx(this.db, () => {
         this.db.prepare("DELETE FROM map_lines WHERE source_id = ? AND origin IN ('ai', 'shape', 'path', 'host')").run(place.id);
         this.insert(place, lines.filter((l) => !l.words || !overlaps(spots, `${l.part}:${l.line}`, l.words, [l.to])), new Date().toISOString());
+        this.forget(place.id, ['name', 'path', 'host'], us);
         // Its paths were asked about with the rest.
         this.db.prepare("DELETE FROM map_runs WHERE source_id = ? AND step = 'paths' AND state = 'wanted'").run(place.id);
       });
       this.closeRun(run, 'done', {
-        asked: us.length, ...count, masked: f.stats.masked,
+        asked: us.length - tally.kept, ...count, masked: f.stats.masked,
         notes: {
-          candidates: stats,
+          candidates: stats, ...tally,
           units: { name: us.filter((u) => u.type === 'name' && u.by === 'name').length, shape: us.filter((u) => u.type === 'shape' && u.by === 'name').length, path: us.filter((u) => u.by === 'path').length, host: us.filter((u) => u.by === 'host').length },
           cards, failedCards, pathsSig: P.pathsSig(us), hostsSig: P.hostsSig(us),
         },
@@ -1161,7 +1190,7 @@ export class MapWork {
       const spots = this.lineSpots(place.id, ['doc', 'file', 'ai', 'shape']);
       const open = cands.map((c) => ({ ...c, names: c.names.filter((n) => (!n.route && !n.host) || !overlaps(spots, `${c.file}:${c.line}`, wordsOf(n), n.targets.map((t) => t.id))) }));
       const us = P.units(open, f.texts, f.ranges).filter((u) => again.some((k) => k === u.by));
-      const { decided, cards, failedCards } = us.length ? await this.decideUnits(agent, args, place, f, us, run) : { decided: new Map<P.Unit, { d: Decision; shown: P.Target[] }>(), cards: 0, failedCards: 0 };
+      const { decided, tally, cards, failedCards } = us.length ? await this.decideUnits(agent, args, place, f, us, run) : { decided: new Map<P.Unit, Answer>(), tally: { kept: 0, turned: 0, unanswered: 0 }, cards: 0, failedCards: 0 };
       if (this.stopped() && decided.size < us.length) throw new Error('stopped');
       // No card could be read: the lines decided before stay.
       if (cards > 0 && failedCards === cards) throw new Error(`${failedCards} of ${cards} cards failed`);
@@ -1169,11 +1198,12 @@ export class MapWork {
       inTx(this.db, () => {
         for (const origin of again) this.db.prepare('DELETE FROM map_lines WHERE source_id = ? AND origin = ?').run(place.id, origin);
         this.insert(place, lines.filter((l) => !l.words || !overlaps(spots, `${l.part}:${l.line}`, l.words, [l.to])), new Date().toISOString());
+        this.forget(place.id, again, all);
         this.db.prepare("DELETE FROM map_runs WHERE source_id = ? AND step = 'paths' AND state = 'wanted'").run(place.id);
       });
       this.closeRun(run, 'done', {
-        asked: us.length, ...count, masked: f.stats.masked,
-        notes: { candidates: stats, units: { path: us.filter((u) => u.by === 'path').length, host: us.filter((u) => u.by === 'host').length }, cards, failedCards, ...marks },
+        asked: us.length - tally.kept, ...count, masked: f.stats.masked,
+        notes: { candidates: stats, ...tally, units: { path: us.filter((u) => u.by === 'path').length, host: us.filter((u) => u.by === 'host').length }, cards, failedCards, ...marks },
         error: failedCards ? `${failedCards} of ${cards} cards failed` : undefined,
       });
     } catch (e) {
@@ -1181,18 +1211,22 @@ export class MapWork {
     }
   }
 
-  // The units asked PER_CARD at a time, names, paths and addresses never on
-  // one card (12-22 사용자: 길 후보는 이름 후보와 섞어 묻지 않는다); addresses
-  // are asked with words of their own. An answer that could not be read is
-  // asked again in two halves (shorter answers).
-  private async decideUnits(agent: AgentPlugin, args: string[], place: Place, f: { texts: Map<string, string> }, us: P.Unit[], run: number): Promise<{ decided: Map<P.Unit, { d: Decision; shown: P.Target[] }>; cards: number; failedCards: number }> {
+  // The units with no answer that stands, asked PER_CARD at a time: names,
+  // paths and addresses never on one card (12-22 사용자: 길 후보는 이름 후보와
+  // 섞어 묻지 않는다), addresses with words of their own. An answer that could
+  // not be read is asked again in two halves (shorter answers).
+  private async decideUnits(agent: AgentPlugin, args: string[], place: Place, f: { texts: Map<string, string> }, us: P.Unit[], run: number): Promise<{ decided: Map<P.Unit, Answer>; tally: { kept: number; turned: number; unanswered: number }; cards: number; failedCards: number }> {
     const words = { name: bundleText(this.texts.sort), host: bundleText(this.texts.hosts) };
     if (!words.name || !words.host) throw new Error('no map instructions in the bundles');
     const summary = this.summaryOf(place);
-    const decided = new Map<P.Unit, { d: Decision; shown: P.Target[] }>();
+    const mark = P.lineMarks(f.texts);
+    const told = (u: P.Unit): string => toldOf(u.by === 'host' ? words.host : words.name);
+    const { decided, before } = this.standing(place, us, f.texts, mark, told);
+    const tally = { kept: decided.size, turned: 0, unanswered: 0 };
+    const open = us.filter((u) => !decided.has(u));
     let failedCards = 0;
     const cards: P.Unit[][] = [];
-    for (const group of (['name', 'path', 'host'] as const).map((by) => us.filter((u) => u.by === by))) for (let k = 0; k < group.length; k += PER_CARD) cards.push(group.slice(k, k + PER_CARD));
+    for (const group of (['name', 'path', 'host'] as const).map((by) => open.filter((u) => u.by === by))) for (let k = 0; k < group.length; k += PER_CARD) cards.push(group.slice(k, k + PER_CARD));
     // One card asked once: its decisions kept, or false when the answer could not be read.
     const decide = async (list: P.Unit[]): Promise<boolean> => {
       if (this.stopped()) return false;
@@ -1204,10 +1238,17 @@ export class MapWork {
         if (pastUnits(r.text, list.length)) throw new Error('keyed past the units');
         const got = parseDecisions(r.text, list.length);
         if (!got.size) throw new Error('no decisions in the answer');
-        list.forEach((u, k) => {
-          const d = got.get(k + 1);
-          if (d) decided.set(u, { d, shown: card.shown[k]! });
-        });
+        // Kept as they come: a sorting stopped half way goes on from here.
+        inTx(this.db, () =>
+          list.forEach((u, k) => {
+            const d = got.get(k + 1);
+            if (!d) return;
+            const a = this.answerOf(place, u, d, card.shown[k]!);
+            decided.set(u, a);
+            this.keep(place, u, a, mark, told(u));
+            if (before.has(u) && (before.get(u)!.v === 'yes') !== (a.v === 'yes')) tally.turned++;
+          }),
+        );
         return true;
       } catch (e) {
         console.error(`[map] a card failed (${list.length}): ${(e as Error).message.slice(0, 80)}`);
@@ -1222,48 +1263,165 @@ export class MapWork {
         if ((await Promise.all(halves.map(decide))).some((ok) => !ok)) failedCards++;
       }),
     );
-    return { decided, cards: cards.length, failedCards };
+    // Asked and not answered (left out of an answer, or on a card that could not
+    // be read): what was said of its line before stays, and it is asked again
+    // the next time the place is sorted.
+    for (const u of open) {
+      if (decided.has(u)) continue;
+      tally.unanswered++;
+      const a = before.get(u);
+      if (a) decided.set(u, a);
+    }
+    return { decided, tally, cards: cards.length, failedCards };
+  }
+
+  private answerOf(place: Place, u: P.Unit, d: Decision, shown: P.Target[]): Answer {
+    const to = u.by !== 'host' && typeof d.to === 'number' ? shown[d.to - 1] : undefined;
+    return {
+      v: d.v, rel: d.rel, at: d.at, why: d.why, ex: u.examples[d.ex - 1] ?? u.examples[0]!, seen: u.examples,
+      end: to ? { kind: to.kind, far: P.nearness(place.id, u.examples[0]!.file, to)[0] === 2, item: P.itemMark(to), to } : null,
+    };
+  }
+
+  // The answers of before that still stand: nothing they were given for has
+  // changed. For a name in code, every line a card would show now was shown
+  // then, and the line it was decided on is there; for a shape, one of the
+  // lines it was decided on is there (the rest follow their shape, as they did).
+  // before: the answers that do not stand though the line they were decided on
+  // is there (another line of the name, another item, other instructions).
+  private standing(place: Place, us: P.Unit[], texts: Map<string, string>, mark: (m: P.Member) => string, told: (u: P.Unit) => string): { decided: Map<P.Unit, Answer>; before: Map<P.Unit, Answer> } {
+    type Row = { key: string; by: P.Unit['by']; told: string; seen: string; v: Decision['v']; ex: number; rel: string; at: string; why: string; to_kind: string | null; to_item: string | null; to_far: number };
+    const rows = new Map((this.db.prepare('SELECT key, by, told, seen, v, ex, rel, at, why, to_kind, to_item, to_far FROM map_answers WHERE source_id = ?').all(place.id) as unknown as Row[]).map((r) => [r.key, r]));
+    const out = new Map<P.Unit, Answer>();
+    const before = new Map<P.Unit, Answer>();
+    // No answer of its kind kept yet: its lines tell what was answered.
+    const answered = new Set([...rows.values()].map((r) => r.by));
+    for (const by of ['name', 'path', 'host'] as const) if (!answered.has(by)) this.fromLines(place, us.filter((u) => u.by === by), texts, mark, told, out);
+    for (const u of us) {
+      const r = rows.get(u.key);
+      if (!r) continue;
+      const was = JSON.parse(r.seen) as Seen[];
+      const same = (m: P.Member, s: Seen): boolean => mark(m) === s[0] && P.endsMark(place.id, m) === s[1];
+      const lines = new Map<string, P.Member[]>();
+      for (const m of u.members) lines.set(mark(m), [...(lines.get(mark(m)) ?? []), m]);
+      // The same line may stand in its file more than once: the one it was.
+      const seen = was.map((s) => lines.get(s[0])?.[s[2]] ?? lines.get(s[0])?.[0]);
+      const answer = (among: (P.Member | undefined)[]): Answer | null => {
+        const there = among.filter((m) => m !== undefined);
+        const ex = among[r.ex] ?? (u.type === 'shape' ? there[0] : undefined);
+        if (r.v === 'yes' ? !ex : !there.length) return null;
+        const to = (r.to_item && ex?.targets.find((t) => P.itemMark(t) === r.to_item)) || null;
+        if (r.v === 'yes' && u.type === 'name' && r.to_item && !to) return null;
+        return { v: r.v, rel: r.rel, at: r.at, why: r.why, ex: ex ?? there[0]!, seen: there, end: r.to_kind === null ? null : { kind: r.to_kind, far: r.to_far === 1, item: r.to_item ?? '', to } };
+      };
+      const asks = r.told !== told(u) || (u.type === 'name' && !u.examples.every((m) => was.some((s) => same(m, s))));
+      const stands = asks ? null : answer(seen.map((m, k) => (m && same(m, was[k]!) ? m : undefined)));
+      if (stands) out.set(u, stands);
+      else {
+        const a = answer(seen);
+        if (a) before.set(u, a);
+      }
+    }
+    return { decided: out, before };
+  }
+
+  // A place sorted before its answers were kept (layout 19): the units its
+  // lines were made from were answered 'points at it', and are kept so. The
+  // others are asked once more, and kept from then on.
+  private fromLines(place: Place, us: P.Unit[], texts: Map<string, string>, mark: (m: P.Member) => string, told: (u: P.Unit) => string, out: Map<P.Unit, Answer>): void {
+    if (!us.length) return;
+    type Row = { part: string; line: number; quote: string; to_name: string; to_item: number | null; origin: MapOrigin; rel: string; at: string; why: string };
+    const rows = this.db.prepare("SELECT part, line, quote, to_name, to_item, origin, rel, at, why FROM map_lines WHERE source_id = ? AND origin IN ('ai', 'shape', 'path', 'host') ORDER BY id").all(place.id) as unknown as Row[];
+    const files = new Map<string, string[]>();
+    const quote = (part: string, line: number): string => {
+      let ls = files.get(part);
+      if (!ls) files.set(part, (ls = (texts.get(part) ?? '').split('\n')));
+      return quoteOf(ls[line - 1]);
+    };
+    // One text may stand in a file more than once and be decided otherwise in
+    // each place ('app: x' as a label, and as what a service picks). Where
+    // every line of the file still stands at its number, the number tells
+    // which; elsewhere only a text of one unit alone is taken.
+    const moved = new Set(rows.filter((r) => quote(r.part, r.line) !== r.quote).map((r) => r.part));
+    const at = (part: string, name: string, text: string): string => `${part}\n${name}\n${text}`;
+    const here = new Map<string, { u: P.Unit; m: P.Member }[]>();
+    for (const u of us) {
+      for (const m of u.members) {
+        const k = at(m.file, endName(m), quote(m.file, m.line));
+        here.set(k, [...(here.get(k) ?? []), { u, m }]);
+      }
+    }
+    const had = new Map<P.Unit, { m: P.Member; r: Row; to: P.Target | null }[]>();
+    const origin: MapOrigin = us[0]!.by === 'name' ? 'ai' : us[0]!.by;
+    for (const r of rows) {
+      if (r.origin !== origin || r.why.startsWith(SAME_SHAPE)) continue;
+      const all = here.get(at(r.part, r.to_name, r.quote)) ?? [];
+      const x = moved.has(r.part) ? (all.every((y) => y.u === all[0]!.u) ? all[0] : undefined) : all.find((y) => y.m.line === r.line);
+      if (x) had.set(x.u, [...(had.get(x.u) ?? []), { m: x.m, r, to: x.m.targets.find((t) => t.id === r.to_item) ?? null }]);
+    }
+    inTx(this.db, () => {
+      for (const [u, hs] of had) {
+        const x = hs.find((h) => h.to) ?? hs[0]!;
+        const seen = [...new Set([x.m, ...(u.type === 'name' ? u.examples : hs.map((h) => h.m))])];
+        const a: Answer = {
+          v: 'yes', rel: x.r.rel, at: x.r.at, why: x.r.why, ex: x.m, seen,
+          end: u.by !== 'host' && x.to ? { kind: x.to.kind, far: P.nearness(place.id, x.m.file, x.to)[0] === 2, item: P.itemMark(x.to), to: x.to } : null,
+        };
+        out.set(u, a);
+        this.keep(place, u, a, mark, told(u));
+      }
+    });
+  }
+
+  private keep(place: Place, u: P.Unit, a: Answer, mark: (m: P.Member) => string, told: string): void {
+    const seen = a.seen.map((m): Seen => [mark(m), P.endsMark(place.id, m), u.members.filter((x) => mark(x) === mark(m)).indexOf(m)]);
+    this.db
+      .prepare('INSERT OR REPLACE INTO map_answers (source_id, key, by, told, seen, v, ex, rel, at, why, to_kind, to_item, to_far, answered_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(place.id, u.key, u.by, told, JSON.stringify(seen), a.v, Math.max(0, a.seen.indexOf(a.ex)), a.rel, a.at, a.why, a.end?.kind ?? null, a.end?.item ?? null, a.end?.far ? 1 : 0, new Date().toISOString());
+  }
+
+  // The answers of units that are no more.
+  private forget(place: number, by: P.Unit['by'][], us: P.Unit[]): void {
+    const now = new Set(us.map((u) => u.key));
+    const drop = this.db.prepare('DELETE FROM map_answers WHERE source_id = ? AND key = ?');
+    for (const r of this.db.prepare('SELECT key, by FROM map_answers WHERE source_id = ?').all(place) as unknown as { key: string; by: P.Unit['by'] }[]) if (by.includes(r.by) && !now.has(r.key)) drop.run(place, r.key);
   }
 
   // The lines the units decided to point make. A path's line names the
   // service its route sends to (the path stays in the line's quote). An
   // address's line names that service too, or the host itself when only who
   // receives it is known; its other end is the program's, not the worker's.
-  private linesOf(place: Place, f: { texts: Map<string, string>; ranges: Map<string, P.Range[]> }, decided: Map<P.Unit, { d: Decision; shown: P.Target[] }>): { lines: NewLine[]; count: { yes: number; no: number; unsure: number } } {
+  private linesOf(place: Place, f: { texts: Map<string, string>; ranges: Map<string, P.Range[]> }, decided: Map<P.Unit, Answer>): { lines: NewLine[]; count: { yes: number; no: number; unsure: number } } {
     const lines: NewLine[] = [];
     const count = { yes: 0, no: 0, unsure: 0 };
-    for (const [u, { d, shown }] of decided) {
+    for (const [u, d] of decided) {
       count[d.v]++;
       if (d.v !== 'yes') continue;
+      const ex = d.ex;
+      const own = (m: P.Member): boolean => d.seen.includes(m);
       const line = (m: P.Member, t: P.Target | null, n: number, origin: MapOrigin, why = d.why): void => {
-        const service = m.route ? (m.targets[0]?.name ?? m.name).split('/').pop()! : (m.host?.service ?? m.host?.host);
         lines.push({
           from: P.containing(f.ranges.get(m.file), m.line)?.id ?? place.item,
-          to: t?.id ?? null, name: service ?? m.name, count: t ? 0 : n, rel: d.rel || '가리킴', part: m.file, line: m.line,
-          quote: (f.texts.get(m.file)?.split('\n')[m.line - 1] ?? '').trim().slice(0, 300), origin, at: d.at, why,
+          to: t?.id ?? null, name: endName(m), count: t ? 0 : n, rel: d.rel || '가리킴', part: m.file, line: m.line,
+          quote: quoteOf(f.texts.get(m.file)?.split('\n')[m.line - 1]), origin, at: d.at, why,
           ...(m.route || m.host ? { words: wordsOf(m) } : {}),
         });
       };
       if (u.by === 'host') {
-        const ex = u.examples[d.ex - 1] ?? u.examples[0]!;
-        for (const m of u.type === 'name' ? [ex] : u.members) line(m, m.host!.to, m.targets.length, 'host', u.type === 'name' || u.examples.includes(m) ? d.why : `같은 모양 · 보기 ${ex.file}:${ex.line}`);
+        for (const m of u.type === 'name' ? [ex] : u.members) line(m, m.host!.to, m.targets.length, 'host', u.type === 'name' || own(m) ? d.why : `${SAME_SHAPE}${ex.file}:${ex.line}`);
         continue;
       }
-      const chosen = typeof d.to === 'number' ? shown[d.to - 1] : undefined;
       if (u.type === 'name') {
-        const ex = u.examples[d.ex - 1] ?? u.examples[0]!;
-        line(ex, chosen ?? null, ex.targets.length, u.by === 'path' ? 'path' : 'ai');
+        line(ex, d.end?.to ?? null, ex.targets.length, u.by === 'path' ? 'path' : 'ai');
       } else {
         // A line decided by its shape reaches no farther than the example's
         // own pointer did: an example pointing inside this repo does not
         // carry its members to a same-named item in another source.
-        const ex = u.examples[d.ex - 1] ?? u.examples[0]!;
-        const far = chosen ? P.nearness(place.id, u.examples[0]!.file, chosen)[0] : 2;
+        const end = d.end;
         for (const m of u.members) {
-          const ts = (chosen ? m.targets.filter((t) => t.kind === chosen.kind) : m.targets).filter((t) => far === 2 || P.nearness(place.id, m.file, t)[0] < 2);
+          const ts = end ? m.targets.filter((t) => t.kind === end.kind && (end.far || P.nearness(place.id, m.file, t)[0] < 2)) : m.targets;
           const t = ts.length ? P.nearest(place.id, m.file, ts) : null;
-          const own = u.examples.includes(m);
-          line(m, t, ts.length, u.by === 'path' ? 'path' : own ? 'ai' : 'shape', own ? d.why : `같은 모양 · 보기 ${ex.file}:${ex.line}`);
+          line(m, t, ts.length, u.by === 'path' ? 'path' : own(m) ? 'ai' : 'shape', own(m) ? d.why : `${SAME_SHAPE}${ex.file}:${ex.line}`);
         }
       }
     }
@@ -1279,12 +1437,12 @@ export class MapWork {
     list.forEach((u, k) => {
       const ex1 = u.examples[0]!;
       const ts = P.byNearness(place.id, ex1.file, ex1.targets);
-      shown.push(ts.slice(0, 6));
+      shown.push(ts.slice(0, P.SHOWN));
       // Units by number, their examples by letter: an answer keyed by example shows as one.
       out.push(u.type === 'name' ? `## 묶음 ${k + 1} · ${u.by === 'host' ? '주소' : '이름'} 묶음: '${ex1.name}' (${u.members.length}곳)` : `## 묶음 ${k + 1} · 설정의 모양 묶음 (${u.members.length}곳)`);
       const h = ex1.host;
       if (h) out.push(`주소 '${ex1.name}': ${h.from.kind} ${h.from.name} [${h.from.where}: ${h.from.part}:${h.from.line}]이 ${h.service ? `이 길을 서비스 '${h.service}'로 보낸다` : '이 주소를 받는다'}${h.to ? '' : `(이런 항목이 ${h.targets.length}곳)`}.`);
-      else out.push(`상대 후보(보기 가의 이름 '${ex1.name}'): ${ts.slice(0, 6).map((t, j) => `(${j + 1}) ${label(t)}`).join(' · ')}${ts.length > 6 ? ` 외 ${ts.length - 6}곳` : ''}`);
+      else out.push(`상대 후보(보기 가의 이름 '${ex1.name}'): ${ts.slice(0, P.SHOWN).map((t, j) => `(${j + 1}) ${label(t)}`).join(' · ')}${ts.length > P.SHOWN ? ` 외 ${ts.length - P.SHOWN}곳` : ''}`);
       const r = ex1.route;
       if (r) out.push(`길 '${ex1.name}': ${r.kind} ${r.name} [${r.where}: ${r.part}:${r.line}]이 이 길을 '${r.dest}'로 보낸다.`);
       u.examples.forEach((m, j) => {

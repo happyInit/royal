@@ -111,8 +111,14 @@ process.stdin.on('end', () => {
     const first = (k) => (input.split('## 묶음 ' + k + ' · ')[1] || '').match(/보기 가: (\\S+?):\\d+/);
     done(Object.fromEntries(n.map((k) => {
       const f = first(k);
-      const address = (input.split('## 묶음 ' + k + ' · ')[1] || '').split('\\n')[1]?.startsWith("주소 '");
-      return [k, { v: '가리킨다', to: many ? '여럿' : 1, ex: '가', rel: address ? '부름' : '가리킴', at: many && f && f[1].startsWith('scripts/') ? '시험이나 보조 스크립트' : '설정', why: '시험' }];
+      const block = (input.split('## 묶음 ' + k + ' · ')[1] || '').split('## 묶음 ')[0];
+      const address = block.split('\\n')[1]?.startsWith("주소 '");
+      // A unit that shows one of these words points at nothing (rec/no).
+      if (fs.existsSync(rec + '/no') && new RegExp(fs.readFileSync(rec + '/no', 'utf8')).test(block)) return [k, { v: '아니다', to: null, ex: '가', rel: '', at: '설정', why: '시험' }];
+      // A unit left out of the answer, as a model does now and then (rec/skip).
+      if (fs.existsSync(rec + '/skip') && new RegExp(fs.readFileSync(rec + '/skip', 'utf8')).test(block)) return ['0', {}];
+      const several = many || (fs.existsSync(rec + '/several') && new RegExp(fs.readFileSync(rec + '/several', 'utf8')).test(block));
+      return [k, { v: '가리킨다', to: several ? '여럿' : 1, ex: '가', rel: address ? '부름' : '가리킴', at: many && f && f[1].startsWith('scripts/') ? '시험이나 보조 스크립트' : '설정', why: '시험' }];
     })));
   } else done({ what: '시험용', where: '모름' });
 });
@@ -281,8 +287,9 @@ try {
       d.close();
       return { ...out, ...lasts };
     };
+    // A line that says something else each time: only what changed is asked about.
     const again = async (n) => {
-      writeFileSync(join(svc, 'src/notify.ts'), `export const hook = 'http://payments-api:8080/again${n}';\n`);
+      writeFileSync(join(svc, 'src/notify.ts'), `export const hook = 'http://payments-api:8080/${['', 'one', 'two', 'three', 'four'][n]}';\n`);
       git(svc, 'add', '-A');
       git(svc, 'commit', '-q', '-m', `again ${n}`);
       await call('ssot.readAll');
@@ -306,7 +313,7 @@ try {
     expect('a sorting none of whose cards could be read: failed, and the lines sorted before stay', `${afterCards.sort.state} ${/^(\d+) of \1 cards failed$/.test(afterCards.sort.error)} ${afterCards.sorted === sortedBefore} ${noCards.state.failed}`, 'failed true true 1');
     expect('and only the sorting is asked again', (await call('map.jobs')).map((j) => `${j.name}:${j.step}`), ['svc-a:sort']);
     // Another place fails in the next run: the one before it is no longer told.
-    writeFileSync(join(ops, 'README.md'), '# gitops\nDeploy documents for the shop, kept by hand.\n');
+    writeFileSync(join(ops, 'ping.sh'), 'curl -s http://payments-api:8080/ping\n');
     git(ops, 'add', '-A');
     git(ops, 'commit', '-q', '-m', 'words');
     await call('ssot.readAll');
@@ -319,6 +326,7 @@ try {
   }
 
   // Shared packages (지도 ㉠): lib-pay imports lib-core; svc-a imports lib-pay.
+  rmSync(join(ops, 'ping.sh'));
   writeFileSync(join(ops, 'apps/more.yaml'), ['ledger-api', 'audit-api', 'fx-api', 'notice-api'].map((x) => `apiVersion: v1\nkind: Service\nmetadata:\n  name: ${x}\nspec:\n  ports:\n    - port: 80\n`).join('---\n'));
   git(ops, 'add', '-A');
   git(ops, 'commit', '-q', '-m', 'more services');
@@ -423,7 +431,7 @@ try {
   expect('the run after the route ends done', (await call('map.run', { press: true })).ended, 'done');
   expect('the routes changed: the place sorted already waits for its paths, nothing else of it', /\[map\] paths checked: \d+ places, 1 to ask about their paths/.test(log), true);
   const again = runsNow().slice(mark).filter((r) => r.input.startsWith('# 가려낼 것: svc-a\n')).map((r) => r.input);
-  expect('svc-a is asked about its paths only, not one its line says in a line already', again.flatMap((c) => [...c.matchAll(/^## 묶음 \d+ · (.*)$/gm)].map((m) => m[1])).sort(), ["이름 묶음: '/audit' (1곳)", "이름 묶음: '/ledger-internal' (2곳)", "이름 묶음: '/rates' (1곳)"]);
+  expect('svc-a is asked about the new path only: not one its line says in a line already, nor one answered before', again.flatMap((c) => [...c.matchAll(/^## 묶음 \d+ · (.*)$/gm)].map((m) => m[1])).sort(), ["이름 묶음: '/audit' (1곳)"]);
   const sb = await call('map.item', { id: place.id });
   expect('its other lines stay as they were decided (the same lines, not made again)', `${kept.length > 0} ${JSON.stringify(sb.out.filter((l) => l.origin === 'ai' || l.origin === 'shape').map((l) => l.id).sort()) === JSON.stringify(kept)}`, 'true true');
   expect('its path lines are made again', sb.out.filter((l) => l.origin === 'path').map((l) => `${l.other?.kind} ${l.other?.name}`).sort(), ['Service audit-api', 'Service fx-api', 'Service ledger-api']);
@@ -478,6 +486,8 @@ try {
   git(ops, 'commit', '-q', '-m', 'seed service');
   const staging = repo('gitops-staging', { 'apps/payments.yaml': svcDoc('payments-api'), 'apps/seed.yaml': svcDoc('seed-api') });
   await call('ssot.add', { kind: 'repo', location: staging });
+  // The line of a path written another way: asked about again, and answered '여럿' now.
+  writeFileSync(join(svc, 'src/paths.ts'), readFileSync(join(svc, 'src/paths.ts'), 'utf8').replace("entries = '/ledger", "entries = () => '/ledger"));
   writeFileSync(join(rec, 'many'), '1');
   mkdirSync(join(svc, 'scripts'), { recursive: true });
   writeFileSync(join(svc, 'scripts/seed.ts'), "await fetch('http://seed-api:8080/seed');\n");
@@ -829,6 +839,118 @@ try {
     expect('one receiver left: the same line is tied to it by the program, with nothing asked', `${second.ended} ${second.cards.length} ${hostLines(tied)[0]} ${idOf(tied) === idOf(now)}`, 'done 0 both.example.invalid → Gateway both-one 부름 true');
     const third = await gates('no gateways', cart);
     expect('the hosts gone from the routes: their lines go, the others stay', `${third.ended} ${third.cards.length} ${hostLines(await call('map.item', { id: place.id })).length} ${others(await call('map.item', { id: place.id })) === others(was)}`, 'done 0 0 true');
+  }
+  {
+    // An answer stands while its line does (12-25 사용자: 줄이 그대로면 앞 답을
+    // 둔다): asked again, the same line got another answer, and lines of the
+    // map came and went with every commit.
+    const yaml = (tag, more = '') => `apiVersion: v1\nkind: Service\nmetadata:\n  name: keep-svc\n  labels:\n    app: payments-api\nspec:\n  selector:\n    app: payments-api\n---\napiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: keep-svc\nspec:\n  template:\n    spec:\n      containers:\n        - name: app\n          image: registry.example.invalid/team/notice-api:${tag}\n${more}`;
+    const pay = "export const pay = 'http://payments-api:8080/charge';\n";
+    const word = "export const label = 'seed-api';\n";
+    const keep = repo('svc-keep', { 'src/pay.ts': pay, 'src/word.ts': word, 'src/rates.ts': "export const rates = '/rates/now';\n", 'k8s/app.yaml': yaml('1.0') });
+    const keepId = await call('ssot.add', { kind: 'repo', location: keep });
+    const sql = (q, ...a) => {
+      const d = new DatabaseSync(join(data, 'royal.db'));
+      const rows = d.prepare(q).all(...a);
+      d.close();
+      return rows;
+    };
+    const lines = () => sql("SELECT part || ':' || line || ' ' || to_name || ' ' || origin AS l FROM map_lines WHERE source_id = ? AND origin IN ('ai', 'shape', 'path', 'host') ORDER BY part, line, to_name", keepId).map((r) => r.l);
+    const whole = () => JSON.stringify(sql("SELECT part, to_name, to_item, to_count, rel, at, why, quote, origin FROM map_lines WHERE source_id = ? AND origin IN ('ai', 'shape', 'path', 'host') ORDER BY part, line, to_name", keepId));
+    const last = () => {
+      const r = sql("SELECT asked, yes, no, state, notes FROM map_runs WHERE source_id = ? AND step = 'sort' ORDER BY id DESC LIMIT 1", keepId)[0];
+      return `${r.state} asked ${r.asked} kept ${JSON.parse(r.notes ?? '{}').kept} yes ${r.yes} no ${r.no}`;
+    };
+    // The files written, committed and read; then the map run: what it asked about svc-keep.
+    const turn = async (files) => {
+      for (const [f, body] of Object.entries(files)) {
+        if (body === null) rmSync(join(keep, f));
+        else writeFileSync(join(keep, f), body);
+      }
+      git(keep, 'add', '-A');
+      git(keep, 'commit', '-q', '--allow-empty', '-m', 'turn');
+      await call('ssot.readAll');
+      const from = runsNow().length;
+      const r = await call('map.run', { press: true });
+      const cards = runsNow().slice(from).filter((x) => x.input.startsWith('# 가려낼 것: svc-keep\n')).map((x) => x.input);
+      return { ended: r.ended, asked: cards.flatMap((c) => c.split('## 묶음 ').slice(1).map((b) => b.match(/^보기 가: (\S+)/m)[1])).sort() };
+    };
+    writeFileSync(join(rec, 'no'), 'label');
+    const first = await turn({});
+    expect('a place sorted for the first time: every unit is asked about, and those that point at nothing draw no line', `${first.ended} ${first.asked.join(' ')} | ${lines().join(' | ')}`, 'done k8s/app.yaml:20 k8s/app.yaml:6 k8s/app.yaml:9 src/pay.ts:1 src/rates.ts:1 src/word.ts:1 | k8s/app.yaml:9 payments-api ai | k8s/app.yaml:20 notice-api ai | src/pay.ts:1 payments-api ai | src/rates.ts:1 fx-api path');
+    // From here the model would say 'points at it' to everything it is asked.
+    rmSync(join(rec, 'no'));
+    const moved = await turn({ 'src/pay.ts': `// charges\n\n${pay}`, 'k8s/app.yaml': yaml('1.1'), 'src/other.ts': 'export const nothing = 1;\n' });
+    expect('a new commit that moves a line, changes a tag and adds a file: nothing is asked', `${moved.ended} ${moved.asked.length} ${last()}`, 'done 0 done asked 0 kept 6 yes 4 no 2');
+    expect('its lines are the same, at their numbers now', lines().join(' | '), 'k8s/app.yaml:9 payments-api ai | k8s/app.yaml:20 notice-api ai | src/pay.ts:3 payments-api ai | src/rates.ts:1 fx-api path');
+    expect('and say the version read now', sql("SELECT DISTINCT l.version = s.version AS now FROM map_lines l JOIN sources s ON s.id = l.source_id WHERE l.source_id = ? AND l.origin IN ('ai', 'path')", keepId).map((r) => r.now).join(), '1');
+    const changed = await turn({ 'src/word.ts': "export const base = 'http://seed-api:8080';\n" });
+    expect('a line that says something else is asked about again, and only that', `${changed.asked.join(' ')} ${last()} ${lines().includes('src/word.ts:1 seed-api ai')}`, 'src/word.ts:1 done asked 1 kept 5 yes 5 no 1 true');
+    const notes = (k) => JSON.parse(sql("SELECT notes FROM map_runs WHERE source_id = ? AND step = 'sort' ORDER BY id DESC LIMIT 1", keepId)[0].notes)[k];
+    writeFileSync(join(rec, 'skip'), 'payments');
+    const skipped = await turn({ 'src/a-new.ts': "export const second = 'http://payments-api:8080/refund';\n", 'src/z-last.ts': "export const audit = 'http://audit-api/log';\n" });
+    expect('a unit asked about and left out of the answer: the line it had stays, and it is counted', `${skipped.asked.join(' ')} ${notes('unanswered')} ${lines().includes('src/pay.ts:3 payments-api ai')} ${lines().includes('src/z-last.ts:1 audit-api ai')}`, 'src/a-new.ts:1 src/z-last.ts:1 1 true true');
+    rmSync(join(rec, 'skip'));
+    const more = await turn({ 'src/z-last.ts': null });
+    expect('a name written in one more place is asked about with that place', `${more.asked.join(' ')} ${last()}`, 'src/a-new.ts:1 done asked 1 kept 5 yes 5 no 1');
+    const less = await turn({ 'src/a-new.ts': null, 'src/word.ts': null });
+    expect('the line an answer was decided on is gone: asked about what is left, and the answer of a name written nowhere is dropped', `${less.asked.join(' ')} ${last()} ${sql('SELECT count(*) AS n FROM map_answers WHERE source_id = ?', keepId)[0].n}`, 'src/pay.ts:3 done asked 1 kept 4 yes 4 no 1 5');
+    const shape = await turn({ 'k8s/b.yaml': yaml('1.0').replace(/keep-svc/g, 'keep-b').replaceAll('payments-api', 'seed-api') });
+    expect('one more file of a shape decided before follows it, as the lines of a shape do', `${shape.asked.length} ${last()} ${lines().filter((l) => l.startsWith('k8s/b.yaml')).join(' | ')}`, '0 done asked 0 kept 5 yes 4 no 1 k8s/b.yaml:9 seed-api shape | k8s/b.yaml:20 notice-api shape');
+    // A long list in one line (services in one expression): a word added far from the name is no other question.
+    const long = (op, tail) => `export const seen = 'service${op}"^(${Array.from({ length: 12 }, (_, k) => `alpha-word-${'abcdefghijkl'[k]}`).join('|')}|audit-api|${Array.from({ length: 12 }, (_, k) => `omega-word-${'abcdefghijkl'[k]}`).join('|')}${tail})$"';\n`;
+    await turn({ 'src/list.ts': long('=~', '') });
+    expect('a word added at the far end of a long list: nothing is asked', `${(await turn({ 'src/list.ts': long('=~', '|one-more-word') })).asked.length}`, '0');
+    expect('its start changed (the same list, now left out): asked about', (await turn({ 'src/list.ts': long('!~', '|one-more-word') })).asked.join(' '), 'src/list.ts:1');
+    await turn({ 'src/list.ts': null });
+    // The items a name may be are part of the question.
+    writeFileSync(join(staging, 'apps/notice.yaml'), svcDoc('notice-api'));
+    git(staging, 'add', '-A');
+    git(staging, 'commit', '-q', '-m', 'one more notice-api');
+    const wider = await turn({});
+    expect('one more item of the name: the unit is asked about again', `${wider.asked.join(' ')} ${last()}`, 'k8s/app.yaml:20 done asked 1 kept 4 yes 4 no 1');
+    // A card that could not be read: the answers of the others are kept, so only its units are asked next time.
+    writeFileSync(join(rec, 'bad'), 'cards svc-keep');
+    const off = await turn({ 'src/rates.ts': "export const rates = () => '/rates/now';\n" });
+    expect('the only card asked could not be read: the place waits, its lines as they were', `${off.asked.length > 0} ${last().split(' ')[0]} ${lines().includes('src/rates.ts:1 fx-api path')}`, 'true failed true');
+    rmSync(join(rec, 'bad'));
+    expect('and the next run asks about that alone', `${(await turn({})).asked.join(' ')} ${last()}`, 'src/rates.ts:1 done asked 1 kept 4 yes 4 no 1');
+    // Other instructions: answers given under the old ones do not stand.
+    sql("UPDATE map_answers SET told = 'before' WHERE source_id = ? AND by = 'name' RETURNING key", keepId);
+    expect('instructions changed: what was asked under the old ones is asked anew, the rest stays; the answers that turned are counted', `${(await turn({})).asked.length} ${last().replace(/ yes.*/, '')} turned ${notes('turned')}`, '4 done asked 4 kept 1 turned 1');
+    // Data from before the answers were kept (layout 18): its lines are the answers known.
+    writeFileSync(join(rec, 'no'), 'labels:');
+    sql("UPDATE map_answers SET told = 'before' WHERE source_id = ? RETURNING key", keepId);
+    await turn({});
+    const old = whole();
+    const oldAt = lines().join(' | ');
+    sql('DELETE FROM map_answers WHERE source_id = ? RETURNING key', keepId);
+    writeFileSync(join(rec, 'no'), 'payments|notice|rates');
+    const seeded = await turn({ 'src/other.ts': 'export const nothing = 2;\n' });
+    expect('answers not kept yet: the units with lines are not asked, the others once', `${seeded.asked.join(' ')} ${last()}`, 'k8s/app.yaml:6 done asked 1 kept 4 yes 4 no 1');
+    expect('the lines are the same, each at its place though its text stands there twice', `${lines().join(' | ') === oldAt} ${whole() === old}`, 'true true');
+    sql('DELETE FROM map_answers WHERE source_id = ? RETURNING key', keepId);
+    const shifted = await turn({ 'k8s/app.yaml': `# the app\n${yaml('1.1')}`, 'k8s/b.yaml': null });
+    expect('the file moved under them: a text that stands there twice is asked about, not guessed', `${shifted.asked.join(' ')} ${last().replace(/ yes.*/, '')}`, 'k8s/app.yaml:10 k8s/app.yaml:7 done asked 2 kept 3');
+    rmSync(join(rec, 'no'));
+    // Decided on a line that is gone, for a name in several places: not carried to another line by itself.
+    writeFileSync(join(rec, 'several'), 'seed-api');
+    await turn({ 'src/a-seed.ts': "export const a = 'http://seed-api:8080/a';\n", 'src/b-seed.ts': "export const b = 'http://seed-api:8080/b';\n" });
+    expect('the line decided on is gone and another is left: asked about that one', (await turn({ 'src/a-seed.ts': null })).asked.join(' '), 'src/b-seed.ts:1');
+    rmSync(join(rec, 'several'));
+    expect('the same line in a file of another name: asked about there', (await turn({ 'src/b-seed.ts': null, 'src/c-seed.ts': "export const b = 'http://seed-api:8080/b';\n" })).asked.join(' '), 'src/c-seed.ts:1');
+    // A shape decided on two files, one of them gone: the other still says it. And
+    // a shape whose example points inside this repo does not reach a same-named
+    // item of another source, asked just now or kept.
+    const job = (n, key) => `apiVersion: batch/v1\nkind: Job\nmetadata:\n  name: job-${n}\nspec:\n  template:\n    spec:\n      containers:\n        - name: run\n          envFrom:\n            - secretRef:\n                name: ${key}\n`;
+    const secret = (n) => `apiVersion: v1\nkind: Secret\nmetadata:\n  name: ${n}\n`;
+    const jobs2 = await turn({ 'k8s/key.yaml': secret('keep-key'), 'k8s/job-a.yaml': job('a', 'keep-key'), 'k8s/job-b.yaml': job('b', 'shop-key') });
+    const ends = () => sql("SELECT l.part, coalesce(i.name, '-') AS item, l.to_count AS n FROM map_lines l LEFT JOIN items i ON i.id = l.to_item WHERE l.source_id = ? AND l.part LIKE 'k8s/job-%' ORDER BY l.part", keepId).map((x) => `${x.part} → ${x.item} ${x.n}`).join(' | ');
+    expect('two files of one shape are one question; the one naming an item of another source is tied to nothing', `${jobs2.asked.join(' ')} ${ends()}`, 'k8s/job-a.yaml:12 k8s/job-a.yaml → keep-key 0 | k8s/job-b.yaml → - 0');
+    const kept2 = await turn({ 'k8s/job-a.yaml': `# job a\n${job('a', 'keep-key')}` });
+    expect('kept, the same', `${kept2.asked.length} ${ends()}`, '0 k8s/job-a.yaml → keep-key 0 | k8s/job-b.yaml → - 0');
+    const one = await turn({ 'k8s/job-a.yaml': null });
+    expect('one of the two files is gone: nothing is asked, the line of the other stays', `${one.asked.length} ${ends()}`, '0 k8s/job-b.yaml → - 0');
   }
   // A place taken out: the lines of the others that pointed into it stay, tied to nothing. Last here: it takes the place apart.
   const into = (where) => {

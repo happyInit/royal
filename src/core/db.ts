@@ -308,6 +308,28 @@ const MIGRATIONS: string[] = [
      off INTEGER NOT NULL DEFAULT 0,
      UNIQUE (board_id, kind, word)
    );`,
+  // 19. The map's answers (12-25 사용자: 줄이 그대로면 앞 답을 둔다): what the
+  //     worker decided for each unit of a place, also that it points at
+  //     nothing, with what it was asked about (seen: marks of the lines shown
+  //     and of the items beside them; told: the instructions it was given). A
+  //     unit whose lines did not change is not asked again (map.ts standing).
+  `CREATE TABLE map_answers (
+     source_id INTEGER NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
+     key TEXT NOT NULL,
+     by TEXT NOT NULL,
+     told TEXT NOT NULL,
+     seen TEXT NOT NULL,
+     v TEXT NOT NULL,
+     ex INTEGER NOT NULL DEFAULT 0,
+     rel TEXT NOT NULL DEFAULT '',
+     at TEXT NOT NULL DEFAULT '',
+     why TEXT NOT NULL DEFAULT '',
+     to_kind TEXT,
+     to_item TEXT,
+     to_far INTEGER NOT NULL DEFAULT 0,
+     answered_at TEXT NOT NULL,
+     PRIMARY KEY (source_id, key)
+   );`,
 ];
 
 export function openDb(file: string | null): DatabaseSync {
