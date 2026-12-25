@@ -98,6 +98,13 @@ const setting = (key) => {
   return v ?? null;
 };
 const NO_NAME = 'git has no name and email for repositories in that folder';
+const HAS_NAME = 'git has a name and email for repositories in that folder';
+const news = () => lines('news');
+const set = (sql, ...args) => {
+  const db = new DatabaseSync(join(data, 'royal.db'));
+  db.prepare(sql).run(...args);
+  db.close();
+};
 
 try {
   boot();
@@ -145,7 +152,7 @@ try {
   s = started();
   expect('after a restart: the same conversation, the same folder', `${s.resume} ${s.dir === da} ${s.env === da}`, 'true true true');
   expect('what was in it stays, and nothing is left behind', readdirSync(da).sort().join(' '), '.royal-board.json result.tsv');
-  expect('git has a name by folder: the card and the session say nothing', `${(await view(a)).folder.git} ${s.told.includes(NO_NAME)}`, 'true false');
+  expect('git has a name by folder: the card says nothing, the instructions say so', `${(await view(a)).folder.git} ${s.told.includes(NO_NAME)} ${s.told.includes(HAS_NAME)}`, 'true false true');
   expect('the name itself is kept nowhere', `${/example\.invalid/.test(setting(`board.${a}.folder`))} ${log.includes('t@example.invalid')}`, 'false false');
 
   // 3. The folder deleted by hand, and a board opened before this: the next start makes one.
@@ -234,7 +241,49 @@ try {
   await raise(a, '새 세션의 첫 말');
   expect('a new session of the same board has the same folder', `${started().resume} ${started().dir === da}`, 'false true');
 
-  // 8. The end: Royal deletes nothing in it.
+  // 8. What Royal tells a conversation that goes on (iris/chat.ts, newsFor):
+  // the agent keeps the instructions of the conversation's start, so what has
+  // changed since goes with the next message, once.
+  const told = news();
+  expect('a new conversation gets no such message', told.some((x) => x.session === `sess-${starts()[1].pid}` && x.text.includes('This conversation is one board in Royal')), false);
+  expect('git got a name: that line went along, and none that was told before', `${told.some((x) => x.text.includes(HAS_NAME) && !x.text.includes('Work in stages'))}`, 'true');
+  await quit();
+  set('DELETE FROM settings WHERE key = ?', `board.${b}.told`);
+  boot();
+  let k = news().length;
+  await raise(b, '지시를 모르는 판의 말');
+  let got = news().at(-1).text;
+  expect('a board opened before this is told all of it once', `${news().length - k} ${got.includes(`beside the work folder: ${join(place, `b${b}`)} `)} ${got.includes('Work in stages')} ${got.endsWith('The message your reply answers:\n\n')}`, '1 true true true');
+  expect('the card and the record have the person’s words only', `${(await view(b)).records.filter((r) => r.kind === 'raise').at(-1).text} | ${(await view(b)).log.filter((x) => x.me).at(-1).text.includes('[Royal]')}`, '지시를 모르는 판의 말 | false');
+  await raise(b, '바로 다음 말');
+  await again();
+  await raise(b, '다시 켠 뒤의 말');
+  expect('and not again, nor after a restart', news().length - k, 1);
+  await quit();
+  set('UPDATE boards SET name = ? WHERE id = ?', '새 이름', b);
+  boot();
+  k = news().length;
+  await raise(b, '이름이 바뀐 뒤');
+  got = news().at(-1).text;
+  expect('a new name goes along alone', `${news().length - k} ${got.includes('Royal calls this session "판 · 새 이름".')} ${got.split('\n\n').length}`, '1 true 4');
+  await quit();
+  set("DELETE FROM settings WHERE key = 'iris.told'");
+  boot();
+  k = news().length;
+  const irisDone = async () => !(await call('iris.state')).busy;
+  await call('iris.send', { text: '/usage' });
+  await until('the command answered', irisDone);
+  expect('a command goes as it is', news().length - k, 0);
+  await call('iris.send', { text: 'MD 다음 말' });
+  await until('Iris answered', irisDone);
+  expect('Iris is told too, with the message after it', `${news().length - k} ${news().at(-1).front} ${news().at(-1).text.includes('the front desk of Royal')}`, '1 true true');
+  // The earlier session takes the board back: told too, with what it missed after.
+  await call('boards.back', { id: a });
+  k = news().length;
+  await raise(a, '앞 세션으로 온 말');
+  expect('the session before, back again: told, then what it missed', `${news().length - k} ${lines('given').at(-1).text.includes('The person brought this board back to you')} ${(await reportsOf(a)).at(-1).text.includes('Royal tells')}`, '1 true false');
+
+  // 9. The end: Royal deletes nothing in it.
   writeFileSync(join(da, 'left.txt'), 'x');
   await call('boards.press', { id: a, button: 'fold' });
   expect('a board that ended keeps its folder', `${(await view(a)).folder.path} ${existsSync(join(da, 'left.txt'))}`, `~/.royal/boards/b${a} true`);

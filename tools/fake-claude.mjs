@@ -96,6 +96,9 @@ let noteMode = '';
 const usage = () => ({ input_tokens: 2, cache_creation_input_tokens: 1000, cache_read_input_tokens: size - 1002, output_tokens: 50 });
 const modelUsage = () => ({ 'test-model': { inputTokens: 2, outputTokens: 50, contextWindow: fs.existsSync(rec + '/small-window') ? 200000 : 1000000 }, 'test-helper': { inputTokens: 1, outputTokens: 1, contextWindow: 1000 } });
 const GIVEN_END = "The person's word now, which your reply answers:\\n\\n";
+// What Royal tells a conversation that goes on, when it has changed (iris/chat.ts).
+const NEWS_HEAD = '[Royal] What Royal tells this session has changed';
+const NEWS_END = 'The message your reply answers:\\n\\n';
 // Royal's MCP server, started from the config as the agent would, and one of
 // its tools called once (the tools it lists are noted in rec/tools).
 function mcpCall(name, args) {
@@ -247,6 +250,12 @@ rl.createInterface({ input: process.stdin }).on('line', async (line) => {
   const whole = (m.content.find((c) => c.type === 'text') || {}).text || '';
   const cut = whole.indexOf(NAME_ASK);
   let text = cut < 0 ? whole : whole.slice(0, cut);
+  if (text.startsWith(NEWS_HEAD)) {
+    const at = text.indexOf(NEWS_END);
+    const upto = at >= 0 ? at + NEWS_END.length : text.indexOf('\\n\\n[Royal] ', NEWS_HEAD.length) + 2;
+    fs.appendFileSync(rec + '/news', JSON.stringify({ pid: process.pid, session, front, text: text.slice(0, upto) }) + '\\n');
+    text = text.slice(upto);
+  }
   const givenEnd = text.startsWith('[Royal] ') ? text.indexOf(GIVEN_END) : -1;
   if (givenEnd >= 0) {
     fs.appendFileSync(rec + '/given', JSON.stringify({ pid: process.pid, session, text: text.slice(0, givenEnd) }) + '\\n');

@@ -47,7 +47,9 @@ function folderInstructions(folder: BoardFolder): string[] {
     `This board has a folder of its own, given to you beside the work folder: ${folder.path} (also in the variable ROYAL_BOARD_DIR). Put there what this work makes that nobody reads again: copies of repositories, git worktrees, downloads, test and conversion results, one-time scripts. Do so also when the work folder's instructions name another place, or a command that makes one, for such things: those are for sessions outside Royal. What the person reads again (records, notes) goes where the work folder's instructions keep it, not in this folder. What this work already put elsewhere stays where it is. The folders beside this one belong to other boards: leave them alone. Royal clears nothing in this folder yet.`,
     ...(folder.git === false
       ? ['git has no name and email for repositories in that folder. Before you commit in one, ask the person which name and email to use, and set them in that repository only (git config, without --global). Never commit with a name you made up, nor with the one git makes from the computer\'s name.']
-      : []),
+      : folder.git
+        ? ['git has a name and email for repositories in that folder: commit with them as they are.']
+        : []),
   ];
 }
 

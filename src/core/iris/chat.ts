@@ -13,7 +13,7 @@
 // local socket only this core and that tool know (a random token), and wait for
 // the person. Nothing of the conversation is logged.
 import { type ChildProcess, spawn } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as net from 'node:net';
 import * as os from 'node:os';
@@ -61,6 +61,19 @@ export interface Inbound {
   from: ChatFrom;
   shown: string;
 }
+
+// What Royal tells a conversation that goes on when it has changed since
+// (newsFor): Claude Code records a conversation's instructions at its start.
+// "If you pass different system prompt flag text, or none, on that later
+// launch, it takes effect once the conversation is compacted or when you start
+// a new conversation" (code.claude.com/docs/en/cli-reference, System prompt
+// flags in resumed conversations). Board 13 went on so with those of the day
+// before (12-24). Building them anew at each request (its
+// --system-prompt-snapshot off) would have the whole conversation read again,
+// uncached, when they change (prompt-caching); a message does not.
+const NEWS = '[Royal] What Royal tells this session has changed since this conversation started. What follows is from Royal, not the person. It holds from now on, and wins over what Royal told you before where the two differ; the rest still holds. Some of it you may have been told already.';
+export const NEWS_END = 'The message your reply answers:';
+const lineKey = (l: string): string => createHash('sha1').update(l).digest('hex').slice(0, 12);
 
 const LOG_MAX = 2000;
 // How long a stopped reply has to end on its own before its process ends
@@ -182,6 +195,11 @@ export class AgentChat {
   // tells whoever asked that the turn is over.
   private held = false;
   private asideDone: ((ok: boolean) => void) | null = null;
+  // Lines of Royal's instructions the running process's conversation has not
+  // been told (newsFor), and all of them once they went to it with a message:
+  // kept as told when that turn ends (settings, <key>.told).
+  private untold: string[] = [];
+  private telling: string[] | null = null;
 
   constructor(
     private readonly db: DatabaseSync,
@@ -230,7 +248,7 @@ export class AgentChat {
     else this.db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value').run(key, value);
   }
 
-  // A new name for the conversation (its board was renamed), told to the session from its next start.
+  // A new name for the conversation (its board was renamed), told to the session after its next start (newsFor).
   rename(name: string): void {
     this.who = { ...this.who, name };
   }
@@ -301,6 +319,7 @@ export class AgentChat {
     // Nothing waits when the process runs: two messages in one step stay in order (send).
     const opening = this.proc ? null : await this.ready();
     const agent = this.agent!;
+    const news = this.takeNews(msg.text, !!opening);
     this.busy = true;
     this.hushed = false;
     this.turn = { from, boards: 0 };
@@ -310,9 +329,43 @@ export class AgentChat {
       this.log.push(entry);
       this.emit(`${this.who.events}.inbound`, entry);
     } else this.log.push({ at, me: true, text: shown, images: msg.images.length });
-    this.proc!.stdin!.write(agent.chatInput!(opening ? { ...msg, text: `${opening}\n\n${msg.text}` } : msg));
+    this.proc!.stdin!.write(agent.chatInput!(opening || news ? { ...msg, text: [news, opening, msg.text].filter(Boolean).join('\n\n') } : msg));
     this.changed();
     return this.state();
+  }
+
+  // Royal's instructions as they are now, a line each, its name for the session first.
+  private instructionLines(): string[] {
+    return [`Royal calls this session "${this.who.name}".`, ...(this.who.instructions?.() ?? '').split('\n')].map((l) => l.trim()).filter(Boolean);
+  }
+
+  // Which of them a conversation that goes on has not been told: all, when
+  // that is not known (one from before Royal kept it). A line taken out since is not said.
+  private newsFor(resumed: string): string[] {
+    let told: { session?: unknown; lines?: unknown } = {};
+    try {
+      told = JSON.parse(this.get(`${this.who.key}.told`) ?? '{}') as typeof told;
+    } catch {
+      // unreadable: as if not known
+    }
+    const known = new Set(told.session === resumed && Array.isArray(told.lines) ? (told.lines as unknown[]) : []);
+    return this.instructionLines().filter((l) => !known.has(lineKey(l)));
+  }
+
+  // What goes before this message of them. A command (/compact) has to be the
+  // message's first word: the next message carries them instead.
+  private takeNews(text: string, opening: boolean): string {
+    if (!this.untold.length || text.startsWith('/')) return '';
+    const lines = this.untold;
+    this.untold = [];
+    this.telling = this.instructionLines();
+    return [NEWS, ...lines, ...(opening ? [] : [NEWS_END])].join('\n\n');
+  }
+
+  // The turn they went with is over: the conversation has them.
+  private keepTold(): void {
+    if (this.telling && this.sessionNow) this.set(`${this.who.key}.told`, JSON.stringify({ session: this.sessionNow, lines: this.telling.map(lineKey) }));
+    this.telling = null;
   }
 
   // The conversation's process, started when none runs; what goes before the
@@ -450,10 +503,14 @@ export class AgentChat {
     const chosen = front ? [] : this.chosenTools();
     const known = front ? [] : await this.knownTools(agent, folder);
     const place = (await this.who.place?.()) ?? null;
+    const resume = fresh ? undefined : (this.get(`${this.who.key}.session`) ?? undefined);
+    // A new conversation is told them at its start; one that goes on, in its next message.
+    this.untold = resume ? this.newsFor(resume) : [];
+    this.telling = resume ? null : this.instructionLines();
     const cmd = await agent.chatCommand({
       cwd: folder,
       modelArgs: launch.args,
-      resume: fresh ? undefined : (this.get(`${this.who.key}.session`) ?? undefined),
+      resume,
       compactAt: this.who.compactAt,
       dirs: place?.dirs,
       ask: { mcpConfig: this.mcpConfig, tool: `mcp__${OWN_SERVER}__ask` },
@@ -512,6 +569,7 @@ export class AgentChat {
           this.stopping = null;
           this.busy = false;
           this.turned = true;
+          this.keepTold();
           this.stopped(ev.costUsd, this.hushing);
           this.hushing = false;
           this.afterTurn();
@@ -545,7 +603,10 @@ export class AgentChat {
         if (ev.type === 'done') {
           this.busy = false;
           this.turned = true;
-          if (this.proc === p) this.keepSize();
+          if (this.proc === p) {
+            this.keepSize();
+            this.keepTold();
+          }
         }
         this.record(ev);
         this.emit(`${this.who.events}.event`, ev);
@@ -881,6 +942,8 @@ export class AgentChat {
     if (!p) return;
     this.proc = null;
     this.loaded = null;
+    this.untold = [];
+    this.telling = null;
     this.restartAfterTurn = false;
     this.pickAfterTurn = false;
     if (this.stopping) clearTimeout(this.stopping);
