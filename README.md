@@ -21,14 +21,28 @@ AI 에이전트 세션을 여러 개 띄워 일하다 보니 같은 불편이 �
 - **규칙은 프로그램이 지킨다.** 단계 순서 같은 규칙을 AI의 기억에 맡기지 않고 코드와 버튼이 지킵니다.
 - **에이전트는 바꿔 끼운다.** 앱이 위에 있고 에이전트는 부품입니다. 지금은 Claude Code를 먼저 붙였습니다. 앱은 깔려 있는 에이전트를 실행만 하고, 에이전트의 로그인 정보를 받거나 저장하지 않습니다.
 - **특정 일에 묶지 않는다.** 만든 사람은 인프라 일에 쓰지만, 누구나 자기 프로젝트에 맞춰 쓸 수 있게 만듭니다.
+- **넣기 전에 잰다.** 지도 같은 장치가 값을 하는지 같은 물음을 다시 풀려 견주고, 쓰는 동안의 숫자를 셉니다. 값을 못 하는 규칙과 장치는 줄입니다.
 
 ## 지금 되는 것
 
-- 에이전트 등록, 세션, 터미널
-- 이 컴퓨터의 레포를 찾아 등록하고, AI가 레포마다 설명을 다는 것
-- 대장 AI Iris와 이야기하는 창
-- 판(board): 일 하나에 에이전트 세션 하나, 단계와 버튼
-- 레포 사이의 연결을 읽어 만드는 지도(시험 중)
+일 맡기기
+
+- 에이전트 등록, 세션, 터미널(내 셸 탭과 판마다의 셸)
+- 대장 AI Iris와 이야기하는 창. 판에서 생긴 곁가지 일은 Iris에게 넘깁니다.
+- 판(board): 일 하나에 에이전트 세션 하나, 단계와 버튼. 판마다 자기 폴더를 받고, 길어진 판은 새 세션이 이어받습니다.
+- 슬랙 글타래에서 Iris를 불러 판 열기(선택)
+- 하루 마무리: Showdown에서 기다리는 판 가운데 고른 것을 한 번에 끝내고 쉬는 세션을 닫습니다. 다음 날 인사에서 열려 있던 판을 그 자리 그대로 엽니다.
+
+기억
+
+- 이 컴퓨터의 레포를 찾아 등록하고, AI가 레포마다 설명을 다는 것. AWS 계정은 읽기만 합니다.
+- 지도(시험 중): 레포 사이의 연결을 읽어 만들고, 선마다 근거(파일과 줄)와 확인한 날을 남깁니다.
+- 판과 Iris가 일하기 전에 지도에 묻습니다. 낱말 하나를 항목 이름, 선이 가리키는 이름, 파일 경로, 근거 줄에서 찾습니다. 지도에 없는 말은 Royal이 받아 둔 레포의 파일에서 글자 그대로 찾아 어느 레포에 적혀 있는지 알려 줍니다. 줄의 내용은 가져오지 않습니다.
+
+재기
+
+- 한 주의 숫자: 내가 판을 바로잡은 횟수, 답 하나와 판 하나가 걸린 시간, 판 하나에 내가 답한 횟수, 부름 하나가 읽은 양, 되돌린 변경
+- 같은 물음을 조건 하나만 바꿔 다시 풀려 보기(선택)
 
 아직 초기라 자주 바뀝니다. 화면은 한국어뿐이고 macOS에서만 써 봤습니다.
 
@@ -106,14 +120,28 @@ Royal turns the hand-kept status table, messages between sessions and checklists
 - **The program keeps the rules.** Rules such as the order of stages live in code and buttons, not in an AI's memory.
 - **Agents are parts.** The app sits above the agent, and agents can be swapped. Claude Code comes first. The app only runs the agent you have installed, and it does not take or store the agent's login.
 - **Not tied to one kind of work.** Its author uses it for infrastructure work, and it is built so anyone can fit it to their own project.
+- **Measure before adding.** Whether a part such as the map earns its place is checked by asking the same questions again with and without it, and by counting numbers while the app is in use. Rules and parts that do not earn it are cut.
 
 ### What works now
 
-- Registering an agent, sessions, a terminal
-- Finding the repositories on this computer, and AI-written descriptions for each
-- A window for talking with Iris, the lead AI
-- Boards: one agent session per piece of work, with stages and buttons
-- A map built by reading how repositories connect (in testing)
+Handing work over
+
+- Registering an agent, sessions, a terminal (a shell tab of your own, and one for each board)
+- A window for talking with Iris, the lead AI. A side task that comes up in a board goes to Iris.
+- Boards: one agent session per piece of work, with stages and buttons. Each board gets a folder of its own, and a board that has grown long goes on in a new session.
+- Calling Iris from a Slack thread to open a board (optional)
+- The day's end: the boards waiting at Showdown that you pick end with one press, and idle sessions close. The next day's greeting opens the boards that were open, each in its place.
+
+Memory
+
+- Finding the repositories on this computer, and AI-written descriptions for each. AWS accounts are only read.
+- The map (in testing): built by reading how repositories connect. Every line keeps its evidence (file and line) and the day it was checked.
+- Boards and Iris ask the map before they work. A word is looked for in item names, the names lines point to, file paths and evidence lines. A word the map does not have is searched for, as written, in the files of the repositories Royal holds, and the answer names the repositories that write it. What the lines say is never taken in.
+
+Measuring
+
+- The week's numbers: how often you corrected a board, how long a reply and a whole board took, how often you answered a board, how much one call to the model read, and changes taken back
+- Asking the same questions again with one thing changed (optional)
 
 It changes often. The interface is in Korean only, and it has been used only on macOS.
 
