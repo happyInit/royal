@@ -6,7 +6,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import * as readline from 'node:readline';
 import { userEnv } from '../env';
-import type { AgentPlugin, AuthStatus, BgTask, ChatControl, ChatEvent, ChatMessage, ChatOptions, ChatTools, Command, FoundTool, ModelMenu, ModelOption, ModelPick, PlanUsage, ReadOptions, SessionOptions, UsageRow, WorkOptions, WorkResult } from '../types';
+import type { AgentPlugin, AuthStatus, BgTask, ChatControl, ChatEvent, ChatMessage, ChatOptions, ChatTools, Command, FoundTool, ModelMenu, ModelOption, ModelPick, PlanUsage, ReadOptions, SessionOptions, TrialOptions, TrialResult, UsageRow, WorkOptions, WorkResult } from '../types';
 import { CliAgent, compareVersions, installScript, run, usualPlaces, VERSION_RE, type Candidate } from './common';
 
 const BIN = process.platform === 'win32' ? 'claude.exe' : 'claude';
@@ -199,6 +199,20 @@ function loadArgs(tools: ChatTools, royal: string[] = []): { args: string[]; env
 function frontArgs(royal: string[]): { args: string[]; env: Record<string, string> } {
   const allow = royal.length ? ['--allowedTools', royal.join(',')] : [];
   return { args: ['--tools', '', '--strict-mcp-config', ...allow, '--disallowedTools', OUTSIDE_TOOLS.join(','), ...ALONE], env: { ENABLE_CLAUDEAI_MCP_SERVERS: 'false' } };
+}
+
+// The file or folder a file tool was asked for, whole: Read's file, Grep's and
+// Glob's folder, and the part of a Glob pattern before its first wildcard (it
+// may lead out of the folder by itself).
+function trialPath(input: Record<string, unknown>, cwd: string): string | null {
+  const s = (k: string): string => (typeof input[k] === 'string' ? (input[k] as string) : '');
+  const home = (p: string): string => (p === '~' || p.startsWith('~/') ? path.join(os.homedir(), p.slice(1)) : p);
+  if (s('file_path')) return path.resolve(cwd, home(s('file_path')));
+  const from = path.resolve(cwd, home(s('path') || '.'));
+  // Grep's pattern is words, not a place.
+  const glob = 'output_mode' in input || 'glob' in input ? '' : s('pattern');
+  const fixed = glob.split(/[*?[{]/)[0] ?? '';
+  return /^[~/]|(^|\/)\.\.(\/|$)/.test(fixed) ? path.resolve(from, home(fixed)) : from;
 }
 
 // The model names that move to each new model, with what each is for.
@@ -482,6 +496,65 @@ export class ClaudePlugin extends CliAgent implements AgentPlugin {
       cwd: opts.cwd,
       env: q.env,
     };
+  }
+
+  // A try of a question (src/core/rerun): a reading run (readCommand) whose
+  // whole stream is told, with Royal's map tools when it has them.
+  // --max-budget-usd ends one that costs more (cli-reference, print mode).
+  async trialCommand(opts: TrialOptions): Promise<Command> {
+    const c = await this.readCommand(opts);
+    const args = [...c.args];
+    args.splice(args.indexOf('--output-format'), 2, '--output-format', 'stream-json', '--verbose');
+    if (opts.maxUsd) args.push('--max-budget-usd', String(opts.maxUsd));
+    if (opts.mcp) args.push('--mcp-config', opts.mcp.config, '--allowedTools', opts.mcp.allow.join(','), '--disallowedTools', opts.mcp.hide.join(','));
+    return { ...c, args };
+  }
+
+  // What a try did, from its stream: each call to the model has one message id
+  // over its lines; a tool's result says whether it went through.
+  readTrial(stdout: string, cwd: string, marks: string[]): TrialResult {
+    const r: TrialResult = { ok: false, text: '', error: 'no answer', costUsd: null, calls: 0, lastRead: 0, tokens: { fresh: 0, cacheWrite: 0, cacheRead: 0, out: 0 }, tools: {}, outside: [], marked: false };
+    const calls = new Set<string>();
+    const asked = new Map<string, string>();
+    // Claude Code keeps an answer too long to show in its own folder for the
+    // session's folder, and has the agent read it there: the run's own.
+    const own = path.join(os.homedir(), '.claude', 'projects', cwd.replace(/[^A-Za-z0-9]/g, '-'));
+    const inside = (p: string): boolean => [cwd, own].some((d) => p === d || p.startsWith(d + path.sep));
+    for (const line of stdout.split('\n')) {
+      let o: Record<string, unknown>;
+      try {
+        o = JSON.parse(line) as Record<string, unknown>;
+      } catch {
+        continue;
+      }
+      if (marks.some((m) => line.includes(m))) r.marked = true;
+      const msg = (o.message ?? {}) as { id?: unknown; content?: unknown };
+      const content = Array.isArray(msg.content) ? (msg.content as Record<string, unknown>[]) : [];
+      if (o.type === 'assistant') {
+        if (typeof msg.id === 'string') calls.add(msg.id);
+        const u = ((o.message as Record<string, unknown> | undefined)?.usage ?? {}) as Record<string, unknown>;
+        const read = ['input_tokens', 'cache_creation_input_tokens', 'cache_read_input_tokens'].reduce((a, k) => a + (typeof u[k] === 'number' ? (u[k] as number) : 0), 0);
+        if (read) r.lastRead = read;
+        for (const c of content) {
+          if (c.type !== 'tool_use' || typeof c.name !== 'string') continue;
+          r.tools[c.name] = (r.tools[c.name] ?? 0) + 1;
+          const at = trialPath((c.input ?? {}) as Record<string, unknown>, cwd);
+          if (at && !inside(at)) asked.set(String(c.id), at);
+        }
+      }
+      if (o.type === 'user') for (const c of content) if (c.type === 'tool_result' && c.is_error !== true && asked.has(String(c.tool_use_id))) r.outside.push(asked.get(String(c.tool_use_id))!);
+      if (o.type === 'result') {
+        const u = (o.usage ?? {}) as Record<string, unknown>;
+        const n = (k: string): number => (typeof u[k] === 'number' ? (u[k] as number) : 0);
+        r.tokens = { fresh: n('input_tokens'), cacheWrite: n('cache_creation_input_tokens'), cacheRead: n('cache_read_input_tokens'), out: n('output_tokens') };
+        r.costUsd = typeof o.total_cost_usd === 'number' ? o.total_cost_usd : null;
+        r.ok = o.is_error === false && o.subtype === 'success' && typeof o.result === 'string' && !!o.result.trim();
+        r.text = typeof o.result === 'string' ? o.result : '';
+        r.error = r.ok ? undefined : typeof o.subtype === 'string' ? o.subtype : 'failed';
+      }
+    }
+    r.calls = calls.size;
+    return r;
   }
 
   readWork(stdout: string): WorkResult {

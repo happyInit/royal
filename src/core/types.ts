@@ -124,6 +124,9 @@ export interface AgentPlugin {
   // for several turns. The plugin picks the tools, since only it knows which
   // of its tools only read. Its answer is read with readWork.
   readCommand?(opts: ReadOptions): Promise<Command>;
+  // A try of a question (src/core/rerun), and what came of it: cwd as it was given, marks that must not come up.
+  trialCommand?(opts: TrialOptions): Promise<Command>;
+  readTrial?(stdout: string, cwd: string, marks: string[]): TrialResult;
   readWork?(stdout: string): WorkResult;
   usageCommand?(cwd: string): Promise<Command>;
   readUsage?(stdout: string): PlanUsage;
@@ -308,6 +311,31 @@ export interface WorkOptions {
 export interface ReadOptions extends WorkOptions {
   // How many turns it may take to look around before it answers (1 to 50).
   maxTurns: number;
+}
+
+// One try of a question whose answer is known (src/core/rerun): a reading run
+// that may have Royal's map tools, and whose every step is kept, to see what
+// it opened. maxUsd: the most one try may cost, by the agent's own count.
+export interface TrialOptions extends ReadOptions {
+  mcp?: { config: string; allow: string[]; hide: string[] };
+  maxUsd?: number;
+}
+
+export interface TrialResult {
+  ok: boolean;
+  text: string;
+  error?: string;
+  costUsd: number | null;
+  // Calls to the model, and what they read (new, put in the cache, from the cache) and wrote.
+  calls: number;
+  // What the last call read: how big the conversation had grown.
+  lastRead: number;
+  tokens: { fresh: number; cacheWrite: number; cacheRead: number; out: number };
+  // The tools it used, by name, and the files or folders outside its own that a tool gave it.
+  tools: Record<string, number>;
+  outside: string[];
+  // Whether a mark (one kept beside the answers) came up in anything it read or wrote.
+  marked: boolean;
 }
 
 export interface WorkResult {

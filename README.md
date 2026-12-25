@@ -69,6 +69,16 @@ tools/install-local.sh
 
 Royal이 꺼져 있던 동안의 태그는 받지 못합니다. 다시 달면 됩니다.
 
+### 같은 물음을 다시 풀려 보기(선택)
+
+답을 아는 물음을 조건 하나만 바꿔 에이전트에게 다시 풀게 하고, 걸린 시간과 읽은 양을 견줍니다. 바꿀 수 있는 것은 지도(있이, 없이), 모델, 판 지시문 한 줄입니다. 에이전트는 고정한 커밋의 레포 사본을 읽기만 합니다. 채점은 사람이 합니다.
+
+```
+node dist/core/rerun.js --change map --times 2
+```
+
+이대로는 무엇을 몇 번 돌리고 얼마까지 쓸 수 있는지만 말합니다. `--go`를 더하면 돌리고, 그만큼 에이전트 사용량이 듭니다. 물음과 답은 Royal 자료 폴더의 `problems/problems.json`에 둡니다. 모양은 [src/core/rerun/problems.ts](src/core/rerun/problems.ts) 머리에 있습니다.
+
 ## 라이선스
 
 [MIT](LICENSE)
@@ -143,6 +153,16 @@ Tag `@iris` in a Slack thread, and Royal reads the thread and hands it to Iris, 
 An app made before 2026-12-25 lacks three scopes (`groups:history`, `channels:read`, `groups:read`). Public channels work as they are; add the three and install the app again for private channels and for channel names. Slack's settings in Royal show what is missing.
 
 Tags made while Royal was closed are not caught up; tag again.
+
+#### Asking the same questions again (optional)
+
+Has an agent answer questions whose answers you know, twice over with one thing changed, and compares how long it took and how much was read. What may change: the map (with, without), the model, or one line of a board's instructions. The agent only reads copies of the repositories at a fixed commit. You do the grading.
+
+```
+node dist/core/rerun.js --change map --times 2
+```
+
+As it is, this only says what it would run and the most it may cost. With `--go` it runs, and uses that much of your agent's plan. The questions and answers go in `problems/problems.json` in Royal's data folder; [src/core/rerun/problems.ts](src/core/rerun/problems.ts) begins with their shape.
 
 ### License
 

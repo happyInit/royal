@@ -59,7 +59,7 @@ interface SourceRow {
 
 // The general example bundle first, then the user's bundles in order. A later
 // bundle turns item kinds on or off and adds names and folders.
-function loadRules(files: string[]): ItemRules {
+export function loadRules(files: string[]): ItemRules {
   const rules: ItemRules = { yaml: { kubernetesObjects: false }, json: { kubernetesObjects: false }, terraform: { blocks: [] }, unreadNames: [], valuePaths: [], secretKinds: [], generatedPaths: [], secretRefKinds: [] };
   files.forEach((file, i) => {
     let r: Partial<ItemRules>;
