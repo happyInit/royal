@@ -25,13 +25,15 @@ import { DatabaseSync } from 'node:sqlite';
 import { runWith } from '../ai/describe';
 import { loadFlow } from '../boards/flow';
 import { mapToolsNoting } from '../iris/maptools';
-import { MapWork } from '../map/map';
+import type { MapReader } from '../map/agent';
+import { MapWork, TEXT_MS } from '../map/map';
 import { WorkModels } from '../models';
 import { ClaudePlugin } from '../plugins/claude';
 import { Catalog, loadRules } from '../ssot/catalog';
 import { AwsAccountSource } from '../ssot/awsaccount';
 import { RemoteRepoSource } from '../ssot/remote';
 import { RepoSource } from '../ssot/repo';
+import { TextSearch } from '../ssot/written';
 import type { AgentPlugin, Command, ModelPick, TrialResult } from '../types';
 import { type Arm, instructionsFor, readChange } from './arms';
 import { prepareFolder, type Prepared } from './folder';
@@ -86,6 +88,8 @@ const RECORDS = ['board_log', 'boards', 'handoffs', 'materials'];
 function copyData(data: string, to: string): DatabaseSync {
   const src = new DatabaseSync(path.join(data, 'royal.db'), { readOnly: true });
   try {
+    // The app, or another run that starts now, may hold the data for a moment: wait for it.
+    src.exec('PRAGMA busy_timeout = 10000');
     src.prepare('VACUUM INTO ?').run(to);
   } finally {
     src.close();
@@ -141,9 +145,9 @@ interface MapServer {
   config: string;
   close: () => void;
 }
-async function mapServer(tools: Record<string, (a: Record<string, unknown>) => string>, dir: string): Promise<MapServer> {
+async function mapServer(tools: Record<string, (a: Record<string, unknown>) => Promise<string> | string>, dir: string, n: number): Promise<MapServer> {
   // A short path: socket paths are limited in length.
-  const socket = path.join(os.tmpdir(), `royal-rerun-${process.pid}.sock`);
+  const socket = path.join(os.tmpdir(), `royal-rerun-${process.pid}-${n}.sock`);
   fs.rmSync(socket, { force: true });
   const token = randomBytes(16).toString('hex');
   const server = net.createServer((c) => {
@@ -161,13 +165,13 @@ async function mapServer(tools: Record<string, (a: Record<string, unknown>) => s
       }
       const run = m.token === token ? tools[m.call?.name ?? ''] : undefined;
       if (!run) return void c.destroy();
-      let r: { text: string } | { error: string };
-      try {
-        r = { text: run(m.call?.arguments ?? {}) };
-      } catch (e) {
-        r = { error: (e as Error).message };
-      }
-      c.end(`${JSON.stringify(r)}\n`);
+      void Promise.resolve()
+        .then(() => run(m.call?.arguments ?? {}))
+        .then(
+          (text) => ({ text }),
+          (e: unknown) => ({ error: (e as Error).message }),
+        )
+        .then((r) => c.end(`${JSON.stringify(r)}\n`));
     });
   });
   await new Promise<void>((resolve, reject) => {
@@ -175,7 +179,7 @@ async function mapServer(tools: Record<string, (a: Record<string, unknown>) => s
     server.listen(socket, resolve);
   });
   fs.chmodSync(socket, 0o600);
-  const config = path.join(dir, 'map-mcp.json');
+  const config = path.join(dir, `map-mcp-${n}.json`);
   fs.writeFileSync(
     config,
     JSON.stringify({ mcpServers: { [SERVER]: { type: 'stdio', command: process.execPath, args: [path.join(__dirname, 'ask.js')], env: { ELECTRON_RUN_AS_NODE: '1', ROYAL_ASK_SOCKET: socket, ROYAL_ASK_TOKEN: token, ROYAL_TOOLS: Object.keys(tools).join(',') } } } }),
@@ -248,14 +252,15 @@ async function main(): Promise<number> {
   // Apart from the folders the tries read, which stand beside it, never above it.
   const priv = path.join(tmp, 'private');
   fs.mkdirSync(priv, { mode: 0o700 });
-  let server: MapServer | null = null;
+  // The map's tools, one server for each question: its files are searched at its own commits.
+  const servers = new Map<string, MapServer>();
   const agent: AgentPlugin = new ClaudePlugin();
   const folders = new Map<string, { dir: string; made: Prepared }>();
   const clean = (): void => {
     for (const p of going) p.kill('SIGKILL');
     for (const f of folders.values()) agent.trialDone?.(f.dir);
-    server?.close();
-    server = null;
+    for (const s of servers.values()) s.close();
+    servers.clear();
     fs.rmSync(tmp, { recursive: true, force: true });
   };
   process.on('exit', clean);
@@ -294,7 +299,12 @@ async function main(): Promise<number> {
   if (arms.some((a) => a.map)) {
     const catalog = new Catalog(db, [new AwsAccountSource(() => undefined), new RemoteRepoSource(path.join(data, 'repos'), source), source], rulesFiles, () => undefined);
     const map = new MapWork(db, catalog, models, () => [], path.join(priv, 'map'), priv, { browse: [], sort: [] }, () => undefined, true);
-    server = await mapServer(mapToolsNoting(() => map, () => undefined), priv);
+    const texts = new TextSearch();
+    for (const p of problems) {
+      const at = folders.get(p.id)!.made;
+      const reader: MapReader = { built: () => map.built(), search: (q, names, rest) => map.search(q, names, rest), item: (id) => map.item(id), written: (q) => texts.run(at.texts(q), TEXT_MS) };
+      servers.set(p.id, await mapServer(mapToolsNoting(() => reader, () => undefined), priv, servers.size + 1));
+    }
   }
   // The commit the map last read each of these repos at (its own runs say it; the
   // catalog's version is of the list, which is read more often). Other than the
@@ -328,6 +338,7 @@ async function main(): Promise<number> {
   let stopped = '';
   const one = async (t: Try): Promise<void> => {
     const dir = folders.get(t.problem.id)!.dir;
+    const server = servers.get(t.problem.id);
     const cmd = await agent.trialCommand!({
       cwd: dir,
       modelArgs: agent.modelArgs?.(t.arm.pick) ?? [],

@@ -10,6 +10,12 @@
 // 4. It hides nothing: what it left unread on purpose and what it could not
 //    read are listed with a reason (SourcePart.state).
 
+// On how many lines of a file a word is written, and the first of them.
+export interface Written {
+  lines: number;
+  first: number;
+}
+
 export type PartState = 'parsed' | 'listed' | 'unread' | 'failed';
 
 export interface SourcePart {
@@ -105,4 +111,8 @@ export interface SourcePlugin {
   // A few parts' content at a version, for an AI to describe the place from.
   // The core asks only for parts the list did not leave unread.
   readFiles?(location: string, files: string[], at: string): Promise<Map<string, Buffer>>;
+  // The files at a version that write a word just so (case aside): on how many
+  // lines, and the first one's number. Never what the lines say: a line may
+  // hold a value. The core leaves out the parts the list left unread. Aborted, it fails.
+  findText?(location: string, word: string, at: string, stop: AbortSignal): Promise<Map<string, Written>>;
 }

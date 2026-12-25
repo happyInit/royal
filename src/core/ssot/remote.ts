@@ -10,7 +10,7 @@ import * as path from 'node:path';
 import { userEnv } from '../env';
 import { looksRemote, parseRemote, repoIdentity } from './address';
 import type { RepoSource } from './repo';
-import type { Changes, ItemRules, SourceList, SourcePlugin } from './types';
+import type { Changes, ItemRules, SourceList, SourcePlugin, Written } from './types';
 
 function git(args: string[], env: Record<string, string>, timeout: number): Promise<void> {
   return new Promise((resolve, reject) => {
@@ -91,5 +91,9 @@ export class RemoteRepoSource implements SourcePlugin {
 
   readFiles(location: string, files: string[], at: string): Promise<Map<string, Buffer>> {
     return this.folder.readFiles(this.dir(location), files, at);
+  }
+
+  findText(location: string, word: string, at: string, stop: AbortSignal): Promise<Map<string, Written>> {
+    return this.folder.findText(this.dir(location), word, at, stop);
   }
 }

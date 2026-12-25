@@ -1,13 +1,16 @@
 // What a board's agent reads when it asks the map (J-73: after the map is
 // made, the boards' agents read it; K-37 · K-39: two read-only tools on
 // Royal's own MCP server, answered by the core). map_find: a word in four
-// places, item names, the names lines point to, file paths and evidence lines.
+// places on the map, item names, the names lines point to, file paths and
+// evidence lines, and then in the text of the repos' files, by git: the map
+// keeps what its readers took for a relation, not every place a word is written.
 // map_item: one item and its lines. Every line says where the map got it, its
 // evidence (repo, file, line, the line itself) and when it was checked, and
 // what makes it weaker: a test or helper script line, a comment, a repo that
 // changed since, a name in several places. This file only words what the
 // map holds (map.ts); the tools' definitions are in tooldefs.ts, and the board
 // side serves them (mapTools as the session's own tools).
+import type { TextFound } from '../ssot/written';
 import type { MapEnd, MapFile, MapHit, MapHits, MapItem, MapLine, MapVia, RepoCount } from './map';
 import { MAP_FIND_LIMIT, MAP_FIND_REST, MAP_ITEM_LIMIT } from './tooldefs';
 
@@ -23,6 +26,8 @@ export interface MapReader {
   built(): MapBuilt;
   // names, rest: rows shown of item names, and of each other place.
   search(q: string, names: number, rest: number): MapHits;
+  // The repos whose files write the word, on the map or not.
+  written(q: string): Promise<TextFound>;
   item(id: number): MapItem;
 }
 
@@ -42,6 +47,7 @@ const limitOf = (v: unknown, l: { default: number; max: number }): number => {
   const n = Math.trunc(Number(v));
   return Number.isFinite(n) && n >= 1 ? Math.min(n, l.max) : l.default;
 };
+const stamp = (iso: string): string => `${iso.slice(0, 16).replace('T', ' ')} UTC`;
 const day = (iso: string | null): string => (iso ? iso.slice(0, 10) : '');
 const shown = (n: number, of: number): string => (n < of ? `${n} of ${of}` : `${of}`);
 
@@ -49,7 +55,7 @@ const shown = (n: number, of: number): string => (n < of ? `${n} of ${of}` : `${
 // holds now (or how many wait), and whether it runs now.
 export function stateLine(b: MapBuilt): string {
   if (!b.builtAt) return `Map: ${b.running ? 'being made now, nothing finished yet' : 'not made yet'}. An empty answer does not mean the thing is not there.`;
-  const when = `${b.builtAt.slice(0, 16).replace('T', ' ')} UTC`;
+  const when = stamp(b.builtAt);
   const waiting = b.waiting ?? 0;
   const read = waiting
     ? `${waiting} repo${waiting > 1 ? 's' : ''} not read yet at the version Royal holds now (an empty answer may only be unread)`
@@ -159,14 +165,46 @@ function fileText(f: MapFile): string {
   return bits.join(' · ');
 }
 
+// The repos whose files write the word and that no list above has: files and
+// line numbers only, no line's text (it may hold a value) and no relation.
+const missedBy = (h: MapHits, t: TextFound): TextFound['repos'] => {
+  const seen = new Set([...h.names.repos, ...h.files.repos, ...h.lineRepos].map((r) => r.where));
+  return t.repos.filter((r) => !seen.has(r.where));
+};
+function textLines(h: MapHits, t: TextFound, rest: number): string[] {
+  const out: string[] = [];
+  const many = (n: number, what: string): string => `${n} ${what}${n === 1 ? '' : 's'}`;
+  const files = t.repos.reduce((a, r) => a + r.files.length, 0);
+  const missed = missedBy(h, t);
+  const left = t.late.length + t.failed.length;
+  if (!files) out.push(!left ? `No file's text has it either (${many(t.of, 'repo')} searched).` : `No file's text has it in the ${many(t.of - left, 'repo')} searched.`);
+  else if (!missed.length) out.push(`Written in the files of ${many(t.repos.length, 'repo')} (${many(files, 'file')}): every one of them is in a list above.`);
+  else {
+    // One file of each repo, a hand-written one first, for as many repos as rows are shown.
+    const first = missed.slice(0, rest).map((r) => {
+      const f = r.files.find((x) => !x.generated) ?? r.files[0]!;
+      return `- ${r.where}: ${f.part}:${f.first}${f.generated ? ' · a file a tool made from another' : ''}`;
+    });
+    out.push(
+      `Written in the files of ${many(t.repos.length, 'repo')} (${many(files, 'file')}). ${missed.length === t.repos.length ? 'None of them is' : `${missed.length} of them ${missed.length === 1 ? 'is' : 'are'} not`} in a list above: found in the files' text, so what the word does there is not known until you read it (${shown(first.length, missed.length)}):`,
+      ...first,
+    );
+    if (missed.length > first.length) out.push(`All of these repos, with how many files (${missed.length}): ${missed.map((r) => `${r.where} ${r.files.length}`).join(' · ')}`);
+  }
+  // The map's lines have a day of their own each: the two may be of different times.
+  if (t.oldest) out.push(`These files are as Royal last took them (the oldest ${stamp(t.oldest)}); a line of the map is from the day it was checked.`);
+  if (t.late.length) out.push(`The search of the files ran out of time, so this is not all of them. Ask with a longer word, or search these yourself: ${t.late.join(' · ')} (${t.late.length} of ${many(t.of, 'repo')} not searched).`);
+  if (t.failed.length) out.push(`This may not be all of them: the files of ${t.failed.join(' · ')} could not be searched (${t.failed.length} of ${many(t.of, 'repo')}).`);
+  return out;
+}
+
 // map_find's answer.
-export function describeFound(q: string, h: MapHits, b: MapBuilt): string {
+export function describeFound(q: string, h: MapHits, t: TextFound, b: MapBuilt, rest: number = MAP_FIND_REST.default): string {
   const out = [stateLine(b)];
   const lines = h.ends.total + h.quotes.total;
+  const unread = 'Files Royal leaves unread (they may hold values) are not searched, nor repos it does not hold.';
   if (!h.names.total && !h.files.total && !lines) {
-    out.push(
-      `Nothing on the map has "${q}": no item's name, no name a line points to, no file's path, no evidence line. The map does not hold the whole text of the files: search the repos' files before you say it is not there, or try another part of the name.`,
-    );
+    out.push(`Nothing on the map has "${q}": no item's name, no name a line points to, no file's path, no evidence line.`, ...textLines(h, t, rest), unread);
     return out.join('\n');
   }
   const origins = new Set<string>();
@@ -193,9 +231,10 @@ export function describeFound(q: string, h: MapHits, b: MapBuilt): string {
   });
   if (lines > h.ends.rows.length + h.quotes.rows.length) out.push(repoLine(`Every repo with a line of either kind, ${lines} lines in all`, h.lineRepos));
   if (empty.length) out.push(`Nothing in: ${empty.join('; ')}.`);
+  out.push(...textLines(h, t, rest));
   out.push(...originsSaid(origins));
   if (h.names.total || lines || h.files.rows.some((f) => f.itemCount)) out.push('Read an item with map_item {"id": <its number>}: it has more than these counts, such as the lines through shared packages and the deploy documents.');
-  out.push("For every place a word is written, search the repos' files: the map does not hold their whole text.");
+  out.push(unread);
   return out.join('\n');
 }
 
@@ -249,10 +288,13 @@ export function describeItem(c: MapItem, b: MapBuilt, limit = MAP_ITEM_LIMIT.def
   return out.join('\n');
 }
 
-export function findText(map: MapReader, args: Record<string, unknown>): string {
-  const q = typeof args.query === 'string' ? args.query.trim().slice(0, 200) : '';
+export async function findText(map: MapReader, args: Record<string, unknown>): Promise<string> {
+  // One line of text: a line break would be two words to look for, and git takes no NUL.
+  const q = typeof args.query === 'string' ? args.query.replace(/[\0\r\n]+/g, ' ').trim().slice(0, 200) : '';
   if (q.length < 2) return 'Give at least two characters of a name, as {"query": "ledger"}.';
-  return describeFound(q, map.search(q, limitOf(args.limit, MAP_FIND_LIMIT), limitOf(args.limit, MAP_FIND_REST)), map.built());
+  const rest = limitOf(args.limit, MAP_FIND_REST);
+  const h = map.search(q, limitOf(args.limit, MAP_FIND_LIMIT), rest);
+  return describeFound(q, h, await map.written(q), map.built(), rest);
 }
 
 export function itemText(map: MapReader, args: Record<string, unknown>): string {
@@ -271,6 +313,6 @@ export function itemText(map: MapReader, args: Record<string, unknown>): string 
 }
 
 // The tools as a session's own (the core answers each call with text).
-export function mapTools(map: () => MapReader): Record<string, (args: Record<string, unknown>) => string> {
+export function mapTools(map: () => MapReader): Record<string, (args: Record<string, unknown>) => Promise<string> | string> {
   return { map_find: (a) => findText(map(), a), map_item: (a) => itemText(map(), a) };
 }

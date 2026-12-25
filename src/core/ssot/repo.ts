@@ -11,7 +11,7 @@ import * as path from 'node:path';
 import { userEnv } from '../env';
 import { localPath, looksRemote, repoIdentity } from './address';
 import { READABLE, readItems } from './formats';
-import type { Changes, ItemRules, SourceItem, SourceList, SourcePart, SourcePlugin } from './types';
+import type { Changes, ItemRules, SourceItem, SourceList, SourcePart, SourcePlugin, Written } from './types';
 
 type Env = Record<string, string>;
 
@@ -90,6 +90,47 @@ function readBlobs(dir: string, oids: string[], env: Env): Promise<Map<string, B
   });
 }
 
+// Where a word is written at a version, by git itself. -o has git print the
+// word it found, not the line it is on, so what else the line says never
+// reaches Royal. The person's own git settings for grep are put aside, and a
+// copy that lacks a file fails here rather than fetch it. Two threads: many
+// repos are searched side by side, and more were no faster.
+function grep(dir: string, word: string, at: string, env: Env, stop: AbortSignal): Promise<Map<string, Written>> {
+  return new Promise((resolve, reject) => {
+    const args = ['-C', dir, '-c', 'submodule.recurse=false', '-c', 'grep.fullName=true', '-c', 'grep.threads=2', 'grep', '-n', '-o', '-z', '-I', '-i', '-F', '--no-color', '--no-column', '--no-textconv', '-e', word, at, '--'];
+    const p = spawn('git', args, { env: { ...env, GIT_NO_LAZY_FETCH: '1' }, stdio: ['ignore', 'pipe', 'ignore'], signal: stop });
+    const found = new Map<string, Written>();
+    const head = `${at}:`;
+    let rest: Buffer = Buffer.alloc(0);
+    let file = '';
+    let last = 0;
+    // One record: <version>:<file> NUL <line> NUL <the word> newline. A line with the word twice is two records.
+    p.stdout.on('data', (d: Buffer) => {
+      const buf = rest.length ? Buffer.concat([rest, d]) : d;
+      let i = 0;
+      for (;;) {
+        const a = buf.indexOf(0, i);
+        const b = a === -1 ? -1 : buf.indexOf(0, a + 1);
+        const c = b === -1 ? -1 : buf.indexOf(10, b + 1);
+        if (c === -1) break;
+        const name = buf.toString('utf8', i, a);
+        const part = name.startsWith(head) ? name.slice(head.length) : name;
+        const line = Number(buf.toString('latin1', a + 1, b));
+        const w = found.get(part);
+        if (!w) found.set(part, { lines: 1, first: line });
+        else if (part !== file || line !== last) w.lines++;
+        file = part;
+        last = line;
+        i = c + 1;
+      }
+      rest = buf.subarray(i);
+    });
+    p.on('error', reject);
+    // 1: the word is nowhere.
+    p.on('close', (code) => (code === 0 || code === 1 ? resolve(found) : reject(new Error(`git grep ended with ${code}`))));
+  });
+}
+
 export class RepoSource implements SourcePlugin {
   readonly kind = 'repo';
   readonly label = '레포 폴더';
@@ -115,6 +156,10 @@ export class RepoSource implements SourcePlugin {
       if (b) out.set(file, b);
     }
     return out;
+  }
+
+  async findText(location: string, word: string, at: string, stop: AbortSignal): Promise<Map<string, Written>> {
+    return grep(location, word, at, await userEnv(), stop);
   }
 
   claims(address: string): boolean {

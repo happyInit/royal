@@ -27,6 +27,7 @@ import { net } from '../ai/net';
 import { inTx } from '../db';
 import type { WorkModels } from '../models';
 import type { Catalog } from '../ssot/catalog';
+import type { TextFound } from '../ssot/written';
 import type { AgentPlugin, Command, WorkResult } from '../types';
 import { Follow } from './follow';
 import * as P from './prep';
@@ -215,6 +216,8 @@ const PATHS = 'map.paths';
 const FIRST_FAILS = 3;
 const USAGE_EVERY = 10;
 const LIST_MAX = 200;
+// How long map_find searches the repos' files for a word (150 repos take about a second).
+export const TEXT_MS = 5_000;
 // Items named beside a file found by its path.
 const FILE_ITEMS = 3;
 // A word as a LIKE pattern: anywhere in the text, its own % and _ as they are.
@@ -1340,6 +1343,13 @@ export class MapWork {
       quotes,
       lineRepos: [...all].map(([where, n]) => ({ where, n })).sort((a, b) => b.n - a.n || (a.where < b.where ? -1 : 1)),
     };
+  }
+
+  // The repos that write the word in their files, found by git and not by the
+  // map (12-25: of the repos that write a host's name in a settings file, the
+  // map's lines had 17%: it keeps what its readers took for a relation).
+  written(q: string): Promise<TextFound> {
+    return this.catalog.findText(q.trim(), TEXT_MS);
   }
 
   // One item: what it leans on and what leans on it, each line with its

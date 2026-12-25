@@ -374,7 +374,7 @@ try {
   const A = require(join(root, 'agent.cjs'));
   const { MAP_TOOLS } = require(join(root, 'tooldefs.cjs'));
   expect('two map tools, find a word and read one item', MAP_TOOLS.map((t) => `${t.name}:${t.inputSchema.required.join(',')}`), ['map_find:query', 'map_item:id']);
-  expect('find says the four places it looks in, and what it does not search', ['the names of items', "the names the map's lines point to", "the paths of the repos' files", 'the evidence lines', 'the whole text of the files are not searched', 'every repo it is in'].every((w) => MAP_TOOLS[0].description.includes(w)), true);
+  expect('find says the places it looks in, the files too, and what it does not search', ['the names of items', "the names the map's lines point to", "the paths of the repos' files", 'the evidence lines', 'every repo it is in', 'Then it searches the text of the files in every repo Royal holds', 'by file and line number only', 'Files Royal leaves unread'].every((w) => MAP_TOOLS[0].description.includes(w)), true);
   expect('item says what each of the six origins means, and the marks', ['file (', 'doc (', 'ai (', 'shape (', 'path (', 'program (', "'test or helper script'", "'repo changed since'", "'Lines that only name it'", 'through shared packages'].every((w) => MAP_TOOLS[1].description.includes(w)), true);
   const svcDoc = (name) => `apiVersion: v1\nkind: Service\nmetadata:\n  name: ${name}\nspec:\n  ports:\n    - port: 8080\n`;
   writeFileSync(join(ops, 'apps/seed.yaml'), svcDoc('seed-api'));
@@ -465,13 +465,46 @@ try {
     if (k === 5) fileOf(src, 'config/closed-values.yaml', 'unread');
   });
   fileOf(source('made-up account', 'aws'), 'release-train.yaml', 'parsed');
+  // Repos whose files write a host the map knows nothing of (12-25: a host's
+  // name in a settings file is on the map only when a reader took it for a
+  // relation). Real git repos; the made-up ones above have no copy to search.
+  bundle('src/core/ssot/catalog.ts', join(root, 'catalog.cjs'));
+  bundle('src/core/ssot/repo.ts', join(root, 'repo.cjs'));
+  const { Catalog } = require(join(root, 'catalog.cjs'));
+  const { RepoSource } = require(join(root, 'repo.cjs'));
+  bundle('src/core/ssot/written.ts', join(root, 'written.cjs'));
+  const { TextSearch } = require(join(root, 'written.cjs'));
+  const QUIET = 'quiet.internal.example.invalid';
+  const held = (name, files, states = {}) => {
+    const dir = repo(name, files);
+    const src = Number(db.prepare("INSERT INTO sources (kind, location, name, added_at, read_at, version) VALUES ('repo', ?, ?, ?, ?, ?)").run(dir, name, now, name === 'texts-b' ? '2025-12-31T23:59:58.000Z' : now, execFileSync('git', ['-C', dir, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim()).lastInsertRowid);
+    for (const f of Object.keys(files)) db.prepare('INSERT INTO parts (source_id, part, state, reason, generated) VALUES (?, ?, ?, ?, ?)').run(src, f, states[f]?.[0] ?? 'listed', states[f]?.[1] ?? null, f.startsWith('a-made/') ? 1 : 0);
+    return dir;
+  };
+  held('texts-a', {
+    'a-made/out.yaml': `host: ${QUIET}\n`,
+    'conf/app.conf': `# upstream\n\nhost = ${QUIET} alias ${QUIET} password=${SECRETMARK}\nback = ${QUIET}\n`,
+    'conf/closed.tfvars': `host = "${QUIET}"\n`,
+  }, { 'conf/closed.tfvars': ['unread', 'value file'] });
+  const textsB = held('texts-b', { '한글 이름.md': `Calls ${QUIET.toUpperCase()}.\n` });
+  // Not committed, and committed after the version Royal holds.
+  writeFileSync(join(textsB, 'later.md'), QUIET);
+  writeFileSync(join(textsB, '한글 이름.md'), `One line more.\nCalls ${QUIET}.\n`);
+  git(textsB, 'add', '-A');
+  git(textsB, 'commit', '-q', '-m', 'later');
+  writeFileSync(join(textsB, 'draft.md'), QUIET);
+  held('texts-c', { 'closed.env': `HOST=${QUIET}\n` }, { 'closed.env': ['unread', 'value file'] });
+  held('texts-d', { 'near.txt': 'quietXinternalXexample.invalid\n' });
+  const catalogWith = (plugins) => Object.assign(Object.create(Catalog.prototype), { db, plugins: new Map(plugins), texts: new TextSearch() });
+  const cat = catalogWith([['repo', new RepoSource()]]);
   const mw = Object.create(MapWork.prototype);
   Object.defineProperty(mw, 'db', { value: db });
-  const reader = { built: () => built2, search: (q, n, m) => mw.search(q, n, m), item: (id) => { if (id === payFound[0].id) return later; if (id === sharedItem) return mw.item(id); throw new Error(`no item ${id}`); } };
+  Object.defineProperty(mw, 'catalog', { value: cat });
+  const reader = { built: () => built2, search: (q, n, m) => mw.search(q, n, m), written: (q) => mw.written(q), item: (id) => { if (id === payFound[0].id) return later; if (id === sharedItem) return mw.item(id); throw new Error(`no item ${id}`); } };
   const tools = A.mapTools(() => reader);
-  expect('map_find lists what it found, and with a shorter list the repos of all of it', `${tools.map_find({ query: 'payments-api' }).includes(`#${payFound[0].id} Service payments-api [gitops: apps/payments.yaml]`)} ${/All of these items by repo \(2 repos\): gitops 1 · gitops-staging 1$/m.test(tools.map_find({ query: 'payments-api', limit: 1 }))}`, 'true true');
+  expect('map_find lists what it found, and with a shorter list the repos of all of it', `${(await tools.map_find({ query: 'payments-api' })).includes(`#${payFound[0].id} Service payments-api [gitops: apps/payments.yaml]`)} ${/All of these items by repo \(2 repos\): gitops 1 · gitops-staging 1$/m.test((await tools.map_find({ query: 'payments-api', limit: 1 })))}`, 'true true');
   expect('the items it finds by name are those the screen finds, in that order', JSON.stringify(mw.search('payments', 20, 5).names.rows), JSON.stringify(mw.find('payments', 20)));
-  const train = tools.map_find({ query: 'release-train.yaml' });
+  const train = (await tools.map_find({ query: 'release-train.yaml' }));
   const rowsAfter = (text, title) => { const ls = text.split('\n'); const i = ls.findIndex((l) => l.startsWith(title)); const out = []; for (let j = i + 1; i >= 0 && j < ls.length && ls[j].startsWith('- '); j++) out.push(ls[j]); return out; };
   const byEnd = rowsAfter(train, 'Lines that point to a name that holds it (3 of 20):');
   const byQuote = rowsAfter(train, 'Lines found by their evidence only');
@@ -479,24 +512,51 @@ try {
   expect('a line whose end has another name is found by its evidence, with the name the map wrote', `${train.includes('(3 of 11):')} ${byQuote.length} ${byQuote.every((l) => l.includes(`→ #${sharedItem} Repository shared-ci · calls`) && l.includes(`"${USES}"`))}`, 'true 3 true');
   const everyRepo = /^Every repo with a line of either kind, 31 lines in all \(30 repos\): (.*)$/m.exec(train)?.[1].split(' · ') ?? [];
   expect('every repo with a line is in the answer, a line counted once', `${everyRepo[0]} ${callers.filter((c) => !everyRepo.some((e) => e.replace(/ \d+$/, '') === c)).length} ${everyRepo.length}`, 'caller-02 2 0 30');
-  expect('a helper script line comes after the running ones, and says so when shown', `${byEnd.some((l) => l.includes('Repository caller-01 '))} ${rowsAfter(tools.map_find({ query: 'release-train.yaml', limit: 20 }), 'Lines that point to a name').at(-1)?.includes('Repository caller-01 ')} ${/Repository caller-01 .*marks: test or helper script/.test(tools.map_find({ query: 'release-train.yaml', limit: 20 }))}`, 'false true true');
+  expect('a helper script line comes after the running ones, and says so when shown', `${byEnd.some((l) => l.includes('Repository caller-01 '))} ${rowsAfter((await tools.map_find({ query: 'release-train.yaml', limit: 20 })), 'Lines that point to a name').at(-1)?.includes('Repository caller-01 ')} ${/Repository caller-01 .*marks: test or helper script/.test((await tools.map_find({ query: 'release-train.yaml', limit: 20 })))}`, 'false true true');
   expect('the file itself is listed, said to be no item; a part of an account is no file', `${rowsAfter(train, 'Files whose path holds it (1):').join()} ${train.includes('What leans on a file that is not an item is not known, except where a line here writes its name.')}`, '- shared-ci: flows/release-train.yaml · not an item of the map true');
-  expect('a file that defines items gives their numbers', rowsAfter(tools.map_find({ query: 'apps/payments.yaml' }), 'Files whose path holds it').some((l) => l.includes(`defines #${payFound[0].id} Service payments-api`)), true);
-  expect('a file Royal does not read says so', rowsAfter(tools.map_find({ query: 'closed-values' }), 'Files whose path holds it').join(), '- caller-06: config/closed-values.yaml · Royal does not read this file · not an item of the map');
-  const host = tools.map_find({ query: 'ledger.internal.example' });
+  expect('a file that defines items gives their numbers', rowsAfter((await tools.map_find({ query: 'apps/payments.yaml' })), 'Files whose path holds it').some((l) => l.includes(`defines #${payFound[0].id} Service payments-api`)), true);
+  expect('a file Royal does not read says so', rowsAfter((await tools.map_find({ query: 'closed-values' })), 'Files whose path holds it').join(), '- caller-06: config/closed-values.yaml · Royal does not read this file · not an item of the map');
+  const host = (await tools.map_find({ query: 'ledger.internal.example' }));
   expect('a host no item has is found where a line points to it, with its evidence', rowsAfter(host, 'Lines that point to a name').map((l) => `${l.includes('Repository caller-03 ')} ${l.includes("'http://ledger.internal.example.invalid' (the map tied it to no item)")} ${l.includes('evidence src/host.ts:7 ')} ${l.includes('checked 2026-01-02')}`), ['true true true true']);
   expect('a list shown whole has no list of repos; the places with nothing are named', `${host.includes('Every repo with a line')} ${host.includes('Nothing in: item names; file paths; evidence lines of other ends.')}`, 'false true');
   expect('% and _ are taken as they are', [mw.search('rate_', 20, 5).ends.total, mw.search('100%', 20, 5).ends.total], [1, 1]);
-  const nothing = tools.map_find({ query: 'nothing-like-it' });
-  expect('an empty find says where it looked, and to search the files before saying it is not there', `${nothing.includes('Nothing on the map has "nothing-like-it": no item\'s name, no name a line points to, no file\'s path, no evidence line.')} ${nothing.includes("search the repos' files before you say it is not there")} ${nothing.split('\n').length}`, 'true true 2');
+  const nothing = (await tools.map_find({ query: 'nothing-like-it' }));
+  expect('an empty find says where it looked, the files too', `${nothing.includes('Nothing on the map has "nothing-like-it": no item\'s name, no name a line points to, no file\'s path, no evidence line.')} ${/^No file's text has it either \(\d+ repos searched\)\.$/m.test(nothing)} ${nothing.split('\n').length}`, 'true true 5');
   const asked = [];
   const noting = mapToolsNoting(() => reader, (a) => asked.push(a));
-  for (const q of ['release-train.yaml', 'nothing-like-it', 'p']) noting.map_find({ query: q });
-  expect('each question is noted with how much each place held; empty only when none did', asked.map((a) => `${a.empty} ${Object.values(a.by).join(',')}`), ['false 0,20,1,11', 'true 0,0,0,0', 'true 0,0,0,0']);
+  for (const q of ['release-train.yaml', 'nothing-like-it', 'p', QUIET]) await noting.map_find({ query: q });
+  expect('each question is noted with how much each place held; empty only when none did', asked.map((a) => `${a.empty} ${Object.values(a.by).join(',')}`), ['false 0,20,1,11,0', 'true 0,0,0,0,0', 'true 0,0,0,0,0', 'false 0,0,0,0,2']);
+  // The text of the files.
+  const quiet = await tools.map_find({ query: QUIET });
+  expect('a word only the files write: the repos, a hand-written file of each with its first line, case aside', quiet.split('\n').filter((l) => l.startsWith('- ')), ['- texts-a: conf/app.conf:3', '- texts-b: 한글 이름.md:1']);
+  expect('how many repos and files write it: not the unread ones, not another commit, not the folder, nor a dot read as any letter', /^Written in the files of 2 repos \(3 files\)\. None of them is in a list above: /m.test(quiet), true);
+  expect('and never what the line says', `${quiet.includes(SECRETMARK)} ${quiet.includes('alias')}`, 'false false');
+  expect('the lines of each file are counted once each', JSON.stringify((await cat.findText(QUIET, 5000)).repos[0].files.map((f) => [f.part, f.lines, f.first])), JSON.stringify([['a-made/out.yaml', 1, 1], ['conf/app.conf', 2, 3]]));
+  expect('when the files were taken is said, the copy taken longest ago', quiet.includes('These files are as Royal last took them (the oldest 2025-12-31 23:59 UTC); a line of the map is from the day it was checked.'), true);
+  const known = await tools.map_find({ query: 'payments-api' });
+  expect('when a list above has every repo that writes it, that is said', /^Written in the files of \d+ repos \(\d+ files\): every one of them is in a list above\.$/m.test(known), true);
+  expect('a word that looks like an option, or has a line break, is a word', `${(await tools.map_find({ query: '--output=x' })).includes("No file's text has it either")} ${(await tools.map_find({ query: `${QUIET}\nCalls` })).includes("No file's text has it either")}`, 'true true');
+  const cannot = await catalogWith([['remote', { findText: () => Promise.reject(new Error('no copy')) }], ['repo', new RepoSource()]]).findText(QUIET, 5000);
+  expect('a repo that cannot be searched is named, the others are searched', `${cannot.failed.length} ${cannot.late.length} ${cannot.repos.map((x) => x.where)}`, '31 0 texts-a,texts-b');
+  let busy = 0;
+  let most = 0;
+  const slow = { findText: async (l, w, v, stop) => { most = Math.max(most, ++busy); await new Promise((go) => { const t = setTimeout(go, w === 'never' ? 60_000 : 20); stop.addEventListener('abort', () => { clearTimeout(t); go(); }); }); busy--; if (stop.aborted) throw new Error('stopped'); return new Map(); } };
+  const slowly = catalogWith([['remote', slow]]);
+  const both = await Promise.all([slowly.findText('one', 5000), slowly.findText('two', 5000)]);
+  expect('eight repos at a time, two questions together too', `${most} ${both.map((x) => x.of - x.late.length - x.failed.length)}`, '8 31,31');
+  const t0 = Date.now();
+  const late = await slowly.findText('never', 200);
+  expect('a search that takes too long stops, and names what it did not search', `${late.late.length} ${late.failed.length} ${late.late.includes('caller-30')} ${Date.now() - t0 < 2000} ${busy}`, '31 0 true true 0');
+  most = 0;
+  expect('and the next question is searched again, eight at a time as before', `${(await slowly.findText('one', 5000)).late.length} ${most}`, '0 8');
+  const said = (t) => A.describeFound('w', mw.search('no-such-word', 20, 3), t, built2);
+  expect('an answer that is not whole says so, with the repos left', `${said({ repos: [], of: 9, late: ['x-1', 'x-2'], failed: ['x-3'], oldest: null }).includes("No file's text has it in the 6 repos searched.")} ${said({ repos: [], of: 9, late: ['x-1', 'x-2'], failed: [], oldest: null }).includes('search these yourself: x-1 · x-2 (2 of 9 repos not searched)')} ${said({ repos: [], of: 9, late: [], failed: ['x-3'], oldest: null }).includes('the files of x-3 could not be searched (1 of 9 repos)')}`, 'true true true');
+  const wide = said({ repos: Array.from({ length: 12 }, (_, k) => ({ where: `w-${k}`, files: [{ part: 'a', generated: false, lines: 1, first: 1 }] })), of: 12, late: [], failed: [], oldest: null });
+  expect('more repos than rows: all of them are named', `${wide.includes('(3 of 12):')} ${/^All of these repos, with how many files \(12\): (.*)$/m.exec(wide)?.[1].split(' · ').length}`, 'true 12');
   const sharedCard = tools.map_item({ id: sharedItem });
   expect('an item with more lines than shown ends them with every repo they are in', `${sharedCard.includes('What leans on it (30 of 31):')} ${callers.every((c) => /^All 31 of these lines by repo \(30 repos\): (.*)$/m.exec(sharedCard)?.[1].split(' · ').some((e) => e.replace(/ \d+$/, '') === c))} ${tools.map_item({ id: sharedItem, limit: 40 }).includes('of these lines by repo')}`, 'true true false');
   db.close();
-  expect('a find of one letter asks for more', tools.map_find({ query: 'p' }), 'Give at least two characters of a name, as {"query": "ledger"}.');
+  expect('a find of one letter asks for more', (await tools.map_find({ query: 'p' })), 'Give at least two characters of a name, as {"query": "ledger"}.');
   expect('an item that is gone says to find it again', tools.map_item({ id: 999999 }).startsWith('No item #999999: Royal has read its records again since, and that number is gone. Find it again with map_find.'), true);
   let thrown = '';
   try {

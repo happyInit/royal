@@ -69,6 +69,8 @@ const mcp = (name, args) => new Promise((resolve) => {
 (async () => {
   let map = null;
   if (flag('--mcp-config')) { map = await mcp('map_find', { query: 'alpha' }); use('mcp__royal__map_find', { query: 'alpha' }, map); }
+  const ask = (/ASKMAP (\\S+)/.exec(q) || [])[1];
+  const asked = ask && flag('--mcp-config') ? await mcp('map_find', { query: ask }) : null;
   const own = path.join(require('os').homedir(), '.claude', 'projects', process.cwd().replace(/[^A-Za-z0-9]/g, '-'));
   fs.mkdirSync(own, { recursive: true });
   if (q.includes('KEEPS')) fs.writeFileSync(own + '/kept', 'x');
@@ -82,7 +84,7 @@ const mcp = (name, args) => new Promise((resolve) => {
   if (q.includes('LEAK')) use('Grep', { pattern: 'x', output_mode: 'content' }, 'found ' + fs.readFileSync(rec + '/mark', 'utf8'));
   if (q.includes('SLOW')) { fs.appendFileSync(rec + '/slow', process.pid + '\\n'); await new Promise((r) => setTimeout(r, 60000)); }
   await new Promise((r) => setTimeout(r, 150));
-  fs.appendFileSync(rec + '/tries', JSON.stringify({ args: a, cwd: process.cwd(), input: q, files: walk(process.cwd()), map, tables, started, ended: Date.now(), env: Object.keys(process.env).filter((k) => /ROYAL|CLAUDE/.test(k)) }) + '\\n');
+  fs.appendFileSync(rec + '/tries', JSON.stringify({ args: a, cwd: process.cwd(), input: q, files: walk(process.cwd()), map, asked, tables, started, ended: Date.now(), env: Object.keys(process.env).filter((k) => /ROYAL|CLAUDE/.test(k)) }) + '\\n');
   if (q.includes('NOANSWER')) return out({ type: 'result', subtype: 'error_max_budget_usd', is_error: true, total_cost_usd: 0.4, usage: { input_tokens: 1 } });
   const cost = Number((/COST ([0-9.]+)/.exec(q) || [])[1] || 0.1);
   out({ type: 'result', subtype: 'success', is_error: false, result: 'ANSWER ' + (map ? 'with' : 'without') + ' to ' + q.slice(0, 30).trim() + (map ? ' · Royal 지도로만 봄. map_find도 씀. 바꾸지도 않음' : ''), total_cost_usd: cost, usage: { input_tokens: 10, cache_creation_input_tokens: 200, cache_read_input_tokens: 3000, output_tokens: 40 } });
@@ -116,7 +118,7 @@ const fixed = commit(
   'move alpha by hand\n\nA merge does not change the cluster: a person applies it.\n\nCo-authored-by: x <x@example.invalid>',
 );
 rmSync(join(alpha, 'why.md'));
-commit(alpha, { 'late.md': 'after the fixed commit\n' }, 'late\n\nThis came after the fixed commit.');
+const late = commit(alpha, { 'late.md': 'after the fixed commit\n' }, 'late\n\nThis came after the fixed commit.');
 const b1 = commit(beta, { 'main.go': 'package main\n' }, 'beta\n\nbeta says why');
 
 // ---- The app's data: made by the core itself, then a small map and a board's record.
@@ -297,6 +299,31 @@ try {
   t = tries();
   const [l1, l2] = t.map((x) => told(x).split('\n')).sort((x, y) => y.length - x.length);
   expect('one line of the instructions left out, the rest the same', `${l1.length - l2.length} ${l1.filter((l) => !l2.includes(l)).map((l) => l.slice(0, 31)).join('|')}`, '1 When the work changes something');
+
+  // The map's search of the files reads each question's own commits, and no file the folder leaves out.
+  fresh();
+  const at = (id, words, c) => q(id, words, { repos: [{ name: 'alpha', from: alpha, commit: c }] });
+  write({ mark, problems: [at('w1', 'ASKMAP after', fixed), at('w2', 'ASKMAP after', late), at('w3', 'ASKMAP not-real-token', fixed)] });
+  await run(['--change', 'map', '--times', '1', '--go']);
+  t = tries();
+  const asked = (words, c) => t.filter((x) => x.asked && x.input.includes(words) && x.files.includes('alpha/late.md') === c).map((x) => x.asked);
+  expect('a word written after the fixed commit is not found at it', asked('ASKMAP after', false).map((a) => a.includes("No file's text has it either (1 repo searched).")).join(), 'true');
+  expect('and is at a later one, in the same run', asked('ASKMAP after', true).map((a) => a.includes('- alpha: late.md:1')).join(), 'true');
+  expect('a value file is not searched', asked('not-real-token', false).map((a) => a.includes("No file's text has it either (1 repo searched).")).join(), 'true');
+  expect('no day the files were taken: they are at fixed commits', t.filter((x) => x.asked).every((x) => !x.asked.includes('last took them')), true);
+  expect('no socket is left behind', readdirSync(tmp).filter((f) => f.endsWith('.sock')).join(), '');
+  write(one);
+
+  // The app holds its data for a moment: a run waits for it.
+  const hold = new DatabaseSync(join(data, 'royal.db'));
+  hold.exec('PRAGMA locking_mode = EXCLUSIVE');
+  hold.exec("BEGIN IMMEDIATE; UPDATE settings SET value = value WHERE key = 'iris.pick'");
+  const held = run(['--change', 'map', '--times', '1']);
+  await wait(1500);
+  hold.exec('COMMIT');
+  hold.close();
+  const waited = await held;
+  expect('data held for a moment: the run waits, and goes on', `${waited.code} ${waited.out.includes('locked')}`, '0 false');
 
   // Runs that start in the same second keep their results apart.
   const had = new Set(readdirSync(runsDir));

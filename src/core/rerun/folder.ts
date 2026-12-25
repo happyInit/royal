@@ -11,6 +11,7 @@ import { prepare, type ItemRow, type PartRow } from '../map/prep';
 import { looksRemote } from '../ssot/address';
 import type { RepoSource } from '../ssot/repo';
 import type { ItemRules } from '../ssot/types';
+import type { TextPlace } from '../ssot/written';
 import type { ProblemRepo } from './problems';
 
 export const COMMITS_FILE = 'COMMIT-MESSAGES.txt';
@@ -69,10 +70,14 @@ async function commitMessages(dir: string, commit: string): Promise<{ text: stri
 
 export interface Prepared {
   repos: { name: string; commit: string; files: number; unread: number; masked: number; commits: number }[];
+  // The same repos for map_find's search of the files, at the same commits:
+  // the answer is the same another day, and says no more than the folder holds.
+  texts: (word: string) => TextPlace[];
 }
 
 export async function prepareFolder(dir: string, repos: ProblemRepo[], source: RepoSource, rules: ItemRules, copies: string): Promise<Prepared> {
   const done: Prepared['repos'] = [];
+  const texts: { name: string; dir: string; commit: string; parts: ReturnType<TextPlace['parts']> }[] = [];
   for (const r of repos) {
     const at = await placeOf(r, copies);
     const list = await source.list(at.dir, rules, undefined, at.commit);
@@ -86,7 +91,8 @@ export async function prepareFolder(dir: string, repos: ProblemRepo[], source: R
     const said = await commitMessages(at.dir, at.commit);
     const masked = net(said.text);
     fs.writeFileSync(path.join(dir, r.name, COMMITS_FILE), masked.text);
+    texts.push({ name: r.name, dir: at.dir, commit: at.commit, parts: give.map((p) => ({ part: p.part, generated: !!p.generated })) });
     done.push({ name: r.name, commit: at.commit, files: f.stats.written, unread: f.stats.unread, masked: f.stats.masked + masked.masked, commits: said.commits });
   }
-  return { repos: done };
+  return { repos: done, texts: (word) => texts.map((t) => ({ name: t.name, find: (stop) => source.findText(t.dir, word, t.commit, stop), parts: () => t.parts })) };
 }

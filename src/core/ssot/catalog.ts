@@ -10,6 +10,7 @@ import { repoIdentity } from './address';
 import { coveredBy } from './cover';
 import { deployRefs, type DeployRefs, READER_VERSION } from './formats';
 import type { ItemRules, SourceList, SourcePlugin } from './types';
+import { TextSearch, type TextFound } from './written';
 
 export interface SourceSummary {
   id: number;
@@ -85,6 +86,7 @@ export class Catalog {
   private readonly plugins: Map<string, SourcePlugin>;
   private readonly reading = new Map<number, Promise<void>>();
   private rules: { rules: ItemRules; hash: string } | null = null;
+  private readonly texts = new TextSearch();
 
   constructor(
     private readonly db: DatabaseSync,
@@ -594,20 +596,39 @@ export class Catalog {
     const src = this.row(source);
     const plugin = this.plugin(src.kind);
     if (!plugin.readFiles || !src.version) return new Map();
-    const ok = (
-      this.db
-        .prepare(
-          `SELECT part FROM parts WHERE source_id = ? AND (
-             (state IN ('parsed', 'listed') AND coalesce(reason, '') NOT IN ('link', 'submodule'))
-             OR (state = 'failed' AND reason IN ('template', 'YAML error', 'JSON error', 'HCL error')))`,
-        )
-        .all(source) as unknown as { part: string }[]
-    )
+    const ok = this.textParts(source)
       .map((p) => p.part)
       .filter((p) => !only || only(p));
     const out = new Map<string, Buffer>();
     for (let k = 0; k < ok.length; k += 400) for (const [f, b] of await plugin.readFiles(src.location, ok.slice(k, k + 400), src.version)) out.set(f, b);
     return out;
+  }
+
+  // The parts of a source whose text may be read (what mapFiles gives).
+  private textParts(source: number): { part: string; generated: number }[] {
+    return this.db
+      .prepare(
+        `SELECT part, generated FROM parts WHERE source_id = ? AND (
+           (state IN ('parsed', 'listed') AND coalesce(reason, '') NOT IN ('link', 'submodule'))
+           OR (state = 'failed' AND reason IN ('template', 'YAML error', 'JSON error', 'HCL error')))`,
+      )
+      .all(source) as unknown as { part: string; generated: number }[];
+  }
+
+  // Which repos write a word in their files, at the version Royal holds now
+  // (written.ts). The files mapFiles would not give are left out.
+  findText(word: string, ms: number): Promise<TextFound> {
+    const srcs = (this.db.prepare('SELECT id, kind, location, name, version, read_at FROM sources ORDER BY name').all() as unknown as Pick<SourceRow, 'id' | 'kind' | 'location' | 'name' | 'version' | 'read_at'>[]).filter((s) => s.version && this.plugins.get(s.kind)?.findText);
+    const read = srcs.flatMap((s) => (s.read_at ? [s.read_at] : [])).sort();
+    return this.texts.run(
+      srcs.map((s) => ({
+        name: s.name,
+        find: (stop) => this.plugin(s.kind).findText!(s.location, word, s.version!, stop),
+        parts: () => this.textParts(s.id).map((p) => ({ part: p.part, generated: p.generated === 1 })),
+      })),
+      ms,
+      read[0] ?? null,
+    );
   }
 
   // Source items inside the places (not machine-made, not kept by name only,
