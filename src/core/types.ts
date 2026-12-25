@@ -127,6 +127,8 @@ export interface AgentPlugin {
   // A try of a question (src/core/rerun), and what came of it: cwd as it was given, marks that must not come up.
   trialCommand?(opts: TrialOptions): Promise<Command>;
   readTrial?(stdout: string, cwd: string, marks: string[]): TrialResult;
+  // The tries in this folder are over: what the agent left empty for it goes.
+  trialDone?(cwd: string): void;
   readWork?(stdout: string): WorkResult;
   usageCommand?(cwd: string): Promise<Command>;
   readUsage?(stdout: string): PlanUsage;

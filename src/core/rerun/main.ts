@@ -211,6 +211,11 @@ const mid = (v: number[]): number => {
 const readAll = (r: TrialResult): number => r.tokens.fresh + r.tokens.cacheWrite + r.tokens.cacheRead;
 const comma = (n: number): string => Math.round(n).toLocaleString('en-US');
 
+const day = (iso: string): string => {
+  const d = new Date(iso);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+};
+
 async function weekUsed(agent: AgentPlugin, cwd: string): Promise<number | null> {
   if (!agent.usageCommand || !agent.readUsage) return null;
   try {
@@ -244,8 +249,11 @@ async function main(): Promise<number> {
   const priv = path.join(tmp, 'private');
   fs.mkdirSync(priv, { mode: 0o700 });
   let server: MapServer | null = null;
+  const agent: AgentPlugin = new ClaudePlugin();
+  const folders = new Map<string, { dir: string; made: Prepared }>();
   const clean = (): void => {
     for (const p of going) p.kill('SIGKILL');
+    for (const f of folders.values()) agent.trialDone?.(f.dir);
     server?.close();
     server = null;
     fs.rmSync(tmp, { recursive: true, force: true });
@@ -253,7 +261,6 @@ async function main(): Promise<number> {
   process.on('exit', clean);
   for (const s of ['SIGINT', 'SIGTERM'] as const) process.on(s, () => process.exit(130));
 
-  const agent: AgentPlugin = new ClaudePlugin();
   if (!agent.trialCommand || !agent.readTrial) throw new Error('이 에이전트로는 다시 풀릴 수 없습니다');
   await agent.detect();
   const db = copyData(data, path.join(priv, 'map.db'));
@@ -278,7 +285,6 @@ async function main(): Promise<number> {
   const source = new RepoSource();
   const rulesFiles = bundleFiles(data, 'ssot.json');
   const rules = loadRules(rulesFiles);
-  const folders = new Map<string, { dir: string; made: Prepared }>();
   for (const p of problems) {
     const dir = path.join(tmp, 'read', `q${folders.size + 1}`);
     fs.mkdirSync(dir, { recursive: true });
@@ -290,13 +296,29 @@ async function main(): Promise<number> {
     const map = new MapWork(db, catalog, models, () => [], path.join(priv, 'map'), priv, { browse: [], sort: [] }, () => undefined, true);
     server = await mapServer(mapToolsNoting(() => map, () => undefined), priv);
   }
-  // The commit the map read each of these repos at: past the fixed one, the map may know newer things.
-  const mapAt = new Map((db.prepare('SELECT name, version FROM sources').all() as { name: string; version: string | null }[]).map((s) => [s.name, s.version]));
+  // The commit the map last read each of these repos at (its own runs say it; the
+  // catalog's version is of the list, which is read more often). Other than the
+  // fixed one, the map knows the repo as it was at another time.
+  const mapAt = new Map(
+    (db.prepare("SELECT s.name, m.version, m.ended_at AS at FROM map_runs m JOIN sources s ON s.id = m.source_id WHERE m.step = 'sort' AND m.state = 'done' AND m.version IS NOT NULL ORDER BY m.id").all() as { name: string; version: string; at: string | null }[]).map((r) => [r.name, r]),
+  );
 
   const at = new Date();
   const p2 = (n: number): string => String(n).padStart(2, '0');
-  const outDir = path.join(home, 'runs', `${at.getFullYear()}-${p2(at.getMonth() + 1)}-${p2(at.getDate())}-${p2(at.getHours())}${p2(at.getMinutes())}${p2(at.getSeconds())}`);
-  fs.mkdirSync(outDir, { recursive: true, mode: 0o700 });
+  const stamp = `${at.getFullYear()}-${p2(at.getMonth() + 1)}-${p2(at.getDate())}-${p2(at.getHours())}${p2(at.getMinutes())}${p2(at.getSeconds())}`;
+  const runs = path.join(home, 'runs');
+  fs.mkdirSync(runs, { recursive: true, mode: 0o700 });
+  // A folder of its own, also when two runs start in the same second.
+  let outDir = path.join(runs, stamp);
+  for (let k = 2; ; k++) {
+    try {
+      fs.mkdirSync(outDir, { mode: 0o700 });
+      break;
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
+      outDir = path.join(runs, `${stamp}-${k}`);
+    }
+  }
   const put = (name: string, text: string): void => fs.writeFileSync(path.join(outDir, name), text, { mode: 0o600 });
   const before = await weekUsed(agent, idle);
 
@@ -358,7 +380,12 @@ async function main(): Promise<number> {
   // The answers beside what they have to say, in an order of chance with no
   // side named; which was which is in a file of its own.
   const key: Record<string, string> = {};
-  const sheet = ['# 채점지', '', '어느 쪽의 답인지는 적지 않았습니다. 다 매긴 뒤 key.json을 여세요. 버린 답은 넣지 않았습니다.'];
+  const byMap = arms[0].map !== arms[1].map;
+  const sheet = [
+    '# 채점지',
+    '',
+    `어느 쪽의 답인지는 적지 않았습니다. 다 매긴 뒤 key.json을 여세요. 버린 답은 넣지 않았습니다.${byMap ? ' 지도를 보았다고 말하는 답은 그 말에서 쪽이 드러날 수 있습니다. 채점 줄만 보고 매기세요.' : ''}`,
+  ];
   for (const p of problems) {
     const got = done.filter((d) => d.t.problem.id === p.id && !d.out);
     for (let i = got.length - 1; i > 0; i--) {
@@ -397,7 +424,7 @@ async function main(): Promise<number> {
     '',
     ...[...new Map(problems.flatMap((p) => folders.get(p.id)!.made.repos.map((r) => [`${r.name} ${r.commit}`, r]))).values()].map((r) => {
       const m = mapAt.get(r.name);
-      return `- ${r.name}: 문제의 커밋 ${r.commit.slice(0, 10)} · 지도가 읽은 커밋 ${m ? `${m.slice(0, 10)}(${m === r.commit ? '같음' : '다름: 지도 있는 쪽만 다른 때의 것을 알 수 있음'})` : '없음'} · 읽지 않은 파일 ${r.unread} · 가린 값 ${r.masked}`;
+      return `- ${r.name}: 문제의 커밋 ${r.commit.slice(0, 10)} · 지도가 읽은 커밋 ${m ? `${m.version.slice(0, 10)}(${m.at ? `${day(m.at)}에 읽음, ` : ''}${m.version === r.commit ? '같음' : '다름: 지도 있는 쪽만 다른 때의 것을 알 수 있음'})` : '없음'} · 읽지 않은 파일 ${r.unread} · 가린 값 ${r.masked}`;
     }),
     '',
     '## 버린 것',

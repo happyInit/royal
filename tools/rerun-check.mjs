@@ -69,6 +69,9 @@ const mcp = (name, args) => new Promise((resolve) => {
 (async () => {
   let map = null;
   if (flag('--mcp-config')) { map = await mcp('map_find', { query: 'alpha' }); use('mcp__royal__map_find', { query: 'alpha' }, map); }
+  const own = path.join(require('os').homedir(), '.claude', 'projects', process.cwd().replace(/[^A-Za-z0-9]/g, '-'));
+  fs.mkdirSync(own, { recursive: true });
+  if (q.includes('KEEPS')) fs.writeFileSync(own + '/kept', 'x');
   use('Grep', { pattern: '../../not a place', output_mode: 'content' }, 'x');
   use('Read', { file_path: path.join(process.cwd(), 'alpha', 'app.yaml') }, 'x');
   if (q.includes('TRIED')) use('Read', { file_path: '/etc/hosts' }, 'denied', true);
@@ -82,7 +85,7 @@ const mcp = (name, args) => new Promise((resolve) => {
   fs.appendFileSync(rec + '/tries', JSON.stringify({ args: a, cwd: process.cwd(), input: q, files: walk(process.cwd()), map, tables, started, ended: Date.now(), env: Object.keys(process.env).filter((k) => /ROYAL|CLAUDE/.test(k)) }) + '\\n');
   if (q.includes('NOANSWER')) return out({ type: 'result', subtype: 'error_max_budget_usd', is_error: true, total_cost_usd: 0.4, usage: { input_tokens: 1 } });
   const cost = Number((/COST ([0-9.]+)/.exec(q) || [])[1] || 0.1);
-  out({ type: 'result', subtype: 'success', is_error: false, result: 'ANSWER ' + (map ? 'with' : 'without') + ' to ' + q.slice(0, 30).trim(), total_cost_usd: cost, usage: { input_tokens: 10, cache_creation_input_tokens: 200, cache_read_input_tokens: 3000, output_tokens: 40 } });
+  out({ type: 'result', subtype: 'success', is_error: false, result: 'ANSWER ' + (map ? 'with' : 'without') + ' to ' + q.slice(0, 30).trim() + (map ? ' · Royal 지도로만 봄. map_find도 씀. 바꾸지도 않음' : ''), total_cost_usd: cost, usage: { input_tokens: 10, cache_creation_input_tokens: 200, cache_read_input_tokens: 3000, output_tokens: 40 } });
 })();
 `,
 );
@@ -157,7 +160,8 @@ try {
   await boot();
   const db = new DatabaseSync(join(data, 'royal.db'));
   const now = new Date().toISOString();
-  db.exec(`INSERT INTO sources (id, kind, location, name, added_at, read_at, version) VALUES (1, 'remote', 'https://example.invalid/alpha', 'alpha', '${now}', '${now}', '${fixed}'), (2, 'remote', 'https://example.invalid/beta', 'beta', '${now}', '${now}', '${'0'.repeat(40)}');
+  db.exec(`INSERT INTO sources (id, kind, location, name, added_at, read_at, version) VALUES (1, 'remote', 'https://example.invalid/alpha', 'alpha', '${now}', '${now}', '${'0'.repeat(40)}'), (2, 'remote', 'https://example.invalid/beta', 'beta', '${now}', '${now}', '${b1}');
+    INSERT INTO map_runs (source_id, step, version, started_at, ended_at, state) VALUES (1, 'sort', '${'1'.repeat(40)}', '${now}', '2026-01-02T12:00:00Z', 'done'), (1, 'sort', '${fixed}', '${now}', '2026-01-03T12:00:00Z', 'done'), (1, 'sort', '${'3'.repeat(40)}', '${now}', NULL, 'failed'), (2, 'sort', '${'2'.repeat(40)}', '${now}', '2026-01-02T12:00:00Z', 'done');
     INSERT INTO items (id, source_id, part, kind, name, checked_at) VALUES (10, 1, '', 'Repository', 'alpha', '${now}');
     INSERT INTO boards (id, title, task, state, created_at, updated_at) VALUES (1, 't', 'BOARD-SECRET', 'done', '${now}', '${now}');
     INSERT INTO board_log (board_id, at, kind, text) VALUES (1, '${now}', 'report', 'BOARD-SECRET');
@@ -236,11 +240,13 @@ try {
     const parts = sheet.split(/^### 답 /m).slice(1);
     return parts.every((x) => (key[x.split('\n')[0].trim()] === '지도 있이') === x.includes('ANSWER with to'));
   })(), true);
+  expect('the sheet says that an answer may tell its side by naming the map', `${sheet.includes('쪽이 드러날 수 있습니다')} ${(sheet.match(/Royal 지도로만 봄/g) ?? []).length}`, 'true 4');
   const summary = file('summary.md');
-  expect('the summary: both sides, the week, the map’s commit beside the question’s', `${summary.includes('| 지도 있이 | 4/4 |')} ${summary.includes('40% → 43%')} ${summary.includes('alpha: 문제의 커밋') && summary.includes('(같음)')} ${/beta: .*다름/.test(summary)}`, 'true true true true');
+  expect('the summary: both sides, the week, the commit the map read beside the question’s, not the list’s', `${summary.includes('| 지도 있이 | 4/4 |')} ${summary.includes('40% → 43%')} ${new RegExp(`alpha: 문제의 커밋 .* 지도가 읽은 커밋 ${fixed.slice(0, 10)}\\(2026-01-0[34]에 읽음, 같음\\)`).test(summary)} ${/beta: .* 지도가 읽은 커밋 2222222222\(.*다름/.test(summary)}`, 'true true true true');
   const mode = (p) => (statSync(p).mode & 0o777).toString(8);
   expect('the results are this person’s only', `${mode(last())} ${['runs.jsonl', 'grade.md', 'key.json', 'summary.md'].map((f) => mode(join(last(), f))).join(' ')}`, '700 600 600 600 600');
   expect('the app’s data is as it was', sum() === dump, true);
+  expect('nor an empty folder in the agent’s own place', readdirSync(join(home, '.claude', 'projects')).join(' '), '');
   expect('nothing is left in the temp folder', readdirSync(tmp).filter((f) => f.startsWith('royal-rerun')).join(' '), '');
   expect('the person’s repo is as it was', `${git(alpha, 'status', '--porcelain')}|${git(alpha, 'rev-list', '--count', 'HEAD')}`, '|3');
 
@@ -261,7 +267,7 @@ try {
 
   // 4. What is thrown out.
   fresh();
-  write({ mark, problems: [q('o1', 'OUTSIDE'), q('o2', 'GLOBOUT'), q('o3', 'HOMEOUT'), q('o4', 'LEAK'), q('o5', 'NOANSWER'), q('o6', '멀쩡한 물음')] });
+  write({ mark, problems: [q('o1', 'OUTSIDE'), q('o2', 'GLOBOUT'), q('o3', 'HOMEOUT'), q('o4', 'LEAK'), q('o5', 'NOANSWER'), q('o6', '멀쩡한 물음 KEEPS')] });
   r = await run(['--change', 'map', '--times', '1', '--go']);
   const why = (id) => [...new Set(rows().filter((x) => x.problem === id).map((x) => x.thrownOut))].join(',');
   expect('thrown out: a file read outside', why('o1'), '폴더 밖을 읽음');
@@ -270,6 +276,8 @@ try {
   expect('thrown out: the mark came up', why('o4'), '정답 파일의 표시가 나옴');
   expect('thrown out: no answer', why('o5'), '답을 못 받음(error_max_budget_usd)');
   expect('and one with nothing wrong stays', why('o6'), '');
+  const kept = readdirSync(join(home, '.claude', 'projects'));
+  expect('the agent’s own folder stays when there is something in it', `${kept.length} ${kept.map((d) => readdirSync(join(home, '.claude', 'projects', d)).join()).join()}`, '1 kept');
   expect('what was thrown out is not on the sheet, and the summary says why', `${(file('grade.md').match(/^### 답 /gm) ?? []).length} ${file('summary.md').includes('| 지도 있이 | 1/6 |')} ${(file('summary.md').match(/폴더 밖을 읽음/g) ?? []).length}`, '2 true 6');
 
   // 5. The money: it stops before the total could be passed.
@@ -289,6 +297,12 @@ try {
   t = tries();
   const [l1, l2] = t.map((x) => told(x).split('\n')).sort((x, y) => y.length - x.length);
   expect('one line of the instructions left out, the rest the same', `${l1.length - l2.length} ${l1.filter((l) => !l2.includes(l)).map((l) => l.slice(0, 31)).join('|')}`, '1 When the work changes something');
+
+  // Runs that start in the same second keep their results apart.
+  const had = new Set(readdirSync(runsDir));
+  await Promise.all([1, 2, 3].map(() => run(['--change', 'map', '--times', '1', '--go'])));
+  const own = readdirSync(runsDir).filter((d) => !had.has(d));
+  expect('three runs at once: a folder each, with its own results only', `${own.length} ${own.map((d) => readFileSync(join(runsDir, d, 'runs.jsonl'), 'utf8').trim().split('\n').length).join(' ')}`, '3 2 2 2');
 
   // 7. Stopped by hand, or out of time: no agent is left going.
   const alive = (pid) => {

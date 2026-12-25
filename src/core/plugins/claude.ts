@@ -510,6 +510,21 @@ export class ClaudePlugin extends CliAgent implements AgentPlugin {
     return { ...c, args };
   }
 
+  // Claude Code's own folder for the sessions that ran in one folder.
+  private sessionFolder(cwd: string): string {
+    return path.join(os.homedir(), '.claude', 'projects', cwd.replace(/[^A-Za-z0-9]/g, '-'));
+  }
+
+  // The tries in this folder are over: the empty folder Claude Code leaves for
+  // it goes. One with anything in it stays.
+  trialDone(cwd: string): void {
+    try {
+      fsSync.rmdirSync(this.sessionFolder(cwd));
+    } catch {
+      // None, or not empty.
+    }
+  }
+
   // What a try did, from its stream: each call to the model has one message id
   // over its lines; a tool's result says whether it went through.
   readTrial(stdout: string, cwd: string, marks: string[]): TrialResult {
@@ -518,7 +533,7 @@ export class ClaudePlugin extends CliAgent implements AgentPlugin {
     const asked = new Map<string, string>();
     // Claude Code keeps an answer too long to show in its own folder for the
     // session's folder, and has the agent read it there: the run's own.
-    const own = path.join(os.homedir(), '.claude', 'projects', cwd.replace(/[^A-Za-z0-9]/g, '-'));
+    const own = this.sessionFolder(cwd);
     const inside = (p: string): boolean => [cwd, own].some((d) => p === d || p.startsWith(d + path.sep));
     for (const line of stdout.split('\n')) {
       let o: Record<string, unknown>;
