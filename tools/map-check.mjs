@@ -479,6 +479,7 @@ try {
   const { MAP_TOOLS } = require(join(root, 'tooldefs.cjs'));
   expect('two map tools, find a word and read one item', MAP_TOOLS.map((t) => `${t.name}:${t.inputSchema.required.join(',')}`), ['map_find:query', 'map_item:id']);
   expect('find says the places it looks in, the files too, and what it does not search', ['the names of items', "the names the map's lines point to", "the paths of the repos' files", 'the evidence lines', 'every repo it is in', 'Then it searches the text of the files in every repo Royal holds', 'by file and line number only', 'Files Royal leaves unread'].every((w) => MAP_TOOLS[0].description.includes(w)), true);
+  expect('item is for what reaches a thing from outside the files at hand, and before a change; not before every search', `${['from outside the files you have', 'before you change a thing', 'confirm in the files'].every((w) => MAP_TOOLS[1].description.includes(w))} ${MAP_TOOLS[1].description.includes('before searching files')}`, 'true false');
   expect('item says what each of the seven origins means, and the marks', ['file (', 'doc (', 'ai (', 'shape (', 'path (', 'host (', 'program (', "'test or helper script'", "'repo changed since'", "'Lines that only name it'", 'through shared packages'].every((w) => MAP_TOOLS[1].description.includes(w)), true);
   const svcDoc = (name) => `apiVersion: v1\nkind: Service\nmetadata:\n  name: ${name}\nspec:\n  ports:\n    - port: 8080\n`;
   writeFileSync(join(ops, 'apps/seed.yaml'), svcDoc('seed-api'));

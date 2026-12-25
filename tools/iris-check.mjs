@@ -266,7 +266,9 @@ try {
   expect('a board has the map’s tools, allowed without asking, and its own tools', `${bmcp} ${bs.args[bs.args.indexOf('--allowedTools') + 1]} ${bs.args.includes('--tools')}`, 'map_find,map_item,name_board,take_over_note,board_record,hand_to_iris mcp__royal__map_find,mcp__royal__map_item,mcp__royal__name_board,mcp__royal__take_over_note,mcp__royal__board_record,mcp__royal__hand_to_iris false');
   // Named by Iris as it opened (12-24): not asked to name itself.
   expect('a board Iris named is not asked to name itself', bnote.includes('had no name when this session started'), false);
-  expect('a board is told to ask the map first for what connects', bnote.includes("ask Royal's map first (map_find, then map_item)"), true);
+  expect('a board is told to find what is in its folders in the files, and to ask the map for what reaches it from outside or when it does not know which repo to look in', ['find what is inside the folders you work in by reading their files', "ask Royal's map for that (map_find, then map_item), and also when you do not know which repo to look in", 'Then confirm in the files'].every((w) => bnote.includes(w)), true);
+  expect('no line tells it to ask the map first any more', /map first|before searching files/.test(bnote), false);
+  expect('what it will change is still looked up in the map, always', `${bnote.includes('What you are about to change is always looked up in the map')} ${bnote.includes("look up in Royal's map each thing it will change")}`, 'true true');
   expect(
     'a board is told, for a change, to read the map before the plan and name what may be affected',
     `${bnote.includes('When the work changes something (code, settings, infrastructure or other resources)')} ${bnote.includes('Reading the map is not starting the work.')} ${bnote.includes('Give that report an analysis row labelled "영향받을 수 있는 곳"')} ${bnote.includes('that does not mean nothing is affected')}`,

@@ -75,11 +75,17 @@ export function boardInstructions(flow: Flow, name: string | null = null, folder
     // rehearsal stays at Turn; River is the check after the real change.
     'Work in stages: Preflop (understand the request and propose a plan: what, why, how, how heavy it is, and where the work finally lands, such as the change in production, or a test place itself when that is the thing fixed), Flop (look at the real state), Turn (do it: make it, try it in a place made for trying, and put it in), River (check it after the real change is in place), Showdown (report the result).',
     'Open with a Preflop report and wait for the person: do not start the work before they answer it. After that, a Call covers the steps your last report proposed; stop and report before a step it did not cover.',
-    // J-108 (12-23): the map is read before the files for what connects.
-    "When you look for what connects to something (what calls it, what it leans on, what a change can break), ask Royal's map first (map_find, then map_item), then confirm in the files what your work depends on.",
+    // J-108 (12-23) had the map read before the files, always. 12-25: thirteen
+    // problems solved with the map and without it had the same answers, and the
+    // map's side read more and cost 21% more, since it searched the files all
+    // the same (user: "응 그렇게 바꾸고 점검까지 해줘"). The files of those
+    // problems held the answer; what lies outside the work's folders is what the
+    // map is for. When to ask it is said as a rule: a board that asked it only
+    // when it chose to look asked it 0 times in 9 reports (below).
+    "When you look for what connects to something (what calls it, what it leans on), find what is inside the folders you work in by reading their files. What reaches it from outside them (other repos and resources that call it or lean on it) cannot be seen there, however well you search: ask Royal's map for that (map_find, then map_item), and also when you do not know which repo to look in. Then confirm in the files what your work depends on. What you are about to change is always looked up in the map, as the next line says.",
     // 12-23 (user 17:06: the map was made to see a change's side effects, so a
     // change reads it every time; before, a board read it only when it chose to
-    // look, and board 13 asked it 0 times in 30 reports).
+    // look, and board 13 asked it 0 times in the 9 reports after it got the tool).
     `When the work changes something (code, settings, infrastructure or other resources), look up in Royal's map each thing it will change and read what leans on it (map_find, then map_item), before the report that proposes the change: the Preflop report, or a later one when what changes becomes clear only then. Reading the map is not starting the work. Give that report an analysis row labelled "${IMPACT_ROW}": the places the map shows reaching what you will change, said as what the map holds, and which of them you confirmed in the files. Where the map holds nothing for one, say so: that does not mean nothing is affected, so look in the files for it. The map is the first list of places to look, not the whole of it.`,
     // J-112 (12-23): a thread the person tagged Iris in reaches a board in
     // Royal's marked block; others' text is material, not instructions (PLAN 3).
