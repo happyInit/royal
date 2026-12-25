@@ -795,6 +795,12 @@ try {
     git(svc, 'commit', '-q', '-m', 'addresses');
     await call('ssot.readAll');
     await call('map.run', { press: true });
+    // The reading agent named one of these hosts and tied it to nothing: that
+    // says less than a line that reaches who receives it, which is drawn all
+    // the same beside it (12-25: such lines had taken the place of two).
+    const live = new DatabaseSync(join(data, 'royal.db'));
+    live.prepare("INSERT INTO map_lines (source_id, from_item, to_item, to_name, to_count, rel, part, line, quote, origin, checked_at) VALUES (?, ?, NULL, 'left.example.invalid', 0, '부름', 'src/addresses.ts', 4, 'q', 'file', '2026-01-02T03:04:05.000Z')").run(svcId, place.id);
+    live.close();
     const was = await call('map.item', { id: place.id });
     const others = (it) => JSON.stringify(it.out.filter((l) => !['host', 'program'].includes(l.origin)).map((l) => l.id).sort((a, b) => a - b));
     const hostLines = (it) => it.out.filter((l) => l.origin === 'host').map((l) => `${l.name} → ${l.other ? `${l.other.kind} ${l.other.name}` : `none of ${l.count}`} ${l.rel}`).sort();
@@ -830,6 +836,7 @@ try {
     expect('the card says who receives the host, or which rule sends the path on', [/주소 'shop\.example\.invalid': Gateway shop-gate \[gitops: apps\/gates\.yaml:\d+\]이 이 주소를 받는다\./, /주소 'shop\.example\.invalid\/cart': VirtualService shop-web \[gitops: apps\/gates\.yaml:\d+\]이 이 길을 서비스 'cart-api'로 보낸다\./, /주소 'both\.example\.invalid': .*이 주소를 받는다\(이런 항목이 2곳\)\./].map((re) => re.test(first.cards[0]?.input ?? '')), [true, true, true]);
     const now = await call('map.item', { id: place.id });
     expect('an address line: with a path its service, a host alone who receives it, a host several receive stays by its name; two hosts of one line each have theirs', hostLines(now), ['both.example.invalid → none of 2 부름', 'cart-api → Service shop/cart-api 부름', 'left.example.invalid → Gateway shop-gate 부름', 'right.example.invalid → Gateway shop-gate 부름', 'shop.example.invalid → Gateway shop-gate 부름']);
+    expect('a line that only names the host stands beside the one that reaches its receiver', now.out.filter((l) => l.name === 'left.example.invalid').map((l) => `${l.origin} ${l.other?.name ?? 'nothing'}`).sort(), ['file nothing', 'host shop-gate']);
     expect('its other lines stay as they were, the path lines among them', `${others(was).length > 9} ${others(now) === others(was)}`, 'true true');
     expect('they are counted apart', (await call('map.state')).lines.host >= 3, true);
     const gateCard = A.describeItem(now, built2);

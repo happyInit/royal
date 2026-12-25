@@ -459,18 +459,21 @@ const quoteOf = (line: string | undefined): string => (line ?? '').trim().slice(
 const toldOf = (text: string): string => createHash('sha1').update(text).digest('hex').slice(0, 16);
 
 // The lines a code line has already: the names they were drawn for (lower
-// case) and the items they reach, by 'file:line'.
-type Spots = Map<string, { names: Set<string>; items: Set<number> }>;
+// case; true: such a line reaches an item) and the items they reach, by 'file:line'.
+type Spots = Map<string, { names: Map<string, boolean>; items: Set<number> }>;
 
 // A path line says again what a line of the same code line says when that
 // line was drawn for a word of the path ('ledger-internal' of
 // '/ledger-internal/v1/…') or reaches the same item; an address line, when
-// that line was drawn for its host or reaches the same item.
+// that line was drawn for its host or reaches the same item. A line that
+// reaches no item says less than one that does, and never stands in for it
+// (12-25: a service's line was lost to one that only named its host).
 const wordsOf = (n: { name: string; host?: P.HostName }): string[] => (n.host ? [n.host.host] : [n.name.toLowerCase(), ...n.name.toLowerCase().split('/').filter(Boolean)]);
 function overlaps(spots: Spots, at: string, words: string[], items: (number | null)[]): boolean {
   const s = spots.get(at);
   if (!s) return false;
-  return words.some((w) => s.names.has(w)) || items.some((id) => id !== null && s.items.has(id));
+  const reaches = items.some((id) => id !== null);
+  return words.some((w) => s.names.get(w) === true || (!reaches && s.names.has(w))) || items.some((id) => id !== null && s.items.has(id));
 }
 
 export class MapWork {
@@ -864,8 +867,9 @@ export class MapWork {
     const out: Spots = new Map();
     for (const r of [...rows, ...more.map((l) => ({ part: l.part, line: l.line, name: l.name, item: l.to }))]) {
       const k = `${r.part}:${r.line}`;
-      const s = out.get(k) ?? { names: new Set<string>(), items: new Set<number>() };
-      s.names.add(r.name.toLowerCase());
+      const s = out.get(k) ?? { names: new Map<string, boolean>(), items: new Set<number>() };
+      const name = r.name.toLowerCase();
+      s.names.set(name, s.names.get(name) === true || r.item !== null);
       if (r.item !== null) s.items.add(r.item);
       out.set(k, s);
     }
