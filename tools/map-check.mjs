@@ -693,6 +693,16 @@ try {
   const firstIn = longText.split('\n').find((l) => l.includes('src/made-up.ts:1 '));
   expect('thirty lines a part by default, with how many there are (the deploy documents counted)', `${/What leans on it \(30 of 47\):/.test(longText)} ${longText.split('\n').filter((l) => l.includes('src/made-up.ts:')).length}`, 'true 28');
   expect('a quote is cut at 200 characters and a reason at 300', `${firstIn?.match(/"(q+…)"/)?.[1].length} ${firstIn?.match(/why: (w+…)/)?.[1].length}`, '200 300');
+  {
+    // The net (ai/net.ts): values an address's query gives to names that mean a secret.
+    bundle('src/core/ai/net.ts', join(root, 'net.cjs'));
+    const { net } = require(join(root, 'net.cjs'));
+    const v = 'made' + 'up0123456789';
+    const cut = (t) => net(t).text;
+    expect('a key, a token or a signature in an address is masked, and the rest of the address stays', [`https://a.example.test/x?key=${v}&page=2`, `https://a.example.test/x?page=2&access_token=${v}'`, `https://a.example.test/f?X-Amz-Signature=${v}&X-Amz-Date=20260102`, `/x?api_key=${v}#top`, `/x?serviceKey=${v}`].map(cut), ['https://a.example.test/x?key=‹가림›&page=2', "https://a.example.test/x?page=2&access_token=‹가림›'", 'https://a.example.test/f?X-Amz-Signature=‹가림›&X-Amz-Date=20260102', '/x?api_key=‹가림›#top', '/x?serviceKey=‹가림›']);
+    const same = ['/x?key=${key}&page=2', '/x?token={token}', '/x?key=:key', `/x?startKey=${v}`, `/x?monkey=${v}`, '/x?key=a'];
+    expect('a place to fill in, a page mark and another word stay as they are', same.map(cut), same);
+  }
   // ---- Hosts (주소 읽기): who receives a host, and where an address with a path goes.
   {
     let n = 100;

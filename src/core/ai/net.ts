@@ -23,6 +23,12 @@ const RULES: [RegExp, (m: string, ...g: string[]) => string][] = [
   [/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g, () => MASK],
   // scheme://user:password@host keeps the user and the host.
   [/\b([a-z][a-z0-9+.-]*:\/\/[^\s:@/]+:)([^\s@/]+)@/gi, (_m, head) => `${head}${MASK}@`],
+  // A value in an address's query (RFC 3986, section 3.4) under a name that means a secret:
+  // ?key=… · &access_token=… · &X-Amz-Signature=… (a place to fill in, {key} or :key, is no value).
+  [
+    new RegExp(String.raw`([?&](?:${SECRET_NAME}|[\w.-]*signature|service[_-]?key|key|sig)=)([^\s&#"'\x60<>()\\]+)`, 'gi'),
+    (m, head, value) => (isReference(value) || /^[{:]/.test(value) ? m : `${head}${MASK}`),
+  ],
   // name: value · name = value · "name": "value" (a reference such as ${{ secrets.X }} or $VAR is no value).
   [
     new RegExp(String.raw`((?:^|[\s{,;"'])${SECRET_NAME}["']?\s*[:=]\s*)(["']?)([^\s"',;#}]+)\2`, 'gim'),
