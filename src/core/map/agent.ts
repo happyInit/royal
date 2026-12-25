@@ -67,10 +67,12 @@ export function stateLine(b: MapBuilt): string {
 
 const place = (e: MapEnd): string => `${e.where}: ${e.part || '(the repo itself)'}`;
 // The other end of a line: one item, or a name the map could not tie to one.
-export function endText(e: MapEnd | null, name: string, count: number): string {
+export function endText(e: MapEnd | null, name: string, count: number, address = false): string {
   if (e) return `${e.id !== null ? `#${e.id} ` : ''}${e.kind} ${e.name} [${place(e)}]`;
-  return `'${name}' (${tiedTo(count)})`;
+  return address && count > 1 ? `'${name}' (${count} routes or gateways take that address; the map did not choose which)` : `'${name}' (${tiedTo(count)})`;
 }
+// A line drawn for an address that names the host itself, not a service it goes to.
+const ofHost = (l: { origin: string; name: string }): boolean => l.origin === 'host' && l.name.includes('.');
 // Why a line has no end: the items its name was found among, and that it was tied to none.
 const tiedTo = (count: number): string =>
   count > 1 ? `${count} items have that name; the map did not choose which` : count === 1 ? 'one item has that name; the map did not tie the line to it' : 'the map tied it to no item';
@@ -90,14 +92,15 @@ const FROM: Record<string, string> = {
   ai: 'a worker read the code around the name and decided',
   shape: 'decided once for config lines of the same shape (the weakest)',
   path: 'a route sends the path on the line to that service; a worker decided the line sends to it',
+  host: 'the line writes an address a route or a gateway receives; a worker decided the line leans on it and how (부름 a call · 허용 목록 a list of allowed or compared addresses · 자기 주소 its own address · 링크 a link for people · 설정 a setting of the address)',
   program: 'a deploy document names the repo or its image',
 };
 
 function lineText(arrow: string, l: MapLine, named = false): string {
   // A line that only names it: the line's own item, and what it writes (a
   // path line writes a path a route sends to the service, not its name).
-  const writes = l.origin === 'path' ? `writes a path a route sends to '${l.name}'` : `writes '${l.name}'`;
-  const end = named && l.other ? `${endText(l.other, '', 0)} ${writes} (${tiedTo(l.count)})` : endText(l.other, l.name, l.count);
+  const writes = l.origin === 'path' ? `writes a path a route sends to '${l.name}'` : l.origin === 'host' ? `writes an address a route sends to '${l.name}'` : `writes '${l.name}'`;
+  const end = named && l.other ? `${endText(l.other, '', 0)} ${writes} (${tiedTo(l.count)})` : endText(l.other, l.name, l.count, ofHost(l));
   const bits = [`${arrow} ${end}`];
   if (l.rel) bits.push(l.rel);
   bits.push(`from ${l.origin}`);
@@ -139,7 +142,7 @@ const originsSaid = (origins: Set<string>): string[] => {
 // A repo as a whole is said by its name alone.
 const itemShort = (e: MapEnd): string => (e.part === '' && e.name === e.where ? `#${e.id} ${e.kind} ${e.name}` : endText(e, '', 0));
 function hitText(h: MapHit): string {
-  const end = h.other ? `${itemShort(h.other)}${h.other.name === h.name ? '' : ` (written '${cut(h.name, FOUND_QUOTE)}')`}` : endText(null, cut(h.name, FOUND_QUOTE), h.count);
+  const end = h.other ? `${itemShort(h.other)}${h.other.name === h.name ? '' : ` (written '${cut(h.name, FOUND_QUOTE)}')`}` : endText(null, cut(h.name, FOUND_QUOTE), h.count, ofHost(h));
   const bits = [`- ${itemShort(h.from)} → ${end}`];
   if (h.rel) bits.push(h.rel);
   bits.push(`from ${h.origin}`);

@@ -186,7 +186,7 @@ const mapWork = new MapWork(
   () => [...plugins.values()].filter((a) => store.isAttached(a.id)),
   dataDir ? path.join(dataDir, 'map') : path.join(os.tmpdir(), `royal-map-${process.pid}`),
   workDir,
-  { browse: bundleFiles('map-browse.md'), sort: bundleFiles('map-sort.md') },
+  { browse: bundleFiles('map-browse.md'), sort: bundleFiles('map-sort.md'), hosts: bundleFiles('map-sort-hosts.md') },
   (s) => {
     send({ event: 'map.progress', params: s });
     watchMap?.(s);

@@ -14,7 +14,7 @@
 // Every line keeps its evidence (file, line, the line as it was), where it came
 // from and when it was checked. Places holding items go first, each sorted as
 // soon as it is read, so the basic map shows early (J-74 4). What the agents
-// are told is bundle text (map-browse.md, map-sort.md), never code. The program
+// are told is bundle text (map-browse.md, map-sort.md, map-sort-hosts.md), never code. The program
 // finds and checks; an AI decides; nothing is linked because names look alike
 // alone (J-60).
 import { spawn } from 'node:child_process';
@@ -35,13 +35,15 @@ import * as P from './prep';
 export type MapStep = 'browse' | 'sort' | 'paths';
 // doc: a document says · file: seen in a file · ai: an AI decided on that
 // line · shape: decided for the lines of the same shape · path: an AI decided
-// on a path a route sends to a service (길 읽기) · program: a deploy
+// on a path a route sends to a service (길 읽기) · host: an AI decided on an
+// address whose host a route or a gateway writes (주소 읽기) · program: a deploy
 // document names the repo (the program's own links, catalog.linkDeploys).
-export type MapOrigin = 'doc' | 'file' | 'ai' | 'shape' | 'path' | 'program';
+export type MapOrigin = 'doc' | 'file' | 'ai' | 'shape' | 'path' | 'host' | 'program';
 
-// The routes' paths, each place's own Services, and one mark of both (routeData).
+// The routes' paths and hosts, each place's own Services, and one mark of all (routeData).
 interface RouteData {
   paths: P.PathIndex;
+  hosts: P.HostIndex;
   selfOf: Map<number, Set<number>>;
   sig: string;
 }
@@ -73,7 +75,7 @@ export interface MapState {
   run: { done: number; total: number };
   // The lines drawn, by where they came from; those whose other end is a
   // name in several places, none nearer (unresolved), or outside the SSOT.
-  lines: { total: number; doc: number; file: number; ai: number; shape: number; path: number; several: number; outside: number; via: number };
+  lines: { total: number; doc: number; file: number; ai: number; shape: number; path: number; host: number; several: number; outside: number; via: number };
   parts: number;
   // Places a step of this start could not do (what the map had of them stays; the next run tries again).
   failed: number;
@@ -228,11 +230,13 @@ const like = (text: string): string => `%${text.replace(/[\\%_]/g, (c) => `\\${c
 // address from what it is given (a line there whose other end is written at
 // run time, like svc-${name}): it calls whatever its caller names, so its lines say
 // nothing of the caller. Nor the place itself: its own items, the deploy
-// items it runs as.
+// items it runs as. Of the addresses (주소 읽기) only those a package calls: a
+// list of allowed addresses in a package is no call of the place's.
 const VIA_FROM = `map_reach r JOIN map_lines l ON l.source_id = r.pkg_source AND l.part = r.part
   JOIN items xi ON xi.source_id = r.source_id AND xi.part = ''
   LEFT JOIN items o ON o.id = l.to_item`;
 const VIA_KEEP = `NOT EXISTS (SELECT 1 FROM map_lines d WHERE d.source_id = l.source_id AND d.part = l.part AND d.to_name LIKE '%\${%')
+  AND (l.origin <> 'host' OR l.rel = '부름')
   AND (o.id IS NULL OR (o.source_id <> r.source_id AND o.id NOT IN (SELECT k.to_item FROM links k WHERE k.from_item = xi.id AND k.kind = 'deployed-as' AND k.evidence IN ('repo', 'image'))))`;
 
 // Runs a command with text on stdin. Neither the text nor the answer is ever logged.
@@ -422,8 +426,8 @@ interface NewLine {
   origin: MapOrigin;
   at: string;
   why: string;
-  // A path line: the route's path it came from (not kept; for telling overlaps).
-  path?: string;
+  // A path or an address line: the words that would say the same (not kept; for telling overlaps).
+  words?: string[];
 }
 
 // The lines a code line has already: the names they were drawn for (lower
@@ -432,11 +436,12 @@ type Spots = Map<string, { names: Set<string>; items: Set<number> }>;
 
 // A path line says again what a line of the same code line says when that
 // line was drawn for a word of the path ('ledger-internal' of
-// '/ledger-internal/v1/…') or reaches the same item.
-function overlaps(spots: Spots, at: string, path: string, items: (number | null)[]): boolean {
+// '/ledger-internal/v1/…') or reaches the same item; an address line, when
+// that line was drawn for its host or reaches the same item.
+const wordsOf = (n: { name: string; host?: P.HostName }): string[] => (n.host ? [n.host.host] : [n.name.toLowerCase(), ...n.name.toLowerCase().split('/').filter(Boolean)]);
+function overlaps(spots: Spots, at: string, words: string[], items: (number | null)[]): boolean {
   const s = spots.get(at);
   if (!s) return false;
-  const words = [path.toLowerCase(), ...path.toLowerCase().split('/').filter(Boolean)];
   return words.some((w) => s.names.has(w)) || items.some((id) => id !== null && s.items.has(id));
 }
 
@@ -470,7 +475,7 @@ export class MapWork {
     // Royal's empty work folder: the sorting runs and /usage run there.
     private readonly workDir: string,
     // Bundle files with what the agents are told (a later bundle replaces it).
-    private readonly texts: { browse: string[]; sort: string[] },
+    private readonly texts: { browse: string[]; sort: string[]; hosts: string[] },
     private readonly emit: (s: MapState) => void,
     private readonly off = false,
   ) {
@@ -478,7 +483,7 @@ export class MapWork {
     this.st = {
       running: false, held: false, blocked: null,
       places: { total: 0, config: 0, browsed: 0, sorted: 0, configBrowsed: 0, configSorted: 0 },
-      now: [], run: { done: 0, total: 0 }, lines: { total: 0, doc: 0, file: 0, ai: 0, shape: 0, path: 0, several: 0, outside: 0, via: 0 }, parts: 0, failed: 0,
+      now: [], run: { done: 0, total: 0 }, lines: { total: 0, doc: 0, file: 0, ai: 0, shape: 0, path: 0, host: 0, several: 0, outside: 0, via: 0 }, parts: 0, failed: 0,
       spent: { calls: 0, turns: 0, costUsd: 0, masked: 0, ms: 0, apiMs: 0, outTokens: 0, limited: 0 }, week: { start: null, now: null, resetsAt: null }, weekStop: WEEK_STOP, agent: null, model: null, atOnce: AT_ONCE,
     };
   }
@@ -521,7 +526,7 @@ export class MapWork {
     const n = (o: string): number => by.find((x) => x.origin === o)?.n ?? 0;
     const open = this.db.prepare('SELECT sum(CASE WHEN to_count > 1 THEN 1 ELSE 0 END) AS several, sum(CASE WHEN to_count <= 1 THEN 1 ELSE 0 END) AS outside FROM map_lines WHERE to_item IS NULL').get() as unknown as { several: number | null; outside: number | null };
     this.viaPairs ??= (this.db.prepare(`SELECT count(*) AS n FROM (SELECT DISTINCT r.source_id, coalesce(l.to_item, lower(l.to_name)) FROM ${VIA_FROM} WHERE ${VIA_KEEP})`).get() as unknown as { n: number }).n;
-    this.st.lines = { total: by.reduce((a, x) => a + x.n, 0), doc: n('doc'), file: n('file'), ai: n('ai'), shape: n('shape'), path: n('path'), several: open.several ?? 0, outside: open.outside ?? 0, via: this.viaPairs };
+    this.st.lines = { total: by.reduce((a, x) => a + x.n, 0), doc: n('doc'), file: n('file'), ai: n('ai'), shape: n('shape'), path: n('path'), host: n('host'), several: open.several ?? 0, outside: open.outside ?? 0, via: this.viaPairs };
     this.st.parts = (this.db.prepare('SELECT count(*) AS n FROM map_parts').get() as unknown as { n: number }).n;
     this.st.now = [...this.running.values()];
     return this.st;
@@ -620,6 +625,7 @@ export class MapWork {
     // to be asked about their paths).
     const index = P.buildIndex(this.indexRows());
     const routes = await this.routeData(index);
+    this.tieHosts(routes.hosts);
     await this.checkPaths(index, routes);
     const only = opts.sources ? new Set(opts.sources) : null;
     const jobs = this.jobs().filter((j) => !only || only.has(j.source));
@@ -722,7 +728,7 @@ export class MapWork {
   // by the program only: a place added since, an item that came back, or a
   // name that an address now resolves. Returns how many found their item.
   relink(): number {
-    const rows = this.db.prepare("SELECT id, source_id, from_item, to_name, part FROM map_lines WHERE to_item IS NULL AND (origin IN ('doc', 'file') OR to_count = 0)").all() as unknown as { id: number; source_id: number; from_item: number; to_name: string; part: string }[];
+    const rows = this.db.prepare("SELECT id, source_id, from_item, to_name, part, origin FROM map_lines WHERE to_item IS NULL AND (origin IN ('doc', 'file') OR to_count = 0)").all() as unknown as { id: number; source_id: number; from_item: number; to_name: string; part: string; origin: string }[];
     if (!rows.length) return 0;
     const index = P.buildIndex(this.indexRows());
     const own = new Map(this.catalog.mapPlaces().map((p) => [p.id, p.item]));
@@ -730,7 +736,7 @@ export class MapWork {
     inTx(this.db, () => {
       const set = this.db.prepare('UPDATE map_lines SET to_item = ?, to_count = ? WHERE id = ?');
       for (const r of rows) {
-        const ts = P.lookup(index, r.to_name).filter((t) => t.id !== r.from_item && t.id !== own.get(r.source_id));
+        const ts = P.lookup(index, r.to_name).filter((t) => t.id !== r.from_item && t.id !== own.get(r.source_id) && ((r.origin !== 'path' && r.origin !== 'host') || P.DEST_KINDS.has(t.kind)));
         const t = P.nearest(r.source_id, r.part, ts);
         if (t) n++;
         set.run(t?.id ?? null, t ? 0 : ts.length, r.id);
@@ -848,15 +854,17 @@ export class MapWork {
   }
 
   // The routes' paths as names (prep.ts, 길 읽기), read by the program from the
-  // files that hold the SSOT's route items; each place's own Services (those
-  // whose selector picks the pods of a workload the place is deployed as);
-  // and one mark of all of it, which changes when either does. Only counts are logged.
+  // files that hold the SSOT's route items; the hosts the routes and the
+  // gateways write, with who receives them (주소 읽기); each place's own
+  // Services (those whose selector picks the pods of a workload the place is
+  // deployed as); and one mark of all of it, which changes when any does.
+  // Only counts are logged.
   private async routeData(index: P.NameIndex): Promise<RouteData> {
     const t = Date.now();
-    const kinds = [...P.ROUTE_KINDS];
+    const kinds = [...P.HOST_KINDS];
     const rows = this.db
-      .prepare(`SELECT DISTINCT i.source_id, i.part, s.name AS sname FROM items i JOIN sources s ON s.id = i.source_id WHERE i.kind IN (${kinds.map(() => '?').join(', ')}) AND i.part <> ''`)
-      .all(...kinds) as unknown as { source_id: number; part: string; sname: string }[];
+      .prepare(`SELECT i.id, i.source_id, i.part, i.kind, i.name, i.generated, s.name AS sname FROM items i JOIN sources s ON s.id = i.source_id WHERE i.kind IN (${kinds.map(() => '?').join(', ')}) AND i.part <> ''`)
+      .all(...kinds) as unknown as { id: number; source_id: number; part: string; kind: string; name: string; generated: number; sname: string }[];
     const add = (m: Map<number, Set<string>>, source: number, part: string): void => {
       const s = m.get(source) ?? new Set<string>();
       s.add(part);
@@ -864,19 +872,33 @@ export class MapWork {
     };
     const where = new Map(rows.map((r) => [r.source_id, r.sname]));
     const routeFiles = new Map<number, Set<string>>();
-    for (const r of rows) add(routeFiles, r.source_id, r.part);
-    const routes: P.RouteAt[] = [];
+    const itemsAt = new Map<string, P.Target[]>();
+    for (const r of rows) {
+      add(routeFiles, r.source_id, r.part);
+      const k = `${r.source_id}\t${r.part}`;
+      itemsAt.set(k, [...(itemsAt.get(k) ?? []), { id: r.id, source: r.source_id, where: r.sname, part: r.part, kind: r.kind, name: r.name, generated: r.generated === 1 }]);
+    }
+    const sends: (P.Send & P.RouteAt)[] = [];
+    const hostsAt: (P.HostAt & { item: P.Target })[] = [];
     const selfOf = new Map<number, Set<number>>();
     let paths: P.PathIndex = { prefix: new Map(), exact: new Map(), blocked: new Set() };
+    let hosts: P.HostIndex = new Map();
     try {
       for (const [k, text] of await this.readParts(routeFiles)) {
         const [source, part] = [Number(k.split('\t')[0]), k.slice(k.indexOf('\t') + 1)];
-        for (const r of P.routesIn(text)) routes.push({ ...r, source, where: where.get(source) ?? '', part });
+        const read = P.readRoutes(text);
+        for (const r of read.sends) sends.push({ ...r, source, where: where.get(source) ?? '', part });
+        for (const h of read.hosts) {
+          const item = itemsAt.get(k)?.find((i) => P.sameObject(i, h));
+          if (item) hostsAt.push({ ...h, item });
+        }
       }
-      paths = P.buildPaths(routes, index);
+      paths = P.buildPaths(sends.filter(P.plainRoute), index);
+      hosts = P.buildHosts(hostsAt, sends, index);
       // The Services the paths go to, and the workloads the places are deployed as.
       const targets = new Map<number, P.Target>();
       for (const r of [...paths.prefix.values(), ...paths.exact.values()]) for (const x of r.targets) targets.set(x.id, x);
+      for (const h of hosts.values()) for (const r of h.sends) for (const x of r.targets) targets.set(x.id, x);
       const placeOf = new Map(this.catalog.mapPlaces().map((p) => [p.item, p.id]));
       const works = (this.db
         .prepare("SELECT l.from_item, t.id, t.source_id, t.part, t.kind, t.name FROM links l JOIN items t ON t.id = l.to_item WHERE l.kind = 'deployed-as' AND l.evidence IN ('repo', 'image') AND t.part <> ''")
@@ -905,36 +927,30 @@ export class MapWork {
     const key = (x: P.Target): string => `${x.where}:${x.part}:${x.kind}:${x.name}`;
     const byId = new Map<number, P.Target>();
     for (const r of [...paths.prefix.values(), ...paths.exact.values()]) for (const x of r.targets) byId.set(x.id, x);
+    for (const h of hosts.values()) for (const r of h.sends) for (const x of r.targets) byId.set(x.id, x);
     const mark = [
       ...[...paths.prefix.values()].map((r) => `p ${r.path} ${r.hosts.join(',')} ${r.targets.map(key).sort().join(' ')}`),
       ...[...paths.exact.values()].map((r) => `e ${r.path} ${r.hosts.join(',')} ${r.targets.map(key).sort().join(' ')}`),
       ...[...paths.blocked].map((p) => `b ${p}`),
+      ...[...hosts.values()].flatMap((h) => [`h ${h.host}`, ...h.sends.map((r) => `h ${h.host} ${r.how} ${r.exact} ${r.path} ${r.dest} ${r.targets.map(key).sort().join(' ')}`)]),
       ...[...selfOf].map(([place, ids]) => `s ${place} ${[...ids].map((id) => key(byId.get(id)!)).sort().join(' ')}`),
     ].sort();
     const sig = createHash('sha1').update(mark.join('\n')).digest('hex').slice(0, 16);
-    console.error(`[map] routes read: ${routes.length} rules in ${rows.length} files, ${paths.prefix.size + paths.exact.size} paths used, ${paths.blocked.size} shared, ${selfOf.size} places with their own services, ${Date.now() - t} ms`);
-    return { paths, selfOf, sig };
+    console.error(`[map] routes read: ${sends.length} rules in ${itemsAt.size} files, ${paths.prefix.size + paths.exact.size} paths used, ${paths.blocked.size} shared, ${hosts.size} hosts, ${selfOf.size} places with their own services, ${Date.now() - t} ms`);
+    return { paths, hosts, selfOf, sig };
   }
 
   // When the routes changed since the places were last asked about their
-  // paths (a new route, a service gone, a place's own services), the places
-  // sorted at their version whose path units are not the ones last asked
-  // about wait for a 'paths' step: those units only are asked again, and the
-  // place's other lines stay as they are (12-22 사용자: 새 길 후보만 묻기).
+  // paths and addresses (a new route or host, a service gone, a place's own
+  // services), the places sorted at their version whose path or address units
+  // are not the ones last asked about wait for a 'paths' step: those units
+  // only are asked again, and the place's other lines stay as they are
+  // (12-22 사용자: 새 길 후보만 묻기).
   private async checkPaths(index: P.NameIndex, routes: RouteData): Promise<void> {
     const had = (this.db.prepare('SELECT value FROM settings WHERE key = ?').get(PATHS) as { value: string } | undefined)?.value;
     if (had === routes.sig) return;
     const t = Date.now();
-    const last = new Map<number, { version: string; sig: string }>();
-    for (const r of this.db.prepare("SELECT source_id, version, notes FROM map_runs WHERE step IN ('sort', 'paths') AND state = 'done' ORDER BY id").all() as unknown as { source_id: number; version: string; notes: string | null }[]) {
-      let sig = '';
-      try {
-        sig = String((JSON.parse(r.notes ?? '{}') as { pathsSig?: unknown }).pathsSig ?? '');
-      } catch {
-        // notes that do not read: no paths asked
-      }
-      last.set(r.source_id, { version: r.version, sig });
-    }
+    const last = this.askedLast();
     let scanned = 0;
     let wanted = 0;
     for (const p of this.catalog.mapPlaces()) {
@@ -942,9 +958,10 @@ export class MapWork {
       // Not sorted at its version yet: its sorting asks about its paths.
       if (!l || l.version !== p.version) continue;
       const f = P.prepare(null, await this.catalog.mapFiles(p.id), this.parts(p.id), this.items(p.id));
-      const { cands } = P.scan(f.texts, f.ranges, index, this.selfNames(p), routes.paths, routes.selfOf.get(p.id));
+      const { cands } = P.scan(f.texts, f.ranges, index, this.selfNames(p), routes.paths, routes.selfOf.get(p.id), routes.hosts);
       scanned++;
-      if (P.pathsSig(P.units(cands, f.texts, f.ranges)) === l.sig) continue;
+      const us = P.units(cands, f.texts, f.ranges);
+      if (P.pathsSig(us) === l.paths && P.hostsSig(us) === l.hosts) continue;
       inTx(this.db, () => {
         this.db.prepare("DELETE FROM map_runs WHERE source_id = ? AND step = 'paths' AND state = 'wanted'").run(p.id);
         this.db.prepare("INSERT INTO map_runs (source_id, step, version, started_at, state) VALUES (?, 'paths', ?, ?, 'wanted')").run(p.id, p.version, new Date().toISOString());
@@ -953,6 +970,37 @@ export class MapWork {
     }
     this.db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value').run(PATHS, routes.sig);
     console.error(`[map] paths checked: ${scanned} places, ${wanted} to ask about their paths, ${Date.now() - t} ms`);
+  }
+
+  // The path and address units each place was last asked about, by their marks.
+  private askedLast(): Map<number, { version: string; paths: string; hosts: string }> {
+    const last = new Map<number, { version: string; paths: string; hosts: string }>();
+    for (const r of this.db.prepare("SELECT source_id, version, notes FROM map_runs WHERE step IN ('sort', 'paths') AND state = 'done' ORDER BY id").all() as unknown as { source_id: number; version: string; notes: string | null }[]) {
+      let n: { pathsSig?: unknown; hostsSig?: unknown } = {};
+      try {
+        n = JSON.parse(r.notes ?? '{}') as typeof n;
+      } catch {
+        // notes that do not read: nothing asked
+      }
+      last.set(r.source_id, { version: r.version, paths: String(n.pathsSig ?? ''), hosts: String(n.hostsSig ?? '') });
+    }
+    return last;
+  }
+
+  // The other end of a line that writes a host alone is who receives it, which
+  // the program finds (prep.ts buildHosts): tied again whenever the routes or
+  // the gateways changed, with no AI. The line itself stays as it was decided.
+  private tieHosts(hosts: P.HostIndex): void {
+    const rows = this.db.prepare("SELECT id, to_item, to_count, to_name FROM map_lines WHERE origin = 'host'").all() as unknown as { id: number; to_item: number | null; to_count: number; to_name: string }[];
+    const set = this.db.prepare('UPDATE map_lines SET to_item = ?, to_count = ? WHERE id = ?');
+    inTx(this.db, () => {
+      for (const r of rows) {
+        const e = hosts.get(r.to_name)?.receiver;
+        if (!e) continue;
+        const [to, n] = [e.to?.id ?? null, e.to ? 0 : e.targets.length];
+        if (to !== r.to_item || n !== r.to_count) set.run(to, n, r.id);
+      }
+    });
   }
 
   // A place names itself, and the deploy items a deploy document says run it (self, not a pointer).
@@ -1050,7 +1098,8 @@ export class MapWork {
     const add = this.db.prepare('INSERT INTO map_lines (source_id, from_item, to_item, to_name, to_count, rel, part, line, quote, origin, at, why, checked_at, version) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
     const seen = new Set<string>();
     for (const l of lines) {
-      const key = `${l.from}:${l.to ?? l.name}:${l.part}:${l.line}`;
+      // Two addresses of one code line may have one receiver: each keeps its line.
+      const key = `${l.from}:${l.to ?? l.name}:${l.part}:${l.line}${l.origin === 'host' ? `:${l.name}` : ''}`;
       if (seen.has(key)) continue;
       seen.add(key);
       add.run(place.id, l.from, l.to, l.name, l.count, l.rel, l.part, l.line, l.quote, l.origin, l.at, l.why, now, place.version);
@@ -1064,18 +1113,18 @@ export class MapWork {
     try {
       const f = P.prepare(null, await this.catalog.mapFiles(place.id), this.parts(place.id), this.items(place.id));
       this.st.spent.masked += f.stats.masked;
-      const { cands, stats } = P.scan(f.texts, f.ranges, index, this.selfNames(place), routes.paths, routes.selfOf.get(place.id));
+      const { cands, stats } = P.scan(f.texts, f.ranges, index, this.selfNames(place), routes.paths, routes.selfOf.get(place.id), routes.hosts);
       const us = P.units(cands, f.texts, f.ranges);
       const { decided, cards, failedCards } = await this.decideUnits(agent, args, place, f, us, run);
       if (this.stopped() && decided.size < us.length) throw new Error('stopped');
       // No card could be read: the lines decided before stay.
       if (cards > 0 && failedCards === cards) throw new Error(`${failedCards} of ${cards} cards failed`);
       const { lines, count } = this.linesOf(place, f, decided);
-      // A path line saying again what a line of the same code line says: left out.
-      const spots = this.lineSpots(place.id, ['doc', 'file'], lines.filter((l) => l.origin !== 'path'));
+      // A path or an address line saying again what a line of the same code line says: left out.
+      const spots = this.lineSpots(place.id, ['doc', 'file'], lines.filter((l) => !l.words));
       inTx(this.db, () => {
-        this.db.prepare("DELETE FROM map_lines WHERE source_id = ? AND origin IN ('ai', 'shape', 'path')").run(place.id);
-        this.insert(place, lines.filter((l) => !l.path || !overlaps(spots, `${l.part}:${l.line}`, l.path, [l.to])), new Date().toISOString());
+        this.db.prepare("DELETE FROM map_lines WHERE source_id = ? AND origin IN ('ai', 'shape', 'path', 'host')").run(place.id);
+        this.insert(place, lines.filter((l) => !l.words || !overlaps(spots, `${l.part}:${l.line}`, l.words, [l.to])), new Date().toISOString());
         // Its paths were asked about with the rest.
         this.db.prepare("DELETE FROM map_runs WHERE source_id = ? AND step = 'paths' AND state = 'wanted'").run(place.id);
       });
@@ -1083,8 +1132,8 @@ export class MapWork {
         asked: us.length, ...count, masked: f.stats.masked,
         notes: {
           candidates: stats,
-          units: { name: us.filter((u) => u.type === 'name' && !u.path).length, shape: us.filter((u) => u.type === 'shape' && !u.path).length, path: us.filter((u) => u.path).length },
-          cards, failedCards, pathsSig: P.pathsSig(us),
+          units: { name: us.filter((u) => u.type === 'name' && u.by === 'name').length, shape: us.filter((u) => u.type === 'shape' && u.by === 'name').length, path: us.filter((u) => u.by === 'path').length, host: us.filter((u) => u.by === 'host').length },
+          cards, failedCards, pathsSig: P.pathsSig(us), hostsSig: P.hostsSig(us),
         },
         error: failedCards ? `${failedCards} of ${cards} cards failed` : undefined,
       });
@@ -1093,34 +1142,38 @@ export class MapWork {
     }
   }
 
-  // A place sorted already, asked about its paths only (the routes changed
-  // since): its path lines are made again, and every other line of it stays
-  // as it was decided (asking again changes answers: 12-22 시험).
+  // A place sorted already, asked about its paths or its addresses only, those
+  // whose candidates changed (the routes changed since): their lines are made
+  // again, and every other line of it stays as it was decided (asking again
+  // changes answers: 12-22 시험).
   private async askPaths(agent: AgentPlugin, args: string[], place: Place, index: P.NameIndex, routes: RouteData): Promise<void> {
     const run = this.openRun(place, 'paths');
     try {
       const f = P.prepare(null, await this.catalog.mapFiles(place.id), this.parts(place.id), this.items(place.id));
       this.st.spent.masked += f.stats.masked;
-      const { cands, stats } = P.scan(f.texts, f.ranges, index, this.selfNames(place), routes.paths, routes.selfOf.get(place.id));
-      // The mark is of every path unit (as checkPaths sees it); a path whose
-      // code line says the same in a line already is not asked about.
-      const sig = P.pathsSig(P.units(cands, f.texts, f.ranges));
+      const { cands, stats } = P.scan(f.texts, f.ranges, index, this.selfNames(place), routes.paths, routes.selfOf.get(place.id), routes.hosts);
+      // The marks are of every path and address unit (as checkPaths sees
+      // them); one whose code line says the same in a line already is not asked about.
+      const all = P.units(cands, f.texts, f.ranges);
+      const marks = { pathsSig: P.pathsSig(all), hostsSig: P.hostsSig(all) };
+      const had = this.askedLast().get(place.id);
+      const again = [...(marks.pathsSig !== had?.paths ? ['path' as const] : []), ...(marks.hostsSig !== had?.hosts ? ['host' as const] : [])];
       const spots = this.lineSpots(place.id, ['doc', 'file', 'ai', 'shape']);
-      const open = cands.map((c) => ({ ...c, names: c.names.filter((n) => !n.route || !overlaps(spots, `${c.file}:${c.line}`, n.name, n.targets.map((t) => t.id))) }));
-      const us = P.units(open, f.texts, f.ranges).filter((u) => u.path);
+      const open = cands.map((c) => ({ ...c, names: c.names.filter((n) => (!n.route && !n.host) || !overlaps(spots, `${c.file}:${c.line}`, wordsOf(n), n.targets.map((t) => t.id))) }));
+      const us = P.units(open, f.texts, f.ranges).filter((u) => again.some((k) => k === u.by));
       const { decided, cards, failedCards } = us.length ? await this.decideUnits(agent, args, place, f, us, run) : { decided: new Map<P.Unit, { d: Decision; shown: P.Target[] }>(), cards: 0, failedCards: 0 };
       if (this.stopped() && decided.size < us.length) throw new Error('stopped');
       // No card could be read: the lines decided before stay.
       if (cards > 0 && failedCards === cards) throw new Error(`${failedCards} of ${cards} cards failed`);
       const { lines, count } = this.linesOf(place, f, decided);
       inTx(this.db, () => {
-        this.db.prepare("DELETE FROM map_lines WHERE source_id = ? AND origin = 'path'").run(place.id);
-        this.insert(place, lines.filter((l) => !l.path || !overlaps(spots, `${l.part}:${l.line}`, l.path, [l.to])), new Date().toISOString());
+        for (const origin of again) this.db.prepare('DELETE FROM map_lines WHERE source_id = ? AND origin = ?').run(place.id, origin);
+        this.insert(place, lines.filter((l) => !l.words || !overlaps(spots, `${l.part}:${l.line}`, l.words, [l.to])), new Date().toISOString());
         this.db.prepare("DELETE FROM map_runs WHERE source_id = ? AND step = 'paths' AND state = 'wanted'").run(place.id);
       });
       this.closeRun(run, 'done', {
         asked: us.length, ...count, masked: f.stats.masked,
-        notes: { candidates: stats, units: { path: us.length }, cards, failedCards, pathsSig: sig },
+        notes: { candidates: stats, units: { path: us.filter((u) => u.by === 'path').length, host: us.filter((u) => u.by === 'host').length }, cards, failedCards, ...marks },
         error: failedCards ? `${failedCards} of ${cards} cards failed` : undefined,
       });
     } catch (e) {
@@ -1128,23 +1181,24 @@ export class MapWork {
     }
   }
 
-  // The units asked PER_CARD at a time, names and paths never on one card
-  // (12-22 사용자: 길 후보는 이름 후보와 섞어 묻지 않는다). An answer that
-  // could not be read is asked again in two halves (shorter answers).
+  // The units asked PER_CARD at a time, names, paths and addresses never on
+  // one card (12-22 사용자: 길 후보는 이름 후보와 섞어 묻지 않는다); addresses
+  // are asked with words of their own. An answer that could not be read is
+  // asked again in two halves (shorter answers).
   private async decideUnits(agent: AgentPlugin, args: string[], place: Place, f: { texts: Map<string, string> }, us: P.Unit[], run: number): Promise<{ decided: Map<P.Unit, { d: Decision; shown: P.Target[] }>; cards: number; failedCards: number }> {
-    const instructions = bundleText(this.texts.sort);
-    if (!instructions) throw new Error('no map instructions in the bundles');
+    const words = { name: bundleText(this.texts.sort), host: bundleText(this.texts.hosts) };
+    if (!words.name || !words.host) throw new Error('no map instructions in the bundles');
     const summary = this.summaryOf(place);
     const decided = new Map<P.Unit, { d: Decision; shown: P.Target[] }>();
     let failedCards = 0;
     const cards: P.Unit[][] = [];
-    for (const group of [us.filter((u) => !u.path), us.filter((u) => u.path)]) for (let k = 0; k < group.length; k += PER_CARD) cards.push(group.slice(k, k + PER_CARD));
+    for (const group of (['name', 'path', 'host'] as const).map((by) => us.filter((u) => u.by === by))) for (let k = 0; k < group.length; k += PER_CARD) cards.push(group.slice(k, k + PER_CARD));
     // One card asked once: its decisions kept, or false when the answer could not be read.
     const decide = async (list: P.Unit[]): Promise<boolean> => {
       if (this.stopped()) return false;
       const card = this.card(place, summary, list, f.texts);
       try {
-        const cmd = await agent.workCommand!({ cwd: this.workDir, modelArgs: args, instructions });
+        const cmd = await agent.workCommand!({ cwd: this.workDir, modelArgs: args, instructions: list[0]!.by === 'host' ? words.host : words.name });
         const { r } = await this.ask(agent, cmd, card.text, CARD_MS, run);
         if (!r.ok) throw new Error(failKind(r));
         if (pastUnits(r.text, list.length)) throw new Error('keyed past the units');
@@ -1172,7 +1226,9 @@ export class MapWork {
   }
 
   // The lines the units decided to point make. A path's line names the
-  // service its route sends to (the path stays in the line's quote).
+  // service its route sends to (the path stays in the line's quote). An
+  // address's line names that service too, or the host itself when only who
+  // receives it is known; its other end is the program's, not the worker's.
   private linesOf(place: Place, f: { texts: Map<string, string>; ranges: Map<string, P.Range[]> }, decided: Map<P.Unit, { d: Decision; shown: P.Target[] }>): { lines: NewLine[]; count: { yes: number; no: number; unsure: number } } {
     const lines: NewLine[] = [];
     const count = { yes: 0, no: 0, unsure: 0 };
@@ -1180,17 +1236,23 @@ export class MapWork {
       count[d.v]++;
       if (d.v !== 'yes') continue;
       const line = (m: P.Member, t: P.Target | null, n: number, origin: MapOrigin, why = d.why): void => {
+        const service = m.route ? (m.targets[0]?.name ?? m.name).split('/').pop()! : (m.host?.service ?? m.host?.host);
         lines.push({
           from: P.containing(f.ranges.get(m.file), m.line)?.id ?? place.item,
-          to: t?.id ?? null, name: m.route ? (m.targets[0]?.name ?? m.name).split('/').pop()! : m.name, count: t ? 0 : n, rel: d.rel || '가리킴', part: m.file, line: m.line,
+          to: t?.id ?? null, name: service ?? m.name, count: t ? 0 : n, rel: d.rel || '가리킴', part: m.file, line: m.line,
           quote: (f.texts.get(m.file)?.split('\n')[m.line - 1] ?? '').trim().slice(0, 300), origin, at: d.at, why,
-          ...(m.route ? { path: m.name } : {}),
+          ...(m.route || m.host ? { words: wordsOf(m) } : {}),
         });
       };
+      if (u.by === 'host') {
+        const ex = u.examples[d.ex - 1] ?? u.examples[0]!;
+        for (const m of u.type === 'name' ? [ex] : u.members) line(m, m.host!.to, m.targets.length, 'host', u.type === 'name' || u.examples.includes(m) ? d.why : `같은 모양 · 보기 ${ex.file}:${ex.line}`);
+        continue;
+      }
       const chosen = typeof d.to === 'number' ? shown[d.to - 1] : undefined;
       if (u.type === 'name') {
         const ex = u.examples[d.ex - 1] ?? u.examples[0]!;
-        line(ex, chosen ?? null, ex.targets.length, u.path ? 'path' : 'ai');
+        line(ex, chosen ?? null, ex.targets.length, u.by === 'path' ? 'path' : 'ai');
       } else {
         // A line decided by its shape reaches no farther than the example's
         // own pointer did: an example pointing inside this repo does not
@@ -1201,7 +1263,7 @@ export class MapWork {
           const ts = (chosen ? m.targets.filter((t) => t.kind === chosen.kind) : m.targets).filter((t) => far === 2 || P.nearness(place.id, m.file, t)[0] < 2);
           const t = ts.length ? P.nearest(place.id, m.file, ts) : null;
           const own = u.examples.includes(m);
-          line(m, t, ts.length, u.path ? 'path' : own ? 'ai' : 'shape', own ? d.why : `같은 모양 · 보기 ${ex.file}:${ex.line}`);
+          line(m, t, ts.length, u.by === 'path' ? 'path' : own ? 'ai' : 'shape', own ? d.why : `같은 모양 · 보기 ${ex.file}:${ex.line}`);
         }
       }
     }
@@ -1219,8 +1281,10 @@ export class MapWork {
       const ts = P.byNearness(place.id, ex1.file, ex1.targets);
       shown.push(ts.slice(0, 6));
       // Units by number, their examples by letter: an answer keyed by example shows as one.
-      out.push(u.type === 'name' ? `## 묶음 ${k + 1} · 이름 묶음: '${ex1.name}' (${u.members.length}곳)` : `## 묶음 ${k + 1} · 설정의 모양 묶음 (${u.members.length}곳)`);
-      out.push(`상대 후보(보기 가의 이름 '${ex1.name}'): ${ts.slice(0, 6).map((t, j) => `(${j + 1}) ${label(t)}`).join(' · ')}${ts.length > 6 ? ` 외 ${ts.length - 6}곳` : ''}`);
+      out.push(u.type === 'name' ? `## 묶음 ${k + 1} · ${u.by === 'host' ? '주소' : '이름'} 묶음: '${ex1.name}' (${u.members.length}곳)` : `## 묶음 ${k + 1} · 설정의 모양 묶음 (${u.members.length}곳)`);
+      const h = ex1.host;
+      if (h) out.push(`주소 '${ex1.name}': ${h.from.kind} ${h.from.name} [${h.from.where}: ${h.from.part}:${h.from.line}]이 ${h.service ? `이 길을 서비스 '${h.service}'로 보낸다` : '이 주소를 받는다'}${h.to ? '' : `(이런 항목이 ${h.targets.length}곳)`}.`);
+      else out.push(`상대 후보(보기 가의 이름 '${ex1.name}'): ${ts.slice(0, 6).map((t, j) => `(${j + 1}) ${label(t)}`).join(' · ')}${ts.length > 6 ? ` 외 ${ts.length - 6}곳` : ''}`);
       const r = ex1.route;
       if (r) out.push(`길 '${ex1.name}': ${r.kind} ${r.name} [${r.where}: ${r.part}:${r.line}]이 이 길을 '${r.dest}'로 보낸다.`);
       u.examples.forEach((m, j) => {
@@ -1326,7 +1390,7 @@ export class MapWork {
              l.to_name AS name, l.to_count AS count, l.rel, l.origin, l.at, l.why, l.part, l.line, l.quote, l.checked_at AS checkedAt, l.version, es.version AS evNow
            FROM map_lines l JOIN items f ON f.id = l.from_item JOIN sources es ON es.id = l.source_id LEFT JOIN items o ON o.id = l.to_item LEFT JOIN sources os ON os.id = o.source_id
            WHERE ${cond}
-           ORDER BY (l.at <> '' AND (instr(?, l.at) > 0 OR instr(?, l.at) > 0)), CASE l.origin WHEN 'file' THEN 0 WHEN 'doc' THEN 1 WHEN 'ai' THEN 2 WHEN 'path' THEN 2 ELSE 3 END, l.id LIMIT ?`,
+           ORDER BY (l.at <> '' AND (instr(?, l.at) > 0 OR instr(?, l.at) > 0)), CASE l.origin WHEN 'file' THEN 0 WHEN 'doc' THEN 1 WHEN 'ai' THEN 2 WHEN 'path' THEN 2 WHEN 'host' THEN 2 ELSE 3 END, l.id LIMIT ?`,
         )
         .all(...args, PLACES[3]!, PLACES[4]!, rest) as unknown as Row[];
       return {
@@ -1419,7 +1483,7 @@ export class MapWork {
         const own = new Map((this.db.prepare("SELECT source_id, id FROM items WHERE part = ''").all() as unknown as { source_id: number; id: number }[]).map((r) => [r.source_id, r.id]));
         named = rows
           .filter((r) => {
-            const c = P.lookup(index, r.name).filter((t) => t.id !== r.lfrom && t.id !== own.get(r.lsource) && (r.origin !== 'path' || P.DEST_KINDS.has(t.kind)));
+            const c = P.lookup(index, r.name).filter((t) => t.id !== r.lfrom && t.id !== own.get(r.lsource) && ((r.origin !== 'path' && r.origin !== 'host') || P.DEST_KINDS.has(t.kind)));
             return P.lineCandidates(c, r.count)?.some((t) => t.id === id) ?? false;
           })
           .map(({ lsource: _s, lfrom: _f, ...r }) => toLine(r));

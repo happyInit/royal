@@ -111,7 +111,8 @@ process.stdin.on('end', () => {
     const first = (k) => (input.split('## 묶음 ' + k + ' · ')[1] || '').match(/보기 가: (\\S+?):\\d+/);
     done(Object.fromEntries(n.map((k) => {
       const f = first(k);
-      return [k, { v: '가리킨다', to: many ? '여럿' : 1, ex: '가', rel: '가리킴', at: many && f && f[1].startsWith('scripts/') ? '시험이나 보조 스크립트' : '설정', why: '시험' }];
+      const address = (input.split('## 묶음 ' + k + ' · ')[1] || '').split('\\n')[1]?.startsWith("주소 '");
+      return [k, { v: '가리킨다', to: many ? '여럿' : 1, ex: '가', rel: address ? '부름' : '가리킴', at: many && f && f[1].startsWith('scripts/') ? '시험이나 보조 스크립트' : '설정', why: '시험' }];
     })));
   } else done({ what: '시험용', where: '모름' });
 });
@@ -427,7 +428,7 @@ try {
   expect('its other lines stay as they were decided (the same lines, not made again)', `${kept.length > 0} ${JSON.stringify(sb.out.filter((l) => l.origin === 'ai' || l.origin === 'shape').map((l) => l.id).sort()) === JSON.stringify(kept)}`, 'true true');
   expect('its path lines are made again', sb.out.filter((l) => l.origin === 'path').map((l) => `${l.other?.kind} ${l.other?.name}`).sort(), ['Service audit-api', 'Service fx-api', 'Service ledger-api']);
   expect('path lines are counted apart', (await call('map.state')).lines.path >= 2, true);
-  expect('the routes are read by the program: the core says only counts', /\[map\] routes read: \d+ rules in \d+ files, \d+ paths used, \d+ shared, \d+ places with their own services/.test(log), true);
+  expect('the routes are read by the program: the core says only counts', /\[map\] routes read: \d+ rules in \d+ files, \d+ paths used, \d+ shared, \d+ hosts, \d+ places with their own services/.test(log), true);
 
   {
     // An item goes away (12-25: with it went the lines of repos nobody read
@@ -470,7 +471,7 @@ try {
   const { MAP_TOOLS } = require(join(root, 'tooldefs.cjs'));
   expect('two map tools, find a word and read one item', MAP_TOOLS.map((t) => `${t.name}:${t.inputSchema.required.join(',')}`), ['map_find:query', 'map_item:id']);
   expect('find says the places it looks in, the files too, and what it does not search', ['the names of items', "the names the map's lines point to", "the paths of the repos' files", 'the evidence lines', 'every repo it is in', 'Then it searches the text of the files in every repo Royal holds', 'by file and line number only', 'Files Royal leaves unread'].every((w) => MAP_TOOLS[0].description.includes(w)), true);
-  expect('item says what each of the six origins means, and the marks', ['file (', 'doc (', 'ai (', 'shape (', 'path (', 'program (', "'test or helper script'", "'repo changed since'", "'Lines that only name it'", 'through shared packages'].every((w) => MAP_TOOLS[1].description.includes(w)), true);
+  expect('item says what each of the seven origins means, and the marks', ['file (', 'doc (', 'ai (', 'shape (', 'path (', 'host (', 'program (', "'test or helper script'", "'repo changed since'", "'Lines that only name it'", 'through shared packages'].every((w) => MAP_TOOLS[1].description.includes(w)), true);
   const svcDoc = (name) => `apiVersion: v1\nkind: Service\nmetadata:\n  name: ${name}\nspec:\n  ports:\n    - port: 8080\n`;
   writeFileSync(join(ops, 'apps/seed.yaml'), svcDoc('seed-api'));
   git(ops, 'add', '-A');
@@ -676,7 +677,8 @@ try {
   }
   expect('another failure than a gone item is not called gone', thrown, 'database is locked');
   bundle('src/core/map/prep.ts', join(root, 'prep.cjs'));
-  const { lineCandidates } = require(join(root, 'prep.cjs'));
+  const P = require(join(root, 'prep.cjs'));
+  const { lineCandidates } = P;
   const T = (id, kind, name) => ({ id, source: id, where: 'w', part: 'p', kind, name, generated: false });
   const four = [T(1, 'Deployment', 'svc-x'), T(2, 'Service', 'svc-x'), T(3, 'Service', 'svc-x'), T(4, 'Repository', 'svc-x')];
   const ids = (c) => (c ? c.map((t) => t.id) : null);
@@ -691,6 +693,133 @@ try {
   const firstIn = longText.split('\n').find((l) => l.includes('src/made-up.ts:1 '));
   expect('thirty lines a part by default, with how many there are (the deploy documents counted)', `${/What leans on it \(30 of 47\):/.test(longText)} ${longText.split('\n').filter((l) => l.includes('src/made-up.ts:')).length}`, 'true 28');
   expect('a quote is cut at 200 characters and a reason at 300', `${firstIn?.match(/"(q+…)"/)?.[1].length} ${firstIn?.match(/why: (w+…)/)?.[1].length}`, '200 300');
+  // ---- Hosts (주소 읽기): who receives a host, and where an address with a path goes.
+  {
+    let n = 100;
+    const at = { source: 1, where: 'ops', part: 'a.yaml' };
+    // Each document an item of its own; its Services are what the rules send to.
+    const world = (docs) => {
+      const [hosts, sends, rows] = [[], [], []];
+      for (const d of docs) {
+        const where = { ...at, ...d.at };
+        const id = n++;
+        const name = d.ns ? `${d.ns}/${d.name}` : d.name;
+        rows.push({ id, source_id: where.source, part: where.part, kind: d.kind, name, generated: d.generated ? 1 : 0, skind: 'repo', sname: where.where });
+        const read = P.readRoutes(JSON.stringify({ kind: d.kind, metadata: { name: d.name, ...(d.ns ? { namespace: d.ns } : {}) }, spec: d.spec ?? {} }));
+        for (const h of read.hosts) hosts.push({ ...h, item: { id, source: where.source, where: where.where, part: where.part, kind: d.kind, name, generated: !!d.generated } });
+        for (const r of read.sends) sends.push({ ...r, ...where });
+      }
+      return P.buildHosts(hosts, sends, P.buildIndex(rows));
+    };
+    const gate = (name, hosts, more = {}) => ({ kind: 'Gateway', name, spec: { servers: [{ hosts }] }, ...more });
+    const vs = (name, hosts, http, more = {}, gateways = []) => ({ kind: 'VirtualService', name, spec: { hosts, http, gateways }, ...more });
+    const to = (host) => [{ destination: { host } }];
+    const svcOf = (name, more = {}) => ({ kind: 'Service', name, ...more });
+    const end = (w, host, path = '') => {
+      const e = P.hostEnd(w.get(host), path);
+      return `${e.service ?? '-'} ${e.to ? `${e.to.kind} ${e.to.name}` : `none of ${e.targets.length}`}`;
+    };
+    const w1 = world([
+      gate('exact', ['shop/a.example.invalid']), gate('wide', ['*.example.invalid']), gate('closer', ['*.b.example.invalid']), gate('all', ['*']),
+      vs('one', ['a.example.invalid', 'x.example.invalid', 'y.b.example.invalid'], [], {}, ['wide', 'shop/closer']), vs('apart', ['z.example.invalid'], [], {}, ['elsewhere']),
+      vs('only', ['lone.example.test'], [], {}, ['all']), vs('only', ['lone.example.test'], [], { generated: true, at: { part: 'out/only.yaml' } }),
+      vs('bridge', ['far.example.test'], []), vs('made', ['far.example.test'], [], { generated: true, at: { part: 'out/made.yaml' } }), gate('out', ['far.example.test']), gate('in', ['far.example.test']), vs('two', ['many.example.test'], []), vs('three', ['many.example.test'], []),
+      gate('kept', ['copy.example.test']), gate('kept', ['copy.example.test'], { generated: true, at: { part: 'out/kept.yaml' } }),
+      vs('inner', ['pay', 'pay.shop.svc.cluster.local', '192.0.2.7', '${host}.example.test'], []),
+    ]);
+    expect('who receives a host: the gateway that writes it, else the one whose pattern comes closest', ['a.example.invalid', 'x.example.invalid', 'y.b.example.invalid'].map((h) => end(w1, h)), ['- Gateway exact', '- Gateway wide', '- Gateway closer']);
+    expect('a pattern of a gateway no route of the host is attached to says nothing (another cluster\'s): the route that writes it', end(w1, 'z.example.invalid'), '- VirtualService apart');
+    expect('no gateway writes it (one for every host says nothing): the one route that does, a copy of it aside; several: none is chosen', [end(w1, 'lone.example.test'), end(w1, 'many.example.test')], ['- VirtualService only', '- none of 2']);
+    expect('two gateways, and a route a person wrote beside one a machine made of something else: none is chosen', end(w1, 'far.example.test'), '- none of 2');
+    expect('a gateway and the copy a machine made of it are one', end(w1, 'copy.example.test'), '- Gateway kept');
+    expect('a cluster\'s own names and templates are no hosts; an address in numbers is', ['pay', 'pay.shop.svc.cluster.local', '${host}.example.test', '192.0.2.7'].map((h) => w1.has(h)), [false, false, false, true]);
+    const w2 = world([
+      gate('g', ['s.example.test']), svcOf('cart'), svcOf('site'), svcOf('files'),
+      vs('r', ['s.example.test'], [
+        { match: [{ uri: { prefix: '/cart' } }], route: to('cart') },
+        { match: [{ uri: { prefix: '/old' } }], redirect: { uri: '/new' } },
+        { match: [{ uri: { exact: '/only' } }], route: to('files') },
+        { match: [{ uri: { regex: '/doc/.*[.]pdf' } }], route: to('files') },
+        { match: [{ uri: { prefix: '/gone' } }], route: to('no-such') },
+        { route: to('site') },
+      ]),
+    ]);
+    expect('an address with a path: the service of the longest prefix, the root rule for the rest', ['/cart/v1/items', '/cartoon', '/only', '/only/more'].map((p) => end(w2, 's.example.test', p)), ['cart Service cart', 'site Service site', 'files Service files', 'site Service site']);
+    expect('a path a rule redirects, one a pattern may send elsewhere, and one to a service nobody holds: who receives the host', ['/old/a', '/doc/a.pdf', '/gone/a', '', '/'].map((p) => end(w2, 's.example.test', p)), Array(5).fill('- Gateway g'));
+    const w3 = world([
+      gate('g', ['h.example.test', 'e.example.test']), svcOf('book', { ns: 'one' }), svcOf('book', { ns: 'two', at: { part: 'b.yaml' } }), svcOf('other'),
+      vs('r1', ['h.example.test'], [{ match: [{ uri: { prefix: '/v1' } }], route: to('book') }], { ns: 'one' }),
+      vs('r2', ['h.example.test'], [{ match: [{ uri: { prefix: '/v1' } }], route: to('book') }], { ns: 'two', at: { part: 'b.yaml' } }),
+      vs('r3', ['e.example.test'], [{ match: [{ headers: { beta: { exact: '1' } } }], route: to('other') }, { route: to('book.one.svc.cluster.local') }]),
+    ]);
+    expect('the same service in two namespaces is one service, tied to none; a rule for a header that sends elsewhere leaves the host', [end(w3, 'h.example.test', '/v1/x'), end(w3, 'e.example.test', '/v1/x')], ['book none of 2', '- Gateway g']);
+    const scanOf = (file, text, selfIds, hosts = w2) => P.scan(new Map([[file, text]]), new Map(), new Map(), new Set(), undefined, selfIds, hosts).cands;
+    const namesOf = (cands) => cands.flatMap((c) => c.names.map((x) => `${c.line} ${x.name}`));
+    expect('addresses in code: a port aside, upper case, a path; not a longer name, a mail address, a comment or a key', namesOf(scanOf('a.ts', [
+      "const a = 'https://S.example.test:8443/cart/v1';", "const b = 's.example.test:443';", "const c = 'https://user:pw@s.example.test/only';",
+      "const d = 'https://my.s.example.test/cart';", "const e = 'help@s.example.test';", '// https://s.example.test/cart', "const f = { 's.example.test': 1 };",
+    ].join('\n'))), ['1 s.example.test/cart', '2 s.example.test', '3 s.example.test/only']);
+    const cartId = w2.get('s.example.test').sends.find((r) => r.path === '/cart').targets[0].id;
+    expect('an address of the place\'s own Service is asked about by its host alone', namesOf(scanOf('a.ts', "const a = 'https://s.example.test/cart/v1';", new Set([cartId]))), ['1 s.example.test']);
+    const own = "hosts:\n  - s.example.test\nother: https://s.example.test/cart\n";
+    const drawn = (kind) => namesOf(P.scan(new Map([['g.yaml', own]]), new Map([['g.yaml', [{ id: 9, kind, name: 'g', from: 1, to: 2 }]]]), new Map(), new Set(), undefined, undefined, w2).cands);
+    expect('a line of a route or a gateway itself defines the host, it does not lean on it; the same line of another object does', ['Gateway', 'VirtualService', 'ServiceEntry'].map((k) => drawn(k).join(', ')), ['3 s.example.test/cart', '3 s.example.test/cart', '2 s.example.test, 3 s.example.test/cart']);
+    const envs = new Map([['d.yaml', 'kind: Deployment\nspec:\n  env:\n    - name: API_URL\n      value: https://s.example.test\n    - name: CORS\n      value: https://s.example.test\n    - value: https://s.example.test\n      name: LAST\n']]);
+    expect('settings of different names are asked about apart', P.units(P.scan(envs, new Map(), new Map(), new Set(), undefined, undefined, w2).cands, envs, new Map()).map((u) => `${u.by} ${u.key}`), ['API_URL', 'CORS', 'LAST'].map((x) => `host host yaml Deployment spec.env[].value ${x} → host`));
+  }
+  {
+    // End to end: addresses svc-a writes already, and the gateways that receive them come later.
+    writeFileSync(join(svc, 'src/addresses.ts'), ["export const cart = 'https://shop.example.invalid:8443/cart/v1/items';", "export const shop = 'https://shop.example.invalid';", "export const origins = ['https://both.example.invalid'];", "export const pair = ['left.example.invalid', 'right.example.invalid'];", ''].join('\n'));
+    git(svc, 'add', '-A');
+    git(svc, 'commit', '-q', '-m', 'addresses');
+    await call('ssot.readAll');
+    await call('map.run', { press: true });
+    const was = await call('map.item', { id: place.id });
+    const others = (it) => JSON.stringify(it.out.filter((l) => !['host', 'program'].includes(l.origin)).map((l) => l.id).sort((a, b) => a - b));
+    const hostLines = (it) => it.out.filter((l) => l.origin === 'host').map((l) => `${l.name} → ${l.other ? `${l.other.kind} ${l.other.name}` : `none of ${l.count}`} ${l.rel}`).sort();
+    const gw = (name, ...hosts) => `apiVersion: networking.istio.io/v1\nkind: Gateway\nmetadata:\n  name: ${name}\nspec:\n  servers:\n    - hosts:\n${hosts.map((h) => `        - ${h}\n`).join('')}`;
+    const shop = gw('shop-gate', 'shop.example.invalid', 'left.example.invalid', 'right.example.invalid');
+    const web = 'apiVersion: networking.istio.io/v1\nkind: VirtualService\nmetadata:\n  name: shop-web\n  namespace: shop\nspec:\n  hosts:\n    - shop.example.invalid\n  http:\n' + rule('/cart', 'cart-api');
+    const cart = 'apiVersion: v1\nkind: Service\nmetadata:\n  name: cart-api\n  namespace: shop\nspec:\n  ports:\n    - port: 80\n';
+    const gates = async (words, ...docs) => {
+      writeFileSync(join(ops, 'apps/gates.yaml'), docs.join('---\n'));
+      git(ops, 'add', '-A');
+      git(ops, 'commit', '-q', '-m', words);
+      await call('ssot.readAll');
+      const from = runsNow().length;
+      const ended = (await call('map.run', { press: true })).ended;
+      return { ended, cards: runsNow().slice(from).filter((r) => r.input.startsWith('# 가려낼 것: svc-a\n')) };
+    };
+    const both = gw('both-two', 'both.example.invalid');
+    {
+      // Through a shared package: the address it calls, not one it only allows.
+      const d = new DatabaseSync(':memory:');
+      d.exec(`ATTACH '${join(data, 'royal.db')}' AS live`);
+      for (const t of d.prepare("SELECT name, sql FROM live.sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'").all()) d.exec(`${t.sql}; INSERT INTO main.${t.name} SELECT * FROM live.${t.name}`);
+      d.exec('DETACH live');
+      const through = new MapWork(d, { mapPlaces: () => [] }, null, () => [], root, root, { browse: [], sort: [], hosts: [] }, () => undefined, true);
+      const at = d.prepare("SELECT l.source_id AS s, l.from_item AS f, l.part FROM map_reach r JOIN map_lines l ON l.source_id = r.pkg_source AND l.part = r.part WHERE r.source_id = ? AND l.part = 'lib/charge.js' LIMIT 1").get(svcId);
+      const put = d.prepare("INSERT INTO map_lines (source_id, from_item, to_item, to_name, to_count, rel, part, line, quote, origin, at, why, checked_at, version) VALUES (?, ?, NULL, ?, 2, ?, ?, 1, 'q', 'host', '', '', '2026-01-02T03:04:05.000Z', NULL)");
+      for (const [name, rel] of [['called.example.test', '부름'], ['allowed.example.test', '허용 목록']]) put.run(at.s, at.f, name, rel, at.part);
+      expect('through a package: the address it calls, not one it only allows', through.item(place.id).via.out.map((v) => v.name).filter((x) => x.endsWith('.example.test')), ['called.example.test']);
+      d.close();
+    }
+    const first = await gates('gateways', shop, gw('both-one', 'both.example.invalid'), both, web, cart);
+    expect('new hosts: the place sorted already is asked about its addresses only, on a card of their own, with words of their own', `${first.ended} ${first.cards.length} ${first.cards.flatMap((r) => [...r.input.matchAll(/^## 묶음 \d+ · (.*)$/gm)].map((m) => m[1])).sort().join(' / ')} ${first.cards.every((r) => r.args.join(' ').includes('이 주소가 바뀌거나 없어지면'))}`, "done 1 주소 묶음: 'both.example.invalid' (1곳) / 주소 묶음: 'left.example.invalid' (1곳) / 주소 묶음: 'right.example.invalid' (1곳) / 주소 묶음: 'shop.example.invalid' (1곳) / 주소 묶음: 'shop.example.invalid/cart' (1곳) true");
+    expect('the card says who receives the host, or which rule sends the path on', [/주소 'shop\.example\.invalid': Gateway shop-gate \[gitops: apps\/gates\.yaml:\d+\]이 이 주소를 받는다\./, /주소 'shop\.example\.invalid\/cart': VirtualService shop-web \[gitops: apps\/gates\.yaml:\d+\]이 이 길을 서비스 'cart-api'로 보낸다\./, /주소 'both\.example\.invalid': .*이 주소를 받는다\(이런 항목이 2곳\)\./].map((re) => re.test(first.cards[0]?.input ?? '')), [true, true, true]);
+    const now = await call('map.item', { id: place.id });
+    expect('an address line: with a path its service, a host alone who receives it, a host several receive stays by its name; two hosts of one line each have theirs', hostLines(now), ['both.example.invalid → none of 2 부름', 'cart-api → Service shop/cart-api 부름', 'left.example.invalid → Gateway shop-gate 부름', 'right.example.invalid → Gateway shop-gate 부름', 'shop.example.invalid → Gateway shop-gate 부름']);
+    expect('its other lines stay as they were, the path lines among them', `${others(was).length > 9} ${others(now) === others(was)}`, 'true true');
+    expect('they are counted apart', (await call('map.state')).lines.host >= 3, true);
+    const gateCard = A.describeItem(now, built2);
+    expect('the item says how the line leans on it and that no one receiver was chosen', `${gateCard.includes("'both.example.invalid' (2 routes or gateways take that address; the map did not choose which) · 부름 · from host")} ${gateCard.includes('host = the line writes an address')}`, 'true true');
+    const second = await gates('one gateway less', shop, gw('both-one', 'both.example.invalid'), web, cart);
+    const tied = await call('map.item', { id: place.id });
+    const idOf = (it) => it.out.find((l) => l.name === 'both.example.invalid')?.id;
+    expect('one receiver left: the same line is tied to it by the program, with nothing asked', `${second.ended} ${second.cards.length} ${hostLines(tied)[0]} ${idOf(tied) === idOf(now)}`, 'done 0 both.example.invalid → Gateway both-one 부름 true');
+    const third = await gates('no gateways', cart);
+    expect('the hosts gone from the routes: their lines go, the others stay', `${third.ended} ${third.cards.length} ${hostLines(await call('map.item', { id: place.id })).length} ${others(await call('map.item', { id: place.id })) === others(was)}`, 'done 0 0 true');
+  }
   // A place taken out: the lines of the others that pointed into it stay, tied to nothing. Last here: it takes the place apart.
   const into = (where) => {
     const d = new DatabaseSync(join(data, 'royal.db'), { readOnly: true });

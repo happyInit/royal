@@ -54,7 +54,7 @@ function progress(s: MapState): HTMLDivElement {
   const l = s.lines;
   const parts = [
     `${W.map} · 레포 ${n(p.browsed)}/${n(p.total)} 훑음 · 가려냄 ${n(p.sorted)}/${n(p.total)}`,
-    `선 ${n(l.total)}(${W.origin.doc} ${n(l.doc)} · ${W.origin.file} ${n(l.file)} · ${W.origin.ai} ${n(l.ai)} · ${W.origin.shape} ${n(l.shape)}${l.path ? ` · ${W.origin.path} ${n(l.path)}` : ''})`,
+    `선 ${n(l.total)}(${W.origin.doc} ${n(l.doc)} · ${W.origin.file} ${n(l.file)} · ${W.origin.ai} ${n(l.ai)} · ${W.origin.shape} ${n(l.shape)}${l.path ? ` · ${W.origin.path} ${n(l.path)}` : ''}${l.host ? ` · ${W.origin.host} ${n(l.host)}` : ''})`,
     `짜임 ${n(s.parts)}`,
   ];
   if (l.via) parts.splice(2, 0, `${W.via} ${n(l.via)}`);
@@ -66,6 +66,8 @@ function progress(s: MapState): HTMLDivElement {
 
 function endLabel(l: MapLine): string {
   if (l.other) return `${l.other.kind} ${l.other.name} [${at(l.other.where, l.other.part)}]`;
+  // A host alone (주소 읽기): the routes or gateways that take it, not items of its name.
+  if (l.origin === 'host' && l.name.includes('.') && l.count > 1) return `${l.name} (받는 곳 ${n(l.count)}곳, 하나로 못 정함)`;
   return l.count > 1 ? `${l.name} (같은 이름 ${n(l.count)}곳, 하나로 못 정함)` : `${l.name} (SSOT 밖)`;
 }
 

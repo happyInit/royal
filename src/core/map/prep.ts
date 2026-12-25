@@ -380,6 +380,11 @@ export function lookup(index: NameIndex, name: string): Target[] {
 // prefix goes to, and the sorting decides, as for any name.
 export const ROUTE_KINDS = new Set(['VirtualService', 'HTTPRoute', 'Ingress']);
 
+// The kinds that write the hosts (주소 읽기): the routes, and the gateways that
+// receive them (Istio Gateway, istio.io/latest/docs/reference/config/networking/gateway/#Server;
+// Gateway API Gateway, gateway-api.sigs.k8s.io/reference/spec/#listener).
+export const HOST_KINDS = new Set([...ROUTE_KINDS, 'Gateway']);
+
 export interface Route {
   kind: string;
   name: string;
@@ -399,14 +404,35 @@ export interface RouteAt extends Route {
   part: string;
 }
 
+// A rule as it is written, also one that names no one path. how: 'path' a
+// plain prefix or an exact path · 'pattern' a regular expression · 'some' only
+// requests with something else of theirs (a header, a method). dest '': it
+// sends to no service (a redirect, a fixed answer).
+export interface Send extends Route {
+  how: 'path' | 'pattern' | 'some';
+}
+
+// A host written in a route or a gateway, lower case ('*.…' as it is).
+export interface HostAt {
+  kind: string;
+  name: string;
+  ns: string;
+  host: string;
+  line: number;
+  // A route's: the gateways it is attached to, as written ('<namespace>/<name>'
+  // or a name of its own namespace).
+  gates: string[];
+}
+
 const strs = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []);
 const obj = (v: unknown): Record<string, unknown> => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
 const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
 
-// The path rules a YAML file writes: a plain prefix or an exact path. Regular
-// expressions are left out (they name no one path).
-export function routesIn(text: string): Route[] {
-  const out: Route[] = [];
+// Every route rule and every host a YAML file writes.
+export function readRoutes(text: string): { sends: Send[]; hosts: HostAt[] } {
+  const sends: Send[] = [];
+  const hostsAt: HostAt[] = [];
+  const out = { sends, hosts: hostsAt };
   const lc = new LineCounter();
   let docs: ReturnType<typeof parseAllDocuments>;
   try {
@@ -423,7 +449,7 @@ export function routesIn(text: string): Route[] {
       continue;
     }
     const kind = typeof js.kind === 'string' ? js.kind : '';
-    if (!ROUTE_KINDS.has(kind)) continue;
+    if (!HOST_KINDS.has(kind)) continue;
     const meta = obj(js.metadata);
     const name = typeof meta.name === 'string' ? meta.name : '';
     const ns = typeof meta.namespace === 'string' ? meta.namespace : '';
@@ -432,46 +458,74 @@ export function routesIn(text: string): Route[] {
       const n = doc.getIn(at, true) as { range?: [number, number, number] } | undefined;
       return n?.range ? lc.linePos(n.range[0]).line : 0;
     };
+    // Istio's spec.gateways, Gateway API's spec.parentRefs.
+    const gates = [...strs(spec.gateways), ...list(spec.parentRefs).map(obj).filter((p) => typeof p.name === 'string').map((p) => (typeof p.namespace === 'string' ? `${p.namespace}/${String(p.name)}` : String(p.name)))];
+    const host = (h: unknown, at: (string | number)[]): void => {
+      if (typeof h === 'string') hostsAt.push({ kind, name, ns, host: h.slice(h.indexOf('/') + 1).trim().toLowerCase(), line: lineOf(at), gates });
+    };
     if (kind === 'VirtualService') {
       const hosts = strs(spec.hosts);
+      list(spec.hosts).forEach((h, i) => host(h, ['spec', 'hosts', i]));
       list(spec.http).forEach((h, i) => {
         const dests = list(obj(h).route).map((r) => obj(obj(r).destination).host).filter((x): x is string => typeof x === 'string');
-        list(obj(h).match).forEach((m, j) => {
+        const send = (how: Send['how'], path: string, exact: boolean, at: (string | number)[]): void => {
+          const line = lineOf(['spec', 'http', i, ...at]);
+          for (const dest of dests.length ? dests : ['']) sends.push({ kind, name, ns, path, exact, hosts, dest, line, how });
+        };
+        const matches = list(obj(h).match);
+        // No match at all: every request (istio.io …/virtual-service/#HTTPRoute).
+        if (!matches.length) send('path', '/', false, []);
+        matches.forEach((m, j) => {
           const u = obj(obj(m).uri);
-          const key = typeof u.prefix === 'string' ? 'prefix' : typeof u.exact === 'string' ? 'exact' : null;
-          if (!key) return;
-          const line = lineOf(['spec', 'http', i, 'match', j, 'uri', key]);
-          for (const dest of dests) out.push({ kind, name, ns, path: u[key] as string, exact: key === 'exact', hosts, dest, line });
+          const key = typeof u.prefix === 'string' ? 'prefix' : typeof u.exact === 'string' ? 'exact' : typeof u.regex === 'string' ? 'regex' : null;
+          if (key) send(key === 'regex' ? 'pattern' : 'path', u[key] as string, key === 'exact', ['match', j, 'uri', key]);
+          else send('some', '', false, ['match', j]);
         });
       });
     } else if (kind === 'HTTPRoute') {
       const hosts = strs(spec.hostnames);
+      list(spec.hostnames).forEach((h, i) => host(h, ['spec', 'hostnames', i]));
       list(spec.rules).forEach((r, i) => {
         const backs = list(obj(r).backendRefs).map(obj).filter((b) => typeof b.name === 'string');
-        list(obj(r).matches).forEach((m, j) => {
+        const send = (how: Send['how'], path: string, exact: boolean, at: (string | number)[]): void => {
+          const line = lineOf(['spec', 'rules', i, ...at]);
+          for (const b of backs.length ? backs : [{ name: '' } as Record<string, unknown>]) sends.push({ kind, name, ns: typeof b.namespace === 'string' ? b.namespace : ns, path, exact, hosts, dest: b.name as string, line, how });
+        };
+        const matches = list(obj(r).matches);
+        // No match at all: the prefix '/' (gateway-api.sigs.k8s.io/reference/spec/#httprouterule).
+        if (!matches.length) send('path', '/', false, []);
+        matches.forEach((m, j) => {
           const p = obj(obj(m).path);
           const type = typeof p.type === 'string' ? p.type : 'PathPrefix';
-          if (typeof p.value !== 'string' || type === 'RegularExpression') return;
-          const line = lineOf(['spec', 'rules', i, 'matches', j, 'path', 'value']);
-          for (const b of backs) out.push({ kind, name, ns: typeof b.namespace === 'string' ? b.namespace : ns, path: p.value, exact: type === 'Exact', hosts, dest: b.name as string, line });
+          if (typeof p.value !== 'string') send('some', '', false, ['matches', j]);
+          else send(type === 'RegularExpression' ? 'pattern' : 'path', p.value, type === 'Exact', ['matches', j, 'path', 'value']);
         });
       });
-    } else {
+    } else if (kind === 'Ingress') {
       list(spec.rules).forEach((r, i) => {
-        const host = obj(r).host;
+        const h = obj(r).host;
+        host(h, ['spec', 'rules', i, 'host']);
         list(obj(obj(r).http).paths).forEach((p, j) => {
           const pp = obj(p);
           const back = obj(pp.backend);
           const dest = obj(back.service).name ?? back.serviceName;
-          if (typeof pp.path !== 'string' || typeof dest !== 'string') return;
-          const line = lineOf(['spec', 'rules', i, 'http', 'paths', j, 'path']);
-          out.push({ kind, name, ns, path: pp.path, exact: pp.pathType === 'Exact', hosts: typeof host === 'string' ? [host] : [], dest, line });
+          const hosts = typeof h === 'string' ? [h] : [];
+          const line = lineOf(['spec', 'rules', i, 'http', 'paths', j, ...(typeof pp.path === 'string' ? ['path'] : [])]);
+          sends.push({ kind, name, ns, path: typeof pp.path === 'string' ? pp.path : '/', exact: pp.pathType === 'Exact', hosts, dest: typeof dest === 'string' ? dest : '', line, how: 'path' });
         });
       });
+    } else {
+      // Istio's servers (a host may be written '<namespace>/<host>'), Gateway API's listeners.
+      list(spec.servers).forEach((sv, i) => list(obj(sv).hosts).forEach((h, j) => host(h, ['spec', 'servers', i, 'hosts', j])));
+      list(spec.listeners).forEach((l, i) => host(obj(l).hostname, ['spec', 'listeners', i, 'hostname']));
     }
   }
   return out;
 }
+
+// The path rules among them: a plain prefix or an exact path, to a service.
+// Regular expressions are left out (they name no one path).
+export const plainRoute = (r: Send): boolean => r.how === 'path' && !!r.dest;
 
 export interface PathRule {
   path: string;
@@ -580,6 +634,163 @@ export function pathStarts(line: string, at: number): boolean {
   return head.endsWith('//') || !/[A-Za-z0-9_.\/-]$/.test(head);
 }
 
+// ---- Hosts (주소 읽기, 12-25 사용자): a host a route or a gateway writes is a
+// name too. A line that writes it leans on it: when the host changes, the line
+// changes. The sorting decides whether it does and how (a call, a list of
+// allowed origins, ...); which item is its other end the program finds:
+// - a host alone: who receives it. The one Gateway that does, else the one
+//   route that writes it, else no item (the line keeps the host).
+// - a host with a path: the service the host's own rules send that path to,
+//   when they send it to one.
+
+export interface HostEnd {
+  // The service's name; null: the end is who receives the host.
+  service: string | null;
+  // The items it may be, and the one it is when there is one.
+  targets: Target[];
+  to: Target | null;
+  // The path of the rule that sends to the service.
+  path: string;
+  // What says so: the evidence on a card.
+  from: { kind: string; name: string; where: string; part: string; line: number };
+}
+
+interface HostSend {
+  how: Send['how'];
+  path: string;
+  exact: boolean;
+  re: RegExp | null;
+  dest: string;
+  // The service in the catalog. near: the one item nearest to the rule itself.
+  targets: Target[];
+  near: boolean;
+  from: HostEnd['from'];
+}
+
+export interface HostRule {
+  host: string;
+  receiver: HostEnd;
+  sends: HostSend[];
+}
+
+export type HostIndex = Map<string, HostRule>;
+
+// A name of the outside world: not a cluster's own name for a service, not a
+// pattern, not a template.
+const HOST_NAME = /^(?=.{4,253}$)[a-z0-9_]([a-z0-9_-]*[a-z0-9_])?(\.[a-z0-9_]([a-z0-9_-]*[a-z0-9_])?)+$/;
+const isHost = (h: string): boolean => HOST_NAME.test(h) && !/\.(svc|local)$/.test(h);
+
+// The items without the copies a machine made of what a person wrote: the
+// same kind and name (rendered manifests kept in a repo of their own).
+function noCopies(ts: Target[]): Target[] {
+  const bare = (t: Target): string => `${t.kind} ${t.name.split('/').pop()}`;
+  const u = [...new Map(ts.map((t) => [t.id, t])).values()];
+  const hand = new Set(u.filter((t) => !t.generated).map(bare));
+  return u.filter((t) => !t.generated || !hand.has(bare(t)));
+}
+
+// Whether a route is attached to a gateway: by its name, in the same namespace
+// where both say theirs.
+const attached = (route: HostAt, gate: HostAt): boolean =>
+  route.gates.some((g) => {
+    const [name, ns] = [g.split('/').pop()!, g.includes('/') ? g.slice(0, g.indexOf('/')) : route.ns];
+    return name === gate.name && (!ns || !gate.ns || ns === gate.ns);
+  });
+
+export function buildHosts(hosts: (HostAt & { item: Target })[], sends: (Send & { source: number; where: string; part: string })[], index: NameIndex): HostIndex {
+  const out: HostIndex = new Map();
+  const evidence = (h: HostAt & { item: Target }): HostEnd['from'] => ({ kind: h.kind, name: h.name, where: h.item.where, part: h.item.part, line: h.line });
+  const exact = new Map<string, (HostAt & { item: Target })[]>();
+  for (const h of hosts) exact.set(h.host, [...(exact.get(h.host) ?? []), h]);
+  const wild = [...exact].filter(([h]) => h.startsWith('*.')).map(([h, at]) => ({ tail: h.slice(1), at: at.filter((x) => x.kind === 'Gateway') })).filter((w) => w.at.length);
+  const byHost = new Map<string, (typeof sends)[number][]>();
+  for (const r of sends) for (const h of new Set(r.hosts.map((x) => x.toLowerCase()))) byHost.set(h, [...(byHost.get(h) ?? []), r]);
+  for (const [host, at] of exact) {
+    if (!isHost(host)) continue;
+    // The gateways that receive it: those that write it, else those whose
+    // pattern reaches it and that a route of this host is attached to (another
+    // cluster's gateway may have the same pattern), the closest pattern (as a
+    // gateway picks its listener).
+    const routes = at.filter((h) => h.kind !== 'Gateway');
+    let gates = at.filter((h) => h.kind === 'Gateway');
+    if (!gates.length) {
+      const reach = wild.map((w) => ({ ...w, at: w.at.filter((g) => routes.some((r) => attached(r, g))) })).filter((w) => w.at.length && host.endsWith(w.tail));
+      const longest = Math.max(0, ...reach.map((w) => w.tail.length));
+      gates = reach.filter((w) => w.tail.length === longest).flatMap((w) => w.at);
+    }
+    const receivers = noCopies(gates.map((h) => h.item));
+    const writers = noCopies(routes.map((h) => h.item));
+    const targets = receivers.length === 1 || (receivers.length && writers.length !== 1) ? receivers : writers;
+    const to = targets.length === 1 ? targets[0]! : null;
+    const said = [...gates, ...routes].find((h) => h.item.id === (to ?? targets[0])?.id) ?? at[0]!;
+    out.set(host, {
+      host,
+      receiver: { service: null, targets, to, path: '', from: evidence(said) },
+      sends: (byHost.get(host) ?? []).map((r) => {
+        const from = { kind: r.kind, name: r.name, where: r.where, part: r.part, line: r.line };
+        const dest = r.dest ? destKey(r.dest, r.ns) : '';
+        const found = dest ? lookup(index, dest).filter((t) => DEST_KINDS.has(t.kind)) : [];
+        // The service nearest to the route that sends to it: each environment's
+        // routes send to that environment's service.
+        const near = nearest(r.source, r.part, found);
+        // An Ingress may end a path with '*' (AWS and others): the prefix before it.
+        const path = r.how === 'path' ? r.path.replace(/\/\*$/, '/') : r.path;
+        const pattern = r.how === 'pattern' || (r.how === 'path' && /[\s{}*$^()[\]|\\?#]/.test(path));
+        let re: RegExp | null = null;
+        if (pattern) {
+          try {
+            re = new RegExp(`^(?:${path})$`);
+          } catch {
+            // a pattern this engine cannot read: it may be of any path
+          }
+        }
+        return { how: pattern && !re ? 'some' : pattern ? 'pattern' : r.how, path: path.length > 1 ? path.replace(/\/+$/, '') : path, exact: r.exact, re, dest, targets: near ? [near] : found, near: !!near, from };
+      }),
+    });
+  }
+  return out;
+}
+
+// Where an address written in code or in a setting goes: with a path, the
+// service the host's rules send it to: the exact path, else the longest
+// prefix (as matchPath), the root among them. Rules that may take the request
+// besides (a regular expression of that path, a rule for a header) must send
+// to the same service. Where that is no one service: who receives the host.
+export function hostEnd(rule: HostRule, path: string): HostEnd {
+  const p = `/${path.split('/').filter(Boolean).join('/')}`;
+  if (p === '/') return rule.receiver;
+  const depth = (r: HostSend): number => {
+    if (r.how !== 'path') return -1;
+    if (r.exact) return r.path === p ? Infinity : -1;
+    return r.path === '/' ? 0 : p === r.path || p.startsWith(`${r.path}/`) ? r.path.length : -1;
+  };
+  const deepest = Math.max(-1, ...rule.sends.map(depth));
+  if (deepest === -1) return rule.receiver;
+  const main = rule.sends.filter((r) => depth(r) === deepest);
+  const takers = [...main, ...rule.sends.filter((r) => r.how === 'some' || (r.how === 'pattern' && r.re!.test(p)))];
+  // One service by its name: its namespaces are its environments.
+  const service = (dest: string): string => (dest.endsWith('.svc') ? dest.slice(0, dest.indexOf('.')) : dest);
+  if (new Set(takers.map((r) => service(r.dest))).size !== 1 || !main[0]!.dest) return rule.receiver;
+  // A rule that stands near none of the service's items says nothing of which it is.
+  const near = main.filter((r) => r.near);
+  const targets = noCopies((near.length ? near : main).flatMap((r) => r.targets));
+  if (!targets.length) return rule.receiver;
+  const to = targets.length === 1 ? targets[0]! : null;
+  return { service: targets[0]!.name.split('/').pop()!, targets, to, path: main[0]!.path, from: main[0]!.from };
+}
+
+// The address a word is the start of: its host, and the path after it (a port
+// between them is no part of either). Not the domain of a mail address.
+function addressAt(line: string, at: number, tok: string, hosts: HostIndex): { rule: HostRule; path: string } | null {
+  const bare = tok.replace(/^\/\//, '');
+  const cut = bare.indexOf('/');
+  const rule = hosts.get((cut === -1 ? bare : bare.slice(0, cut)).toLowerCase().replace(/\.+$/, ''));
+  if (!rule) return null;
+  if (line[at - 1] === '@' && !/\/\/[^\s/]*$/.test(line.slice(0, at))) return null;
+  const path = cut !== -1 ? bare.slice(cut) : (/^:\d+(\/[A-Za-z0-9_./-]*)/.exec(line.slice(at + tok.length))?.[1] ?? '');
+  return { rule, path };
+}
+
 // ---- Self (길 읽기): the Services that send to a place's own pods. A
 // Service picks pods by its selector (kubernetes.io/docs/concepts/services-networking/service/#defining-a-service):
 // when every key of a Service's selector is a label of the pods a place's
@@ -640,7 +851,7 @@ export function picks(svc: K8sObject, w: K8sObject): boolean {
 }
 
 // The item an object of a file is: same kind, and its name as the catalog keeps it ('name' or 'namespace/name').
-export function sameObject(item: { kind: string; name: string }, o: K8sObject): boolean {
+export function sameObject(item: { kind: string; name: string }, o: Pick<K8sObject, 'kind' | 'name' | 'ns'>): boolean {
   return item.kind === o.kind && (item.name === o.name || item.name === `${o.ns}/${o.name}`);
 }
 
@@ -652,11 +863,16 @@ export const TEST_FILE = /(^|\/)(tests?|__tests__|__mocks__|spec|e2e|testdata|fi
 // Program code, asked once per name (the rest is asked once per shape).
 export const CODE_FILE = /\.(ts|tsx|js|jsx|mjs|cjs|go|py|java|kt|kts|scala|rb|rs|cs|php|swift|m|mm|c|cc|cpp|h|hpp|dart|ex|exs|erl|clj|lua|pl|sh|bash|zsh|ps1|groovy|vue|svelte)$/i;
 
+export interface HostName extends HostEnd {
+  host: string;
+}
+
 export interface Cand {
   file: string;
   line: number;
-  // route: when the name is a path, the rule it fell under.
-  names: { name: string; targets: Target[]; route?: PathRule['from'] }[];
+  // route: when the name is a path, the rule it fell under · host: when it is
+  // an address, its host and its other end.
+  names: { name: string; targets: Target[]; route?: PathRule['from']; host?: HostName }[];
 }
 
 export interface ScanStats {
@@ -688,7 +904,12 @@ const esc = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 // same service (the same question), nor for the place's own Services
 // (selfIds). A path line next to a name line of the same code line is left
 // out later, once the lines are decided (map.ts).
-export function scan(texts: Map<string, string>, ranges: Map<string, Range[]>, index: NameIndex, self: Set<string>, paths?: PathIndex, selfIds?: Set<number>): { cands: Cand[]; stats: ScanStats } {
+// An address (hosts: the hosts the routes and gateways write) is one more
+// name, but not: on a line of a route or a gateway itself, nor where a path
+// found its service already (the same question). An address that goes to the
+// place's own Service, or to one a name on the line found, is asked about by
+// its host alone.
+export function scan(texts: Map<string, string>, ranges: Map<string, Range[]>, index: NameIndex, self: Set<string>, paths?: PathIndex, selfIds?: Set<number>, hosts?: HostIndex): { cands: Cand[]; stats: ScanStats } {
   const stats: ScanStats = { lines: 0, pairs: 0, keyPositions: 0, definitions: 0, skipped: { doc: 0, lock: 0, test: 0 }, comments: 0 };
   const cands: Cand[] = [];
   const own = new Set([...self].map((s) => s.toLowerCase()));
@@ -719,6 +940,8 @@ export function scan(texts: Map<string, string>, ranges: Map<string, Range[]>, i
       const routeOf = new Map<string, PathRule['from']>();
       const pathsHere = paths && !inside.some((r) => ROUTE_KINDS.has(r.kind)) ? paths : null;
       const pathHits: PathRule[] = [];
+      const hostsHere = hosts && !inside.some((r) => HOST_KINDS.has(r.kind)) ? hosts : null;
+      const addresses: { rule: HostRule; path: string }[] = [];
       for (const m of line.matchAll(/[A-Za-z0-9_./-]+/g)) {
         const tok = m[0];
         const after = line.slice((m.index ?? 0) + tok.length);
@@ -742,6 +965,8 @@ export function scan(texts: Map<string, string>, ranges: Map<string, Range[]>, i
         }
         const rule = pathsHere && tok.startsWith('/') && pathStarts(line, m.index ?? 0) ? matchPath(pathsHere, tok) : null;
         if (rule) pathHits.push(rule);
+        const address = hostsHere && !rule ? addressAt(line, m.index ?? 0, tok, hostsHere) : null;
+        if (address) addresses.push(address);
       }
       // Paths after the names of the whole line: a line a name already
       // brings to the same service is asked about once.
@@ -753,10 +978,22 @@ export function scan(texts: Map<string, string>, ranges: Map<string, Range[]>, i
         found.set(rule.path, ts);
         routeOf.set(rule.path, rule.from);
       }
-      if (!found.size) return;
+      const byHost = new Map<string, HostName>();
+      for (const { rule, path } of addresses) {
+        let end = hostEnd(rule, path);
+        if (end.service && end.targets.some((t) => selfIds?.has(t.id) || named.has(t.id) || own.has(end.service!.toLowerCase()))) end = rule.receiver;
+        byHost.set(end.service ? `${rule.host}${end.path}` : rule.host, { ...end, host: rule.host });
+      }
+      if (!found.size && !byHost.size) return;
       stats.lines++;
-      stats.pairs += found.size;
-      cands.push({ file, line: ln, names: [...found.entries()].map(([name, targets]) => ({ name, targets, ...(routeOf.has(name) ? { route: routeOf.get(name)! } : {}) })) });
+      stats.pairs += found.size + byHost.size;
+      cands.push({
+        file, line: ln,
+        names: [
+          ...[...found.entries()].map(([name, targets]) => ({ name, targets, ...(routeOf.has(name) ? { route: routeOf.get(name)! } : {}) })),
+          ...[...byHost.entries()].map(([name, host]) => ({ name, targets: host.targets, host })),
+        ],
+      });
     });
   }
   return { cands, stats };
@@ -817,13 +1054,15 @@ export interface Member {
   name: string;
   targets: Target[];
   route?: PathRule['from'];
+  host?: HostName;
 }
 
 export interface Unit {
   // 'name': one name in the place's code · 'shape': values in the same place of the same kind of file.
   type: 'name' | 'shape';
-  // Its members are paths (길 읽기): never in one unit with names, asked on cards of their own.
-  path: boolean;
+  // What its members are: names, paths (길 읽기) or addresses (주소 읽기),
+  // never in one unit together, each asked on cards of their own.
+  by: 'name' | 'path' | 'host';
   key: string;
   members: Member[];
   examples: Member[];
@@ -831,13 +1070,16 @@ export interface Unit {
 
 // What a place's path units are (the paths, and the services each may be):
 // when it changes, only those units are asked again.
-export function pathsSig(us: Unit[]): string {
-  const rows = us
-    .filter((u) => u.path)
-    .map((u) => `${u.key} → ${[...new Set(u.members.flatMap((m) => m.targets.map((t) => `${t.where}:${t.part}:${t.kind}:${t.name}`)))].sort().join(' ')}`)
-    .sort();
-  return rows.length ? createHash('sha1').update(rows.join('\n')).digest('hex').slice(0, 16) : '';
-}
+const markOf = (rows: string[]): string => (rows.length ? createHash('sha1').update(rows.sort().join('\n')).digest('hex').slice(0, 16) : '');
+const itemsOf = (ts: Target[]): string[] => ts.map((t) => `${t.where}:${t.part}:${t.kind}:${t.name}`);
+export const pathsSig = (us: Unit[]): string =>
+  markOf(us.filter((u) => u.by === 'path').map((u) => `${u.key} → ${[...new Set(u.members.flatMap((m) => itemsOf(m.targets)))].sort().join(' ')}`));
+
+// The same of its address units: the addresses, and the services they go to.
+// Who receives a host alone is no part of it: the program ties that end again
+// by itself (map.ts tieHosts).
+export const hostsSig = (us: Unit[]): string =>
+  markOf(us.filter((u) => u.by === 'host').map((u) => `${u.key} → ${[...new Set(u.members.flatMap((m) => [m.name, ...(m.host?.service ? itemsOf(m.targets) : [])]))].sort().join(' ')}`));
 
 // Nearer first: the same file, then the same place by the folders shared,
 // then other places. A place's own item (part '') shares no folder.
@@ -876,6 +1118,17 @@ export function nearest(source: number, file: string, ts: Target[]): Target | nu
 export function units(cands: Cand[], texts: Map<string, string>, ranges: Map<string, Range[]>): Unit[] {
   const out = new Map<string, Unit>();
   const shapeFns = new Map<string, (line: number) => string>();
+  // A value set beside its name (a container's env, a Helm parameter: '- name:
+  // X' and 'value: …') is a setting of that name, not one of all such values.
+  const beside = (file: string, line: number): string => {
+    const ls = (texts.get(file) ?? '').split('\n');
+    if (!/^\s*(-\s+)?value:\s/.test(ls[line - 1] ?? '')) return '';
+    for (const k of [line - 2, line]) {
+      const m = /^\s*(-\s+)?name:\s*["']?([^\s"'#]+)/.exec(ls[k] ?? '');
+      if (m && (k < line - 1 ? !/^\s*-/.test(ls[line - 1]!) : !m[1])) return ` ${m[2]}`;
+    }
+    return '';
+  };
   const shape = (file: string, line: number): string => {
     let f = shapeFns.get(file);
     if (!f) {
@@ -890,10 +1143,10 @@ export function units(cands: Cand[], texts: Map<string, string>, ranges: Map<str
     const code = sk === null || sk.endsWith(FREE);
     for (const n of c.names) {
       const kinds = [...new Set(n.targets.map((t) => t.kind))].sort().join('/');
-      const path = !!n.route;
-      const key = code ? `name ${n.name}` : `${path ? 'path' : 'shape'} ${sk} → ${kinds}`;
-      const u = out.get(key) ?? { type: code ? 'name' : 'shape', path, key, members: [], examples: [] };
-      u.members.push({ file: c.file, line: c.line, name: n.name, targets: n.targets, ...(n.route ? { route: n.route } : {}) });
+      const by = n.host ? 'host' : n.route ? 'path' : 'name';
+      const key = by === 'host' ? `host ${code ? n.name : `${sk}${beside(c.file, c.line)} → ${n.host!.service ? 'service' : 'host'}`}` : code ? `name ${n.name}` : `${by === 'path' ? 'path' : 'shape'} ${sk} → ${kinds}`;
+      const u: Unit = out.get(key) ?? { type: code ? 'name' : 'shape', by, key, members: [], examples: [] };
+      u.members.push({ file: c.file, line: c.line, name: n.name, targets: n.targets, ...(n.route ? { route: n.route } : {}), ...(n.host ? { host: n.host } : {}) });
       out.set(key, u);
     }
   }

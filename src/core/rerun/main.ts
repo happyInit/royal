@@ -298,7 +298,7 @@ async function main(): Promise<number> {
   }
   if (arms.some((a) => a.map)) {
     const catalog = new Catalog(db, [new AwsAccountSource(() => undefined), new RemoteRepoSource(path.join(data, 'repos'), source), source], rulesFiles, () => undefined);
-    const map = new MapWork(db, catalog, models, () => [], path.join(priv, 'map'), priv, { browse: [], sort: [] }, () => undefined, true);
+    const map = new MapWork(db, catalog, models, () => [], path.join(priv, 'map'), priv, { browse: [], sort: [], hosts: [] }, () => undefined, true);
     const texts = new TextSearch();
     for (const p of problems) {
       const at = folders.get(p.id)!.made;
