@@ -225,7 +225,9 @@ const refresh = new Refresh(
     // Every source fetched and read again where it changed.
     fetch: async (r) => {
       await catalog.readAll((p) => r.note(p.done, p.total, p.name), 4, r.stopped);
-      return { ended: r.stopped() ? 'paused' : 'done' };
+      const missed = catalog.unreached();
+      const why = [...new Set(missed.map((m) => m.reason).filter(Boolean))].join(' · ');
+      return { ended: r.stopped() ? 'paused' : 'done', ...(missed.length ? { note: `못 읽은 출처 ${missed.length}개, 전에 읽은 것은 그대로 둠${why ? `(${why})` : ''}` } : {}) };
     },
     // The repos new under the chosen accounts (and the AWS accounts chosen with a role), read.
     new: async (r) => {

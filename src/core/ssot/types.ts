@@ -2,13 +2,16 @@
 // place: a repo folder first; cloud accounts, clusters and other tools later,
 // on the same contract. The core keeps storing, showing and reading again.
 //
-// A part keeps four promises:
+// A part keeps five promises:
 // 1. It gives the full list of the place it covers (list).
 // 2. It tells what changed since a version (changes).
 // 3. It says by what means and with which access, and when, the list was
 //    taken (SourceList.how, version, versionAt).
 // 4. It hides nothing: what it left unread on purpose and what it could not
 //    read are listed with a reason (SourcePart.state).
+// 5. It never lets 'not seen' pass for 'gone': what it could not reach this
+//    time (signed out, no access, a Region that failed) it names, and the core
+//    keeps what it had of it (SourceList.missed).
 
 // On how many lines of a file a word is written, and the first of them.
 export interface Written {
@@ -53,6 +56,9 @@ export interface SourceList {
   how: string;
   parts: SourcePart[];
   items: SourceItem[];
+  // What could not be reached this time: the whole place, or these parts of
+  // it. Why is in their reason.
+  missed?: 'all' | string[];
 }
 
 export interface Changes {

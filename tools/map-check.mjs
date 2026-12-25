@@ -429,6 +429,34 @@ try {
   expect('path lines are counted apart', (await call('map.state')).lines.path >= 2, true);
   expect('the routes are read by the program: the core says only counts', /\[map\] routes read: \d+ rules in \d+ files, \d+ paths used, \d+ shared, \d+ places with their own services/.test(log), true);
 
+  {
+    // An item goes away (12-25: with it went the lines of repos nobody read
+    // again): the other repo's line stays, tied to nothing, and is tied again
+    // when the item comes back.
+    const ends = () => {
+      const d = new DatabaseSync(join(data, 'royal.db'), { readOnly: true });
+      const rows = d.prepare("SELECT l.id, l.to_item AS item, l.to_count AS n, i.name, l.origin FROM map_lines l LEFT JOIN items i ON i.id = l.to_item WHERE l.source_id = ? AND l.to_name LIKE '%payments-api%' ORDER BY l.id").all(svcId);
+      d.close();
+      return { ids: rows.map((r) => `${r.id} ${r.origin}`).join(', '), tied: rows.filter((r) => r.name === 'payments-api').length, loose: rows.filter((r) => r.item === null && r.n === 0).length, all: rows.length };
+    };
+    const doc = readFileSync(join(ops, 'apps/payments.yaml'));
+    const words2 = async (words) => {
+      git(ops, 'add', '-A');
+      git(ops, 'commit', '-q', '-m', words);
+      await call('ssot.readAll');
+    };
+    const whole = ends();
+    rmSync(join(ops, 'apps/payments.yaml'));
+    await words2('without payments');
+    const without = ends();
+    expect('an item gone: the other repo keeps every line that pointed to it, tied to no item', `${whole.tied > 1} ${without.ids === whole.ids} ${without.tied} ${without.loose === whole.tied}`, 'true true 0 true');
+    writeFileSync(join(ops, 'apps/payments.yaml'), doc);
+    await words2('payments again');
+    await call('map.run', { press: true });
+    const returned = ends();
+    expect('the item came back: the same lines are tied to it again', `${returned.ids === whole.ids} ${returned.tied === whole.tied} ${returned.loose}`, 'true true 0');
+  }
+
   // ---- The map for a board's agent (J-73, 12-23): what map_find and
   // map_item answer, worded by the core's agent.ts (bundled here as it is) from
   // what the core gives. A second place with services of the same names (one
@@ -663,7 +691,17 @@ try {
   const firstIn = longText.split('\n').find((l) => l.includes('src/made-up.ts:1 '));
   expect('thirty lines a part by default, with how many there are (the deploy documents counted)', `${/What leans on it \(30 of 47\):/.test(longText)} ${longText.split('\n').filter((l) => l.includes('src/made-up.ts:')).length}`, 'true 28');
   expect('a quote is cut at 200 characters and a reason at 300', `${firstIn?.match(/"(q+…)"/)?.[1].length} ${firstIn?.match(/why: (w+…)/)?.[1].length}`, '200 300');
-  void opsId;
+  // A place taken out: the lines of the others that pointed into it stay, tied to nothing. Last here: it takes the place apart.
+  const into = (where) => {
+    const d = new DatabaseSync(join(data, 'royal.db'), { readOnly: true });
+    const rows = d.prepare(`SELECT l.id, l.to_name AS name, l.to_item AS item, l.to_count AS n FROM map_lines l WHERE l.source_id <> ? AND ${where} ORDER BY l.id`).all(opsId);
+    d.close();
+    return rows;
+  };
+  const pointed = into(`l.to_item IN (SELECT id FROM items WHERE source_id = ${opsId})`);
+  await call('ssot.remove', { id: opsId });
+  const left = into(`l.id IN (${pointed.map((r) => r.id).join(', ')})`);
+  expect('a place taken out: the lines of the others that pointed into it stay, by name only', `${pointed.length > 3} ${left.length === pointed.length} ${left.every((r, k) => r.item === null && r.n === 0 && r.name === pointed[k].name)}`, 'true true true');
   void svcId;
 } catch (e) {
   failed++;

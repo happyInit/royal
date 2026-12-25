@@ -4,7 +4,9 @@
 // hands the SDK's credential function to the Resource Explorer client and
 // never calls it itself. Only list calls are made (indexes and resources), so
 // names and kinds come back, never values. Where Resource Explorer is off, the
-// account or Region is reported as not seen; Royal does not turn it on.
+// account or Region is reported as not seen; Royal does not turn it on. What
+// was not seen is not gone: the list says what it missed (12-25: a refresh
+// while signed out took every account for empty).
 // Account numbers stay in the address and in item locators, never in a name or
 // a reason.
 import { paginateListIndexes, paginateListResources, ResourceExplorer2Client } from '@aws-sdk/client-resource-explorer-2';
@@ -35,6 +37,9 @@ function why(e: unknown): string {
 
 // Places that hold secret values: only their names are kept (J-37), and no value call is made.
 const SECRET_TYPES = new Set(['ssm:parameter', 'secretsmanager:secret']);
+
+// What belongs to no Region is listed by one of the Regions, not known which: a Region missed may have held it.
+const GLOBAL = 'global';
 
 // The resource part of an ARN (after the account field), e.g. "instance/i-0abc" or "bucket-name".
 const nameOf = (arn: string): string => arn.split(':').slice(5).join(':') || arn;
@@ -96,12 +101,13 @@ export class AwsAccountSource implements SourcePlugin {
           for (const ix of page.Indexes ?? []) if (ix.Region) indexes.push({ region: ix.Region, type: ix.Type ?? '' });
         }
       } catch (e) {
-        return { version: now, versionAt: now, how: how('색인 목록을 못 받음'), parts: [{ part: '(계정)', state: 'failed', reason: why(e) }], items: [] };
+        return { version: now, versionAt: now, how: how('색인 목록을 못 받음'), parts: [{ part: '(계정)', state: 'failed', reason: why(e) }], items: [], missed: 'all' };
       }
-      if (!indexes.length) return { version: now, versionAt: now, how: how('꺼짐'), parts: [{ part: '(계정)', state: 'unread', reason: '못 봄: Resource Explorer가 꺼져 있음' }], items: [] };
+      if (!indexes.length) return { version: now, versionAt: now, how: how('꺼짐'), parts: [{ part: '(계정)', state: 'unread', reason: '못 봄: Resource Explorer가 꺼져 있음' }], items: [], missed: 'all' };
       const gather = indexes.find((i) => i.type === 'AGGREGATOR');
       const parts = new Map<string, SourcePart>();
       const items: SourceItem[] = [];
+      const missed: string[] = [];
       for (const region of gather ? [gather.region] : indexes.map((i) => i.region)) {
         try {
           for await (const page of paginateListResources({ client: client(region), pageSize: 1000 }, {})) {
@@ -116,11 +122,14 @@ export class AwsAccountSource implements SourcePlugin {
           if (!gather && !parts.has(region)) parts.set(region, { part: region, state: 'parsed' });
         } catch (e) {
           parts.set(region, { part: region, state: 'failed', reason: why(e) });
+          missed.push(region);
         }
       }
+      // The gathering Region, or every Region asked, failed: nothing of the account was seen for sure.
+      if (missed.length && (gather || missed.length === indexes.length)) return { version: now, versionAt: now, how: how('리전을 못 읽음'), parts: [...parts.values()].filter((p) => p.state === 'failed'), items: [], missed: 'all' };
       // With a gathering Region, every indexed Region it covers counts as seen.
       if (gather) for (const i of indexes) if (!parts.has(i.region)) parts.set(i.region, { part: i.region, state: 'parsed' });
-      return { version: now, versionAt: now, how: how(gather ? `${gather.region}에서 모든 리전` : '리전마다'), parts: [...parts.values()], items };
+      return { version: now, versionAt: now, how: how(gather ? `${gather.region}에서 모든 리전` : '리전마다'), parts: [...parts.values()], items, ...(missed.length ? { missed: [...missed, GLOBAL] } : {}) };
     } finally {
       for (const c of clients.values()) c.destroy();
     }

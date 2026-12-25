@@ -12,12 +12,13 @@
 import { spawn, execFileSync } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { createRequire } from 'node:module';
-import { chmodSync, existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync, rmSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createServer } from 'node:http';
 import { createHash } from 'node:crypto';
+import { DatabaseSync } from 'node:sqlite';
 
 const require = createRequire(import.meta.url);
 const electron = require('electron');
@@ -543,13 +544,22 @@ try {
         // first account gathers every Region in one, the second has it off, the
         // third's role may not look.
         const signedWith = [];
+        // How the first account answers later on: as above ('fine'), its gathering
+        // Region failing, or each Region answering for itself and one of them failing.
+        let answers = 'fine';
         const rex = createServer((req, res) => {
           const auth = String(req.headers.authorization ?? '');
           const key = /Credential=AKIAFAKE(\d)\//.exec(auth)?.[1];
+          const region = /Credential=[^/]+\/\d+\/([^/]+)\//.exec(auth)?.[1];
           signedWith.push(key ?? '-');
           res.setHeader('content-type', 'application/json');
           const arn = (rest) => `arn:aws:${rest.replace('ACCT', ACCT(1))}`;
-          if (key === '3') {
+          const own = key === '1' && answers.startsWith('each Region');
+          const turnedAway = key === '1' && req.url === '/ListResources' && (answers === 'gathering fails' || (own && (region === 'eu-west-1' || answers.endsWith('all fail'))));
+          if (own && req.url === '/ListIndexes') res.end(JSON.stringify({ Indexes: ['us-east-1', 'eu-west-1'].map((Region) => ({ Region, Type: 'LOCAL', Arn: arn(`resource-explorer-2:${Region}:ACCT:index/a`) })) }));
+          else if (key === '1' && answers === 'off' && req.url === '/ListIndexes') res.end(JSON.stringify({ Indexes: [] }));
+          else if (own && !turnedAway) res.end(JSON.stringify({ Resources: [{ Arn: arn('ec2:us-east-1:ACCT:instance/i-2'), ResourceType: 'ec2:instance', Region: 'us-east-1', Service: 'ec2' }] }));
+          else if (key === '3' || turnedAway) {
             res.statusCode = 403;
             res.setHeader('x-amzn-errortype', 'AccessDeniedException');
             res.end(JSON.stringify({ message: `User: ${arn('iam::ACCT:role/x')} is not authorized` }));
@@ -621,6 +631,60 @@ try {
           const shown = JSON.stringify(await Promise.all(sum.map(async (x) => [x.name, x.how, await core.call('ssot.detail', { id: x.id })])));
           expect('no account number in names, how it was read, or reasons', shown.includes(ACCT(1)) || shown.includes(ACCT(2)) || shown.includes(ACCT(3)), false);
           expect('the role credentials are never in the core log', core.log().includes(SECRET), false);
+          // Not seen is not gone (12-25: a refresh while signed out took every
+          // account for empty, and all that pointed there went with it).
+          const dev = sum.find((x) => x.name === 'dev').id;
+          const nowDev = async () => {
+            const x = (await core.call('ssot.summary')).sources.find((y) => y.id === dev);
+            const d = new DatabaseSync(join(dataF, 'royal.db'), { readOnly: true });
+            const rows = d.prepare('SELECT id, name, checked_at AS at FROM items WHERE source_id = ? ORDER BY name').all(dev);
+            d.close();
+            return { x, ids: rows.map((r) => `${r.id} ${r.name}`).join(', '), names: rows.map((r) => r.name).join(' '), at: Object.fromEntries(rows.map((r) => [r.name, r.at])), why: (await core.call('ssot.detail', { id: dev })).failed.map((r) => r.reason).join(',') };
+          };
+          const was = await nowDev();
+          const login = readFileSync(cacheFile);
+          const missed = async (how) => {
+            await core.call('ssot.readAll');
+            const n = await nowDev();
+            expect(`${how}: every item stays as it was, with the time and way it was read, and why it was not seen is noted`, `${n.ids === was.ids} ${n.x.readAt === was.x.readAt} ${n.x.version === was.x.version} ${n.x.how === was.x.how} ${JSON.stringify(n.at) === JSON.stringify(was.at)}`, 'true true true true true');
+            return n;
+          };
+          rmSync(cacheFile);
+          expect('signed out: the reason', (await missed('signed out')).why, '못 봄: AWS 로그인이 풀림');
+          // The button's own step says it (nothing after it is waited for: the step's row is enough).
+          // A repo that cannot be fetched is one of them: its items stay too.
+          const app = srcs.find((x) => x.kind === 'remote');
+          renameSync(bareF, `${bareF}-away`);
+          // A press while the run that follows an added source still goes changes nothing: pressed once that ended.
+          let row;
+          for (let i = 0; i < 200 && row?.state !== 'done'; i++) {
+            const st = await core.call('refresh.state');
+            row = st.steps.find((r) => r.step === 'fetch');
+            if (!row && !st.running) await core.call('refresh.start');
+            await new Promise((r) => setTimeout(r, 50));
+          }
+          await core.call('refresh.pause');
+          for (let i = 0; i < 200 && (await core.call('refresh.state')).running; i++) await new Promise((r) => setTimeout(r, 50));
+          const noted = /^못 읽은 출처 (\d+)개, 전에 읽은 것은 그대로 둠\((.*)\)$/.exec(row.note ?? '');
+          expect('the refresh button says how many sources it could not read (three accounts and the repo), that what was read before stays, and why', `${noted?.[1]} ${noted?.[2].split(' · ').sort().join(' · ')}`, '4 AWS 로그인이 풀림 · 받아 오지 못함');
+          expect('the repo that could not be fetched keeps its items', (await core.call('ssot.summary')).sources.find((x) => x.id === app.id).items, app.items);
+          renameSync(`${bareF}-away`, bareF);
+          writeFileSync(cacheFile, login);
+          answers = 'gathering fails';
+          expect('the gathering Region fails: the reason (not the one before it), noted on that Region', await missed('the gathering Region fails').then((n) => `${n.why} | ${n.x.parts} parts`), '못 봄: 이 역할로는 볼 권한이 없음 | 3 parts');
+          answers = 'off';
+          await missed('Resource Explorer turned off since');
+          answers = 'each Region, all fail';
+          await missed('every Region fails');
+          answers = 'each Region, one fails';
+          await core.call('ssot.readAll');
+          const one = await nowDev();
+          expect('one Region fails: what it held and what belongs to no Region stay, what is gone from the Region that answered goes', one.names, 'bucket-a instance/i-2 parameter/app/db-password');
+          expect('what was not seen keeps the time it was last seen', `${one.at['bucket-a'] === was.at['bucket-a']} ${one.at['parameter/app/db-password'] === was.at['parameter/app/db-password']} ${one.at['instance/i-2'] > was.at['bucket-a']} ${one.x.readAt > was.x.readAt}`, 'true true true true');
+          answers = 'fine';
+          await core.call('ssot.readAll');
+          const back = await nowDev();
+          expect('seen again: the list as it is, and nothing noted as not seen', `${back.names} | ${back.x.parts} parts ${back.x.failed} failed ${back.x.unread} unread`, 'bucket-a instance/i-1 parameter/app/db-password | 3 parts 0 failed 0 unread');
           // Taking an account out (빼기) takes back its choice: reading again does not bring it back.
           await core.call('ssot.remove', { id: sum.find((x) => x.name === 'prod (2)').id });
           f = await look();

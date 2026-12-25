@@ -87,6 +87,8 @@ export class Catalog {
   private readonly reading = new Map<number, Promise<void>>();
   private rules: { rules: ItemRules; hash: string } | null = null;
   private readonly texts = new TextSearch();
+  // Sources whose last read could not reach them, or a part of them, and why (this start of the app).
+  private readonly unseen = new Map<number, string>();
 
   constructor(
     private readonly db: DatabaseSync,
@@ -357,11 +359,13 @@ export class Catalog {
     const account = identity?.startsWith('aws/') ? identity.slice('aws/'.length) : null;
     const accounts = account ? this.chosen('aws-account').filter((key) => key.endsWith(`/${account}`)) : [];
     inTx(this.db, () => {
+      this.untie('IN (SELECT id FROM items WHERE source_id = ?)', id);
       this.db.prepare('DELETE FROM sources WHERE id = ?').run(id);
       for (const name of folders) this.db.prepare("DELETE FROM choices WHERE kind = 'repo' AND name = ?").run(name);
       for (const key of accounts) this.db.prepare("DELETE FROM choices WHERE kind = 'aws-account' AND name = ?").run(key);
       if (identity && coveredBy(identity, owners)) this.setRepo(identity, false);
     });
+    this.unseen.delete(id);
     this.changed();
     await this.plugins.get(src.kind)?.forget?.(src.location);
   }
@@ -436,9 +440,34 @@ export class Catalog {
     }
   }
 
+  // An item gone (or its source taken out) takes no line of another place with
+  // it: what that place's file says is still there. The line keeps the name it
+  // points to, tied to no item, and is tied again if one comes back (MapWork.relink).
+  private untie(where: string, ...args: number[]): void {
+    this.db.prepare(`UPDATE map_lines SET to_item = NULL, to_count = 0 WHERE to_item ${where}`).run(...args);
+  }
+
   private store(id: number, list: SourceList | null, removed: string[], partial: boolean, hash: string): void {
     const db = this.db;
     const now = new Date().toISOString();
+    const missed = new Set(Array.isArray(list?.missed) ? list.missed : []);
+    const failed = list?.missed ? list.parts.find((p) => p.state === 'failed') : undefined;
+    // Not seen is told when it failed, or when what Royal keeps of it can no longer be checked.
+    const had = list?.missed ? db.prepare("SELECT 1 FROM items WHERE source_id = ? AND part <> ''").get(id) !== undefined : false;
+    if (list?.missed && (failed || had)) this.unseen.set(id, (failed ?? list.parts.find((p) => p.reason))?.reason ?? '');
+    else this.unseen.delete(id);
+    // Nothing of a place read before was seen: all that was known stays as it
+    // was read then, with that read's time; only why it was not seen is noted.
+    if (list?.missed === 'all' && this.row(id).version) {
+      inTx(db, () => {
+        // Why an earlier read did not see it is no longer the reason.
+        db.prepare("DELETE FROM parts WHERE source_id = ? AND state IN ('failed', 'unread') AND part NOT IN (SELECT part FROM items WHERE source_id = ?)").run(id, id);
+        db.prepare("UPDATE parts SET state = 'parsed', reason = NULL WHERE source_id = ? AND state IN ('failed', 'unread')").run(id);
+        const note = db.prepare('INSERT INTO parts (source_id, part, state, reason, generated) VALUES (?, ?, ?, ?, 0) ON CONFLICT (source_id, part) DO UPDATE SET state = excluded.state, reason = excluded.reason');
+        for (const p of list.parts) note.run(id, p.part, p.state, p.reason ?? null);
+      });
+      return;
+    }
     inTx(db, () => {
       if (list) {
         const touched = partial ? [...new Set([...removed, ...list.parts.map((p) => p.part)])] : null;
@@ -455,7 +484,7 @@ export class Catalog {
         // The place's own item (part '') is not one of the listed ones and stays.
         const old = touched ? touched.flatMap((p) => pick.all(id, p) as unknown as Old[]) : (db.prepare("SELECT id, part, kind, name FROM items WHERE source_id = ? AND part <> ''").all(id) as unknown as Old[]);
         const key = (part: string, kind: string, name: string): string => `${part}\u0000${kind}\u0000${name}`;
-        const left = new Map(old.map((r) => [key(r.part, r.kind, r.name), r.id]));
+        const left = new Map(old.map((r) => [key(r.part, r.kind, r.name), r]));
         const keep = db.prepare('UPDATE items SET locator = ?, generated = ?, name_only = ? WHERE id = ?');
         const add = db.prepare('INSERT INTO items (source_id, part, locator, kind, name, generated, name_only, checked_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
         for (const it of list.items) {
@@ -464,17 +493,22 @@ export class Catalog {
           const gen = it.generated ? 1 : 0;
           const only = it.nameOnly ?? null;
           if (was !== undefined) {
-            keep.run(it.locator, gen, only, was);
+            keep.run(it.locator, gen, only, was.id);
             left.delete(k);
           } else add.run(id, it.part, it.locator, it.kind, it.name, gen, only, now);
         }
         const drop = db.prepare('DELETE FROM items WHERE id = ?');
-        for (const gone of left.values()) drop.run(gone);
+        for (const gone of left.values()) {
+          if (missed.has(gone.part)) continue;
+          this.untie('= ?', gone.id);
+          drop.run(gone.id);
+        }
         db.prepare('UPDATE sources SET version = ?, version_at = ?, how = ?, rules_hash = ? WHERE id = ?').run(list.version, list.versionAt, list.how, hash, id);
       }
       this.ensureSelf(id);
-      // Everything the source still gives was confirmed by this read.
-      db.prepare('UPDATE items SET checked_at = ? WHERE source_id = ?').run(now, id);
+      // Everything the source still gives was confirmed by this read (not what it could not reach).
+      const away = [...missed];
+      db.prepare(`UPDATE items SET checked_at = ? WHERE source_id = ? AND part NOT IN (${away.map(() => '?').join(', ')})`).run(now, id, ...away);
       db.prepare('UPDATE sources SET read_at = ? WHERE id = ?').run(now, id);
     });
   }
@@ -561,12 +595,20 @@ export class Catalog {
           if (now && now.version !== r.version) changed.push(r.id);
         } catch (e) {
           console.error(`[ssot] reading source ${r.id} again failed: ${(e as Error).message.slice(0, 80)}`);
+          this.unseen.set(r.id, '받아 오지 못함');
         }
         progress({ done: ++done, total: rows.length, name: r.name });
       }
     };
     await Promise.all(Array.from({ length: Math.min(atOnce, rows.length) }, worker));
     return changed;
+  }
+
+  // The sources whose last read could not reach them (or a part of them), and
+  // why. What Royal had of them stays as it was.
+  unreached(): { name: string; reason: string }[] {
+    const rows = this.db.prepare('SELECT id, name FROM sources ORDER BY name').all() as unknown as { id: number; name: string }[];
+    return rows.flatMap((r) => (this.unseen.has(r.id) ? [{ name: r.name, reason: this.unseen.get(r.id)!.replace(/^못 봄: /, '') }] : []));
   }
 
   // ---- The map (J-69 ~ J-74).

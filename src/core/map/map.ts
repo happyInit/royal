@@ -717,11 +717,12 @@ export class MapWork {
     }
   }
 
-  // Lines a reading agent drew whose other end was not one item are tried
-  // again, by the program only: a place added since, or a name that an
-  // address now resolves. Returns how many found their item.
+  // Lines a reading agent drew whose other end was not one item, and lines
+  // whose item no place holds (it went away: Catalog.untie), are tried again,
+  // by the program only: a place added since, an item that came back, or a
+  // name that an address now resolves. Returns how many found their item.
   relink(): number {
-    const rows = this.db.prepare("SELECT id, source_id, from_item, to_name, part FROM map_lines WHERE to_item IS NULL AND origin IN ('doc', 'file')").all() as unknown as { id: number; source_id: number; from_item: number; to_name: string; part: string }[];
+    const rows = this.db.prepare("SELECT id, source_id, from_item, to_name, part FROM map_lines WHERE to_item IS NULL AND (origin IN ('doc', 'file') OR to_count = 0)").all() as unknown as { id: number; source_id: number; from_item: number; to_name: string; part: string }[];
     if (!rows.length) return 0;
     const index = P.buildIndex(this.indexRows());
     const own = new Map(this.catalog.mapPlaces().map((p) => [p.id, p.item]));
