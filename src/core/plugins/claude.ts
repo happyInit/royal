@@ -145,10 +145,10 @@ function usageRows(report: unknown): UsageRow[] | null {
 // assistant message carries it (code.claude.com/docs/en/agent-sdk/typescript,
 // SDKAssistantMessage). None for a message no model wrote.
 function contextOf(message: unknown): ChatEvent[] {
-  const m = (message ?? {}) as { model?: unknown; usage?: Record<string, unknown> };
+  const m = (message ?? {}) as { id?: unknown; model?: unknown; usage?: Record<string, unknown> };
   const n = (k: string): number => (typeof m.usage?.[k] === 'number' ? (m.usage[k] as number) : 0);
   const tokens = n('input_tokens') + n('cache_creation_input_tokens') + n('cache_read_input_tokens');
-  return tokens > 0 ? [{ type: 'context', tokens, ...(typeof m.model === 'string' ? { model: m.model } : {}) }] : [];
+  return tokens > 0 ? [{ type: 'context', tokens, ...(typeof m.id === 'string' ? { call: m.id } : {}), ...(typeof m.model === 'string' ? { model: m.model } : {}) }] : [];
 }
 
 // Each model's context window, as a turn's result says (ModelUsage.contextWindow).

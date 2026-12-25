@@ -2,6 +2,7 @@ import type { LoginRow } from '../core/types';
 import { call } from './bridge';
 import { $, el, patch } from './dom';
 import { anyOpen, cardKey, initBoards, openNewBoard, renderBoards, startDay } from './board';
+import { closeDayEnd, dayEndOpen, initDayEnd, renderDayEnd } from './dayend';
 import { type BriefLogin, finishMorning, initBrief, morningDue, morningOpen, renderMorning, showMorning } from './brief';
 import { initIris, irisEsc, irisSay, refreshBrief, setOpen as setIrisOpen, toggleIris } from './iris';
 import { connect, foundLine, initRegister, isRunning, renderRegister } from './register';
@@ -274,6 +275,7 @@ function render(): void {
   renderNewSessions(ready);
   refreshBrief();
   renderMorning();
+  renderDayEnd();
   // Today's greeting, once a day, when the first-run steps are done.
   if (!setup) showMorning((how, picks) => void beginDay(how, picks));
 }
@@ -380,6 +382,7 @@ async function init(): Promise<void> {
   // Today's greeting still to come: the cards of last time wait behind it.
   initBoards(morningDue());
   initBrief({ logins: briefLogins });
+  initDayEnd();
   initIris();
   initSlack();
   onSlack(render);
@@ -432,6 +435,7 @@ async function init(): Promise<void> {
       if (pickerOpen()) closePicker();
       else if (pop) setPop(null);
       else if (slackModalOpen()) closeSlackModals();
+      else if (dayEndOpen()) closeDayEnd();
       else if (morningOpen()) finishMorning('start');
       else if (irisEsc()) return;
       else if (irisWindowFloating() && anyOpen()) closeIrisWindow();
@@ -443,7 +447,7 @@ async function init(): Promise<void> {
     // on the cards, not in a menu, the greeting or another window.
     const onCards = t === document.body || !!t.closest('#board-main');
     const arrow = e.key === 'ArrowUp' || e.key === 'ArrowDown';
-    if (onCards && !pickerOpen() && !morningOpen() && !(arrow && choice) && ['1', '2', '3', '4', 'ArrowUp', 'ArrowDown'].includes(e.key) && cardKey(e.key)) {
+    if (onCards && !pickerOpen() && !morningOpen() && !dayEndOpen() && !(arrow && choice) && ['1', '2', '3', '4', 'ArrowUp', 'ArrowDown'].includes(e.key) && cardKey(e.key)) {
       // The key is used: no digit goes into a box it opened, the page does not scroll.
       e.preventDefault();
       return;

@@ -19,6 +19,7 @@ import { BoardFolders, type BoardPlace, homeShort } from './folders';
 import { boardInstructions, type Card, type Flow, IMPACT_ROW, readCard, readHeader, type Stage, STAGES } from './flow';
 import { broughtBack, carried, COMPACT_AT, FAILS_MAX, type Note, NOTE_TRIES, readTakeover, RECORD_KINDS, type RecordRow, recordText, TAKEOVER_AGAIN, TAKEOVER_ASK, TAKEOVER_WAIT, type Takeover, takeNote, takeoverAt, type TakeoverLine } from './takeover';
 import { calledBy, cleanName, NameError, nameKey, nameWhy } from './names';
+import { type DayRow, type Mark, type MarkKind, Tally } from './tally';
 
 // going: the session is working · mine: a report waits for the person ·
 // later: Check · done: ended after Showdown · folded: Fold.
@@ -82,6 +83,19 @@ export interface Board {
   // The folder of its own, where what its work makes goes (J-119), as the
   // person reads the path. null: none yet, or gone.
   folder: { path: string } | null;
+  // The marks the week's numbers count (12-25, tally.ts). fixed: whether the
+  // person's last word corrected the board; canFix: that word may be marked so
+  // (a Raise or their own plan). undone: a real change of it was taken back.
+  marks: { fixed: Mark | null; canFix: boolean; undone: Mark | null };
+}
+
+// What 하루 마무리 did (12-25): the boards it ended, those it could not and
+// why, how many idle sessions it closed, and the boards still working, left as they were.
+export interface DayEnd {
+  ended: number[];
+  failed: { id: number; why: string }[];
+  closed: number;
+  working: number[];
 }
 
 // A side task a board's session handed to Iris (12-24, user 12:24 via
@@ -216,6 +230,7 @@ export class Boards {
   private taking = new Map<number, { note: Note | null; refused: number }>();
   private closing = false;
   private readonly folders: BoardFolders;
+  private readonly tally: Tally;
 
   constructor(
     private readonly db: DatabaseSync,
@@ -239,6 +254,7 @@ export class Boards {
     // stage stays as it was, and the next button goes on with the same conversation.
     db.prepare("UPDATE boards SET state = 'mine' WHERE state = 'going'").run();
     this.folders = new BoardFolders(db, dataDir);
+    this.tally = new Tally(db);
     this.sweepChatFiles();
   }
 
@@ -780,7 +796,9 @@ export class Boards {
   answer(id: number, askId: number, allow: boolean, answers?: Record<string, string>, message?: string): Board {
     const c = this.chats.get(id);
     if (!c) throw new Error('no such question');
+    const waited = c.state().asks.length;
     c.answer(askId, allow, answers, message);
+    if (c.state().asks.length < waited) this.tally.answered(id);
     if (!c.state().asks.length && c.isBusy()) this.say(id, '일하는 중');
     return this.board(this.row(id));
   }
@@ -809,6 +827,54 @@ export class Boards {
     await this.chat(id).setPick(pick);
     this.changed(id);
     return this.board(this.row(id));
+  }
+
+  // ---- The week's numbers and the day's end (12-25, tally.ts)
+
+  days(n: number): DayRow[] {
+    return this.tally.days(n);
+  }
+
+  // The person's last word to a board, by its line in the record.
+  private lastWord(id: number): { id: number; at: string; kind: string; text: string } | undefined {
+    return this.db.prepare("SELECT id, at, kind, substr(text, 1, 40) AS text FROM board_log WHERE board_id = ? AND kind IN ('task', 'raise', 'button') ORDER BY id DESC LIMIT 1").get(id) as unknown as { id: number; at: string; kind: string; text: string } | undefined;
+  }
+
+  // The person puts a mark on a board or takes it off; theirs wins over the session's.
+  setMark(id: number, kind: MarkKind, on: boolean): Board {
+    this.row(id);
+    if (kind === 'undone') this.tally.fromPerson(id, kind, on);
+    else {
+      const w = this.lastWord(id);
+      if (!w || !ownWords(w)) throw new Error('no words of the person to mark');
+      this.tally.fromPerson(id, kind, on, w.id, w.at);
+    }
+    this.changed(id);
+    return this.board(this.row(id));
+  }
+
+  // 하루 마무리 (PLAN 154 · 212): the boards the person chose among those
+  // waiting at Showdown end with one press, and the idle sessions close. No
+  // other board changes: its next message goes on with the same conversation.
+  // One that is working, has work running behind it or waits for an approval
+  // keeps its session. Iris stays: she takes what comes in the night.
+  async endDay(call: number[]): Promise<DayEnd> {
+    const done: DayEnd = { ended: [], failed: [], closed: 0, working: [] };
+    for (const id of new Set(call)) {
+      try {
+        const r = this.row(id);
+        if (r.stage !== 'Showdown' || r.state !== 'mine') throw new Error('not waiting at Showdown');
+        await this.press(id, 'call');
+        done.ended.push(id);
+      } catch (e) {
+        done.failed.push({ id, why: (e as Error).message });
+      }
+    }
+    for (const [id, c] of this.chats) {
+      if (this.row(id).state === 'going' || c.isBusy() || c.inAside() || this.taking.has(id) || c.liveTasks().length || c.state().asks.length) done.working.push(id);
+      else if (c.rest()) done.closed++;
+    }
+    return done;
   }
 
   shutdown(): void {
@@ -921,6 +987,7 @@ export class Boards {
   private board(r: Row): Board {
     const report = this.lastReport(r.id);
     const { card, words } = report ? readCard(report) : { card: null, words: '' };
+    const word = this.lastWord(r.id);
     const raised = this.db.prepare("SELECT at, text FROM board_log WHERE board_id = ? AND kind = 'raise' ORDER BY id DESC LIMIT 1").get(r.id) as unknown as { at: string; text: string } | undefined;
     const last = this.db.prepare("SELECT text FROM board_log WHERE board_id = ? AND kind = 'button' ORDER BY id DESC LIMIT 1").get(r.id) as unknown as { text: string } | undefined;
     const note = last && /^(Check|Fold) · /.test(last.text) ? last.text.replace(/^(Check|Fold) · /, '') : null;
@@ -945,6 +1012,7 @@ export class Boards {
       }),
       from: this.fromOf(r.id),
       folder: this.folder(r),
+      marks: { fixed: word ? this.tally.mark(r.id, 'fixed', word.id) : null, canFix: !!word && ownWords(word), undone: this.tally.mark(r.id, 'undone') },
       takeover: { now: this.taking.has(r.id) ? 'writing' : over.next === 'new' ? 'ready' : null, last: lastOver, back: !!over.prev && !over.held && lastOver?.kind === 'new' && r.state !== 'done' && r.state !== 'folded' },
     };
   }
@@ -1035,6 +1103,7 @@ export class Boards {
       // A long board goes on in a new session (J-120).
       opening: () => this.opening(id),
       compactAt: COMPACT_AT,
+      read: (tokens) => this.tally.read(id, tokens),
       tools: {
         // The map's tools, each question kept as one line of the board's record
         // (what was asked, whether the answer held nothing), so it can be counted
@@ -1125,6 +1194,15 @@ export class Boards {
     return { kind: 'task' };
   }
 
+  // What a report marks for the numbers (flow.ts, tally.ts). A correction is of
+  // the person's own words: a Call of an option has none.
+  private marked(id: number, text: string): void {
+    const { fixed, undone } = readCard(text);
+    const w = fixed ? this.lastWord(id) : undefined;
+    if (fixed && w && ownWords(w)) this.tally.fromSession(id, 'fixed', fixed, w.id, w.at);
+    if (undone) this.tally.fromSession(id, 'undone', undone);
+  }
+
   private onChat(id: number, event: string, params: unknown): void {
     if (event === 'board.event') {
       const ev = params as ChatEvent;
@@ -1176,7 +1254,10 @@ export class Boards {
             this.say(id, '멈췄습니다 · 답을 기다립니다');
           }
         } else {
-          if (text) this.record(id, 'report', text);
+          if (text) {
+            this.record(id, 'report', text);
+            this.marked(id, text);
+          }
           this.sizeAfter(id);
           // The reply is over: the board waits for the person's button, unless
           // its session has work running in the background (J-93, 12-22 user:
@@ -1217,5 +1298,9 @@ function clock(iso: string): string {
   const hm = `${p(d.getHours())}:${p(d.getMinutes())}`;
   return d.toDateString() === new Date().toDateString() ? hm : `${p(d.getMonth() + 1)}-${p(d.getDate())} ${hm}`;
 }
+
+// Whether a word to a board is in the person's own words: a Raise, or a Call
+// of their own plan (one of an option reads "Call: 2. ...").
+const ownWords = (w: { kind: string; text: string }): boolean => w.kind === 'raise' || (w.kind === 'button' && /^Call: (?!\d+\. )/.test(w.text));
 
 const firstLine = (t: string): string => (t.split('\n').find((l) => l.trim()) ?? '').slice(0, 200);

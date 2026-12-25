@@ -579,6 +579,13 @@ const handlers: Record<string, (p: Params) => unknown> = {
   'boards.folder': (p) => boards.folderOf(rowId(p.id)),
   // Today's briefing: what the boards reported since a time (the last day when none is given).
   'boards.news': (p) => boards.reported(since(p.since)),
+  // The week's numbers, a mark on a board, and the day's end (12-25).
+  'boards.days': (p) => boards.days(Math.min(31, Math.max(1, Math.trunc(Number(p.n)) || 7))),
+  'boards.mark': (p) => {
+    if (p.kind !== 'fixed' && p.kind !== 'undone') throw new Error('unknown mark');
+    return boards.setMark(rowId(p.id), p.kind, p.on === true);
+  },
+  'boards.endDay': (p) => boards.endDay(Array.isArray(p.call) ? p.call.map(rowId) : []),
   // The side tasks boards handed on (12-24): their lines in the Iris window, and its 열지 않기.
   'boards.handoffs': () => boards.handoffList(),
   'boards.declineHandoff': (p) => boards.decline(rowId(p.id)),

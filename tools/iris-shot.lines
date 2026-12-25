@@ -148,6 +148,15 @@ shot royal-iris-6b-handoff-answered.png
 새 판 열기 opens it as the person's word, 열지 않기 closes the other, and each line says so
 shot royal-board-9-handoff.png
 the cards say it, the board that handed them on (opened · not opened) and the new one (where it came from)
+shot royal-board-10-mark.png
+a card says what the person corrected, 떼기 takes the mark off and a press puts it back
+shot royal-day-1-end.png
+하루 마무리 lists the boards at Showdown, the rest and seven days of numbers, with nothing chosen for the person
+shot royal-day-2-done.png
+the chosen board ended, the other stays, and the cards are put away
+the next day's greeting comes with the app left open and opens the boards left, in their places
+shot royal-day-3-numbers.png
+the briefing says today's numbers in a line, 7일 보기 opens the week alone, and Esc closes it
 a second start on the same data folder ends at once and the window comes forward
 quitting while a shell tab runs a command asks first, 그대로 두기 keeps the app
 no command left running after the app quit

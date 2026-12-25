@@ -285,6 +285,29 @@ const MIGRATIONS: string[] = [
    );
    CREATE INDEX handoffs_board ON handoffs (board_id, state);
    CREATE INDEX handoffs_new ON handoffs (new_board);`,
+  // 18. The week's numbers (12-25, tally.ts): each call to the model of a
+  //     board's session and how much it read, and what the record does not say
+  //     of a board: a word of the person's that corrected it (word: its line in
+  //     board_log), a change taken back, an approval answered. off: the person
+  //     took the mark away. Tables of their own, for the same reason as 17.
+  `CREATE TABLE board_calls (
+     id INTEGER PRIMARY KEY,
+     board_id INTEGER NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
+     at TEXT NOT NULL,
+     tokens INTEGER NOT NULL
+   );
+   CREATE INDEX board_calls_at ON board_calls (at);
+   CREATE TABLE board_marks (
+     id INTEGER PRIMARY KEY,
+     board_id INTEGER NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
+     at TEXT NOT NULL,
+     kind TEXT NOT NULL,
+     by TEXT NOT NULL,
+     text TEXT NOT NULL DEFAULT '',
+     word INTEGER,
+     off INTEGER NOT NULL DEFAULT 0,
+     UNIQUE (board_id, kind, word)
+   );`,
 ];
 
 export function openDb(file: string | null): DatabaseSync {

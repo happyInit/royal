@@ -748,3 +748,24 @@ button.mapend { background: none; border: 0; padding: 0; color: var(--fg); font:
 /* Every code block in a report or a conversation copies whole (12-24). */
 .codebox { position: relative; }
 .codebox > .copyb { position: absolute; top: 4px; right: 4px; z-index: 1; background: var(--panel); border-color: var(--line); }
+
+/* The week's marks on a card, and 하루 마무리 with its numbers (12-25). */
+.bpanes .prompt.mark { color: var(--muted); margin-top: 4px; cursor: default; }
+.bpanes .prompt.mark.on, .bpanes .mark.on { color: var(--fg); }
+.bpanes .prompt.mark:not(.on) .x, .bpanes .mark:not(.on) .x { margin-left: -7px; }
+.bpanes .mark.on .x { margin-left: 4px; }
+.bf .cs .sl .fl { color: var(--muted); font-size: 12px; font-weight: 400; cursor: pointer; text-decoration: underline; white-space: nowrap; }
+.dayrow { display: grid; grid-template-columns: 16px minmax(0, 1fr); column-gap: 8px; align-items: center; padding: 4px 0; cursor: pointer; }
+.dayrow input { margin: 0; }
+.dayrow .t { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dayrow .bfmut { grid-column: 2; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.nums { width: 100%; border-collapse: collapse; font-size: 12px; font-variant-numeric: tabular-nums; table-layout: fixed; }
+.nums th { text-align: left; font-weight: 600; font-size: 11.5px; color: var(--muted); padding: 3px 6px 5px 0; border-bottom: 1px solid var(--line); cursor: help; word-break: keep-all; }
+.nums td { padding: 5px 6px 5px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
+.nums tr:last-child td { border-bottom: 0; }
+.nums td b { display: block; font-weight: 600; }
+.nums td small { display: block; color: var(--muted); font-size: 11px; word-break: keep-all; }
+.nums td.no b { font-weight: 400; color: var(--muted); }
+.nums td.day { color: var(--muted); }
+.nums tr.now td.day { color: var(--fg); font-weight: 600; }
+#day-modal .sb.big { width: auto; flex: 1; }

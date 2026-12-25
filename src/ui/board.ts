@@ -139,6 +139,29 @@ export async function startDay(how: 'start' | 'last', picks: number[]): Promise<
   return n;
 }
 
+// 하루 마무리 (dayend.ts): the cards still going on are kept for the next
+// morning's '그대로 열기' (also over a restart), and the board is empty.
+export async function putAway(): Promise<void> {
+  await loadList();
+  const had = cols.length;
+  // By the list just read: an open card's own view may still be from before the board ended.
+  const goesOn = new Set(boards.filter((b) => b.state !== 'done' && b.state !== 'folded' && !b.archivedAt).map((b) => b.id));
+  held = cols.map((c) => c.filter((id) => goesOn.has(id))).filter((c) => c.length);
+  heldW = held.length === had ? colW : [];
+  heldFocus = focusId !== null && goesOn.has(focusId) ? focusId : null;
+  heldPreview = null;
+  heldMini = [...mini].filter((id) => goesOn.has(id));
+  save(LAYOUT, { cols: held, colW: heldW, focus: heldFocus, preview: null, mini: heldMini });
+  for (const id of openIds()) forget(id);
+  cols = [];
+  colW = [];
+  focusId = null;
+  previewId = null;
+  mini.clear();
+  drawn = '';
+  changed();
+}
+
 // ---- Where the cards go (the mockup's rules)
 
 function keep(): void {
@@ -730,6 +753,44 @@ const minKind = (b: Board): string => (waits(b) ? (b.asks.length ? 'ask' : 'turn
 // row, a press elsewhere, Escape, or when the page scrolls or resizes.
 let moreBox: HTMLElement | null = null;
 let moreAt: HTMLElement | null = null;
+// The marks the week's numbers count (12-25, tally.ts): the session puts them,
+// the person takes one off or puts one on with a press.
+function markBtn(b: Board, kind: 'fixed' | 'undone', on: boolean, word: string, hint: string): HTMLElement {
+  const x = el('button', 'x', word);
+  x.dataset.act = `mark-${kind}`;
+  x.title = hint;
+  x.onclick = (e) => {
+    e.stopPropagation();
+    void call('boards.mark', { id: b.id, kind, on })
+      .catch((err: unknown) => toast('판', errText(err), 'red'))
+      .then(() => refresh(b.id));
+  };
+  return x;
+}
+
+// Whether the person's last word corrected the board.
+function fixedEl(b: Board): HTMLElement | null {
+  const m = b.marks.fixed;
+  if (m?.on) {
+    const line = el('div', 'prompt mark on', `바로잡음${m.text ? ` · ${m.text}` : ''}`);
+    line.append(markBtn(b, 'fixed', false, '떼기', '이 말은 바로잡은 것이 아닙니다(숫자에서 빠짐)'));
+    return line;
+  }
+  if (!b.marks.canFix || b.state === 'going') return null;
+  const line = el('div', 'prompt mark');
+  line.append(markBtn(b, 'fixed', true, '바로잡음 표시', '내 마지막 말이 판의 말이나 한 일을 바로잡은 것이면 누르세요(숫자에 셈)'));
+  return line;
+}
+
+// Whether a real change of the board was taken back: a mark once there is one, a press on a board that is done.
+function undoneEl(b: Board): HTMLElement | null {
+  const m = b.marks.undone;
+  if (!m?.on && b.state !== 'done') return null;
+  const line = el('div', `mark${m?.on ? ' on' : ''}`, m?.on ? `되돌렸음${m.text ? ` · ${m.text}` : ''}` : '');
+  line.append(m?.on ? markBtn(b, 'undone', false, '떼기', '되돌리지 않았습니다(숫자에서 빠짐)') : markBtn(b, 'undone', true, '되돌렸음 표시', '이 판이 실제로 넣은 것을 되돌렸으면 누르세요(숫자에 셈)'));
+  return section('', '되돌림', line);
+}
+
 function closeMore(): void {
   moreBox?.remove();
   moreBox = null;
@@ -928,6 +989,8 @@ function cardEl(b: Board, items: Item[]): HTMLElement {
   };
   const ps = section('ps', '내 프롬프트', prompt);
   if (b.raised) ps.append(el('div', 'prompt raised', `${clock(b.raised.at)} · Raise: ${b.raised.text}`));
+  const fixed = fixedEl(b);
+  if (fixed) ps.append(fixed);
   // The material it opened with (a Slack thread others wrote, J-112): PLAN 3's
   // mark on a board, and the thread one press away.
   const mat = b.others ? open.get(b.id)?.view.material : null;
@@ -1058,6 +1121,8 @@ function cardEl(b: Board, items: Item[]): HTMLElement {
   if (b.state === 'later') pane.append(section('', '상태', el('div', undefined, `보류(Check) · 다시 볼 조건: ${b.note || '(적지 않음)'}`)));
   if (b.state === 'folded') pane.append(section('', '상태', el('div', undefined, `접음(Fold) · 이유: ${b.note || '(적지 않음)'}`)));
   if (b.state === 'done') pane.append(section('', '상태', el('div', undefined, 'Showdown: 끝남. 기록은 남아 있습니다.')));
+  const undone = undoneEl(b);
+  if (undone) pane.append(undone);
 
   // The session waits for the person's hand: an approval or its own question.
   if (b.asks.length) pane.append(section('rec', `사람 차례 · ${who(b)}`, ...b.asks.map((a) => askEl(a, (id, allow, ans) => void answer(b.id, id, allow, ans), `'${calledBy(b)}' 판이`, `bd${b.id}`))));

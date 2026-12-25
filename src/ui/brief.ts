@@ -9,8 +9,10 @@
 // mockup's '오늘 기한' waits for a place Royal reads deadlines from.
 import type { Board, BoardNews } from '../core/boards/boards';
 import { aboutBy, calledBy } from '../core/boards/names';
+import { DAY_STARTS } from '../core/boards/tally';
 import { ago, boardList, clock, heldCount, label, rankText, waits } from './board';
 import { call, onEvent } from './bridge';
+import { openDayEnd, todayLine } from './dayend';
 import { $, avatar, el, hm, load, patch, save } from './dom';
 import { changed } from './state';
 
@@ -32,7 +34,11 @@ let newsAt = 0;
 let loading = false;
 let morning: ((how: Start, picks: number[]) => void) | null = null;
 
-const dayKey = (d = new Date()): string => `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
+// A day of work goes on past midnight: the next one starts at four, as the numbers count it (tally.ts).
+const dayKey = (now = new Date()): string => {
+  const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - (now.getHours() < DAY_STARTS ? 1 : 0));
+  return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
+};
 const when = (d = new Date()): string =>
   `${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')} (${'일월화수목금토'[d.getDay()]}) ${hm(d)}`;
 
@@ -172,6 +178,16 @@ export function briefEl(where: 'modal' | 'side', unfolded: boolean, toggle?: () 
   }
   card.append(my);
 
+  // 4. Today's numbers in a line, the week behind a press (dayend.ts).
+  if (!modal) {
+    const more = el('a', 'fl', '7일 보기');
+    more.id = 'day-numbers';
+    more.onclick = () => openDayEnd('numbers');
+    const num = section('', '4. 오늘 숫자', more);
+    num.append(el('div', 'bfmut', todayLine() ?? '세는 중'));
+    card.append(num);
+  }
+
   // Iris's pick, and in the morning the day's two ways to start.
   const ir = section('ir', 'Iris 추천');
   ir.append(el('div', 'bfadv', advice()));
@@ -228,6 +244,12 @@ export function finishMorning(how: Start): void {
   morning?.(how, waiting().map((b) => b.id));
 }
 
+// 하루 마무리 was pressed: the next day's greeting comes, also when the app stays open.
+export function dayEnded(): void {
+  save(DAY, dayKey());
+  morning = null;
+}
+
 export function initBrief(opts: { logins: () => BriefLogin[] }): void {
   logins = opts.logins;
   // A click beside the greeting is the same as 하루 시작 (the mockup's).
@@ -238,4 +260,8 @@ export function initBrief(opts: { logins: () => BriefLogin[] }): void {
     if (name === 'board.changed' || name === 'board.opened') void loadNews(true);
   });
   void loadNews(true);
+  // A new day began with the app open: the screen is drawn, and the greeting with it.
+  setInterval(() => {
+    if (!morning && morningDue()) changed();
+  }, 60_000);
 }

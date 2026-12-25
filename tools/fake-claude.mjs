@@ -35,6 +35,9 @@
 //   person's word for a session that takes a board over is noted in
 //   rec/given and left out of the word it answers. RECORD <JSON> reads the
 //   board's record; TAKENOTE gives a note no one asked for.
+//   MARK {"fixed": "…"} (12-25): a Turn report (MARK-AT <stage>: at another)
+//   whose card block carries those keys. CALLS 90000,130000: that many calls to
+//   the model in this reply, each reading so much, each said twice under one id.
 // Each message it gets is written down in rec/said. Given tokens to look for
 // (rec/needles, the Slack check), it writes down only whether any is in its
 // environment or arguments (rec/env-hits), never the values.
@@ -93,6 +96,7 @@ const session = flag('--resume') || 'sess-' + process.pid;
 const sizeFile = rec + '/size-' + session;
 let size = fs.existsSync(sizeFile) ? Number(fs.readFileSync(sizeFile, 'utf8')) : 60000;
 let noteMode = '';
+let turns = 0;
 const usage = () => ({ input_tokens: 2, cache_creation_input_tokens: 1000, cache_read_input_tokens: size - 1002, output_tokens: 50 });
 const modelUsage = () => ({ 'test-model': { inputTokens: 2, outputTokens: 50, contextWindow: fs.existsSync(rec + '/small-window') ? 200000 : 1000000 }, 'test-helper': { inputTokens: 1, outputTokens: 1, contextWindow: 1000 } });
 const GIVEN_END = "The person's word now, which your reply answers:\\n\\n";
@@ -497,10 +501,15 @@ rl.createInterface({ input: process.stdin }).on('line', async (line) => {
   else if (text.includes('TITLES')) reply = '[Preflop · One Pair]\\n**이해한 일:** 제목 줄 시험입니다.\\n\\n**1. 저장 공간: 먼저 재 보고, 위험이 조금이라도 보이면 그대로 둡니다**\\n- **잴 것(읽기만):** 지금 쓰는 양과 지난 7일의 가장 높은 값\\n- **그대로 둘 기준(제안):** 가장 높은 값이 한도의 절반을 넘으면 그대로 둡니다\\n- **큰 공사는 지금 하지 않습니다.** 연말에는 작은 것만 합니다.\\n\\n**2. 계정 나누기: 저는 나누지 않는 쪽을 추천합니다**\\n나누면 좋아지는 것보다 옮기는 일이 더 큽니다.\\n\\n**지금 아는 것**\\n- 한 줄짜리 사실입니다.\\n\\n**찾은 것:**\\n- 목록 하나\\n\\n**이 줄은 굵게 쓴 문장입니다.**\\n\\n## 마크다운 제목\\n본문 한 줄입니다.\\n\\n1. **번호 목록의 굵은 줄**\\n   - 아래 줄\\n\\n**추천:** 1번부터 합니다.\\n\\n\`\`\`royal\\n' + JSON.stringify({ analysis: [['이해한 일', '제목 줄 시험입니다'], ['중요도', 'One Pair · 보통 일'], ['추천', '1번부터 합니다']], options: [['이해한 대로 Flop으로 간다', '지금 상태부터 본다'], ['범위를 줄여 다시 정한다', '직접 입력에 고칠 말을 적고 Raise']] }) + '\\n\`\`\`';
   else if (text.includes('BOARD')) reply = '[Preflop · High Card] 이해한 일: 시험 요청입니다. 기획: 상태를 보고 답합니다.\\n\\n\`\`\`royal\\n' + JSON.stringify({ analysis: [['이해한 일', '시험 요청입니다'], ['중요도', 'High Card · 가벼운 일'], ['이전 기록', '찾은 것 없음'], ['계획', '상태를 보고 답합니다']], options: [['이해한 대로 Flop으로 간다', '지금 상태부터 본다'], ['범위를 줄여 다시 정한다', '직접 입력에 고칠 말을 적고 Raise']], run: [['노드 상태 보기', FAKE_RUN]] }) + '\\n\`\`\`';
   else if (hdr) reply = '[' + hdr[1] + ' · High Card] 단계 시험입니다.\\n\\n\`\`\`royal\\n' + JSON.stringify({ analysis: [['받은 말', text]], options: [['HDR:Flop 앞으로 간다', '뒤로 가는 표시 없음'], ['HDR:Turn 고치러 돌아간다', '고칠 것이 있음', 'Turn'], ['HDR:Preflop 처음부터 다시', '다른 일 같음', 'Preflop']] }) + '\\n\`\`\`';
+  else if (/MARK \\{/.test(text)) reply = '[' + (/MARK-AT (\\w+)/.exec(text) || [0, 'Turn'])[1] + ' · High Card] 표시 시험입니다.\\n\\n\`\`\`royal\\n' + JSON.stringify({ analysis: [['받은 말', '표시']], options: [['그대로 간다', '첫째'], ['다르게 간다', '둘째'], ['MARK {"fixed":"선택지에 쓴 말"} 로 간다', '셋째']], ...JSON.parse(/MARK (\\{.*?\\})/.exec(text)[1]) }) + '\\n\`\`\`';
   else if (text === 'Call' || text.startsWith('Call:')) reply = '[Showdown · High Card] 다 했습니다.\\n\\n\`\`\`royal\\n' + JSON.stringify({ analysis: [['결과', '다 했습니다'], ['받은 말', text]] }) + '\\n\`\`\`';
   else if (text.includes('MD')) reply = '**Iris** 시험 답입니다.\\n\\n- 첫째 줄\\n- 둘째 줄\\n\\n\`\`\`\\nls -la\\n\`\`\`';
   else if (img) reply = 'image ' + img.source.media_type + ' ' + Buffer.from(img.source.data, 'base64').length;
   else reply = 'echo: ' + text;
+  // Each call named by its id, said twice as the real one does (a line per block).
+  const calls = /CALLS ([\\d,]+)/.exec(text);
+  if (calls) for (const [i, n] of calls[1].split(',').entries()) for (const block of [{ type: 'thinking', thinking: 'hm' }, { type: 'text', text: '보는 중' }]) out({ type: 'assistant', message: { id: 'msg-' + process.pid + '-' + turns + '-' + i, model: 'test-model', usage: { input_tokens: 2, cache_creation_input_tokens: 8, cache_read_input_tokens: Number(n) - 10, output_tokens: 5 }, content: [block] } });
+  turns++;
   out({ type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: reply.slice(0, 2) } } });
   out({ type: 'assistant', message: { model: 'test-model', usage: usage(), content: [{ type: 'text', text: reply }] } });
   out({ type: 'result', subtype: 'success', is_error: false, total_cost_usd: 0.01, modelUsage: modelUsage() });

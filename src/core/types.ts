@@ -275,7 +275,8 @@ export type ChatEvent =
   // How much of the conversation the model read in its last call (tokens), and
   // the model; or, as a turn ends, each model's whole window (J-120). For the
   // core only; the window never gets it.
-  | { type: 'context'; tokens?: number; model?: string; windows?: Record<string, number> }
+  // call: that call's own id; an agent may say one call's size more than once.
+  | { type: 'context'; tokens?: number; call?: string; model?: string; windows?: Record<string, number> }
   | { type: 'notice'; text: string }
   // The plan's usage (/usage): its limits as numbers, and the agent's own text.
   | { type: 'usage'; rows: UsageRow[]; text: string }

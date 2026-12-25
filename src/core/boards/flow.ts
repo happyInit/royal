@@ -100,6 +100,10 @@ export function boardInstructions(flow: Flow, name: string | null = null, folder
     // 명령어 쳐야하는 것들은 전부 다 복사할 수 있는 형태로" · "머지하거나 이런것들도
     // 기본적으로 cli 명령어를 주거나"): all the person does by hand, copyable.
     '- run: each command the person is to run themselves (one you hand over rather than run), and everything else they are to do by hand: a value to enter, a piece of text to put in or change. Each goes on its own, whole and exact, ready to copy: the first item says what it is and where it goes (the file, the screen, the field), the second is the text itself. A step the person would take on a web page (a merge, an approval, a re-run) goes here as the command that does it when there is one (for example gh pr merge with its number), with a command that checks it after. Leave it out when there is none.',
+    // 12-25: the numbers the week is judged by (tally.ts). Kept narrow: a
+    // question back may be the person's own mistake.
+    '- "fixed": "<one line>": only when the person\'s last words corrected you: they said that something you said or did was wrong, or told you to do it another way than you did ("that is the wrong file", "not like that, do it this way"). Say in one short line, in the person\'s language, what was corrected. Leave it out for a new request, for a question, and for a question back such as "is that right?", even when looking into it showed you a mistake.',
+    '- "undone": "<one line>": only when a real change this board\'s work put in place was taken back (rolled back, reverted, switched off again), by you or by the person. Say in one short line what was taken back. Leave it out otherwise.',
     'Never shorten a command, a path, an address or a name, nor leave part of one out with "...": not in the block, not in the text. The person copies them from the card.',
     'The card shows that block (the full text is one press away), so keep the text around it short.',
     'The person answers with buttons. "Call" goes on as recommended, within what was approved; "Call: N. <option>" goes on with your option N; "Call: <their own words>" goes on with their plan. "Check": later (stop and wait). "Fold": the board ends. "Raise · <stage>: <their words>" is a Raise: a change or a question to answer, then propose again at the same stage.',
@@ -131,17 +135,25 @@ export interface Card {
   run: [string, string][];
 }
 
-export function readCard(text: string): { card: Card | null; words: string } {
+// fixed · undone: what the session marked (tally.ts), one line each.
+export interface Report {
+  card: Card | null;
+  words: string;
+  fixed: string | null;
+  undone: string | null;
+}
+
+export function readCard(text: string): Report {
   const fence = /```royal[^\n]*\n([\s\S]*?)```/g;
   let last: RegExpExecArray | null = null;
   for (let m = fence.exec(text); m; m = fence.exec(text)) last = m;
   const words = (last ? text.slice(0, last.index) + text.slice(last.index + last[0].length) : text).replace(/^\s*\[[^\]\n]{3,120}\]\s*/, '').trim();
-  if (!last) return { card: null, words };
+  if (!last) return { card: null, words, fixed: null, undone: null };
   let d: unknown;
   try {
     d = JSON.parse(last[1]!);
   } catch {
-    return { card: null, words: text.replace(/^\s*\[[^\]\n]{3,120}\]\s*/, '').trim() };
+    return { card: null, words: text.replace(/^\s*\[[^\]\n]{3,120}\]\s*/, '').trim(), fixed: null, undone: null };
   }
   const pairs = (v: unknown): [string, string][] =>
     Array.isArray(v)
@@ -159,7 +171,8 @@ export function readCard(text: string): { card: Card | null; words: string } {
           .map(([what, cmd]): [string, string] => [what, cmd.replace(/^\s*\n|\s+$/g, '')])
           .slice(0, 10)
       : [];
-  const o = (d ?? {}) as { analysis?: unknown; options?: unknown; lines?: unknown; run?: unknown };
+  const o = (d ?? {}) as { analysis?: unknown; options?: unknown; lines?: unknown; run?: unknown; fixed?: unknown; undone?: unknown };
+  const line = (v: unknown): string | null => (typeof v === 'string' && v.trim() ? v.trim().split('\n')[0]!.slice(0, 200) : null);
   const opts = Array.isArray(o.options) ? o.options.filter((x): x is unknown[] => Array.isArray(x) && typeof x[0] === 'string' && !!x[0].trim()).slice(0, 5) : [];
   const stageOf = (v: unknown): Stage | null => (typeof v === 'string' ? (STAGES.find((s) => s.toLowerCase() === v.trim().toLowerCase()) ?? null) : null);
   // An option never takes a board back to Preflop (J-115, 12-24): a board is one
@@ -169,7 +182,7 @@ export function readCard(text: string): { card: Card | null; words: string } {
     return st === 'Preflop' ? null : st;
   };
   const card = { analysis: pairs(o.analysis), options: pairs(opts), back: opts.map((x) => backOf(x[2])), lines: pairs(o.lines), run: runs(o.run) };
-  return { card: card.analysis.length || card.options.length || card.lines.length || card.run.length ? card : null, words };
+  return { card: card.analysis.length || card.options.length || card.lines.length || card.run.length ? card : null, words, fixed: line(o.fixed), undone: line(o.undone) };
 }
 
 // The header a report begins with, "[Stage · Importance ...]" (the stage may

@@ -20,7 +20,7 @@ const CORE_METHODS = new Set([
   'describe.state', 'refresh.state', 'refresh.start', 'refresh.resume', 'refresh.pause',
   // The week's usage for the battery by the refresh button (read by the core only).
   'usage.state',
-  'boards.list', 'boards.view', 'boards.open', 'boards.raise', 'boards.press', 'boards.answer', 'boards.stop', 'boards.back', 'boards.news', 'boards.pick',
+  'boards.list', 'boards.view', 'boards.open', 'boards.raise', 'boards.press', 'boards.answer', 'boards.stop', 'boards.back', 'boards.news', 'boards.days', 'boards.mark', 'boards.endDay', 'boards.pick',
   'boards.archive', 'boards.unarchive', 'boards.remove',
   // Where the boards' own folders go (J-119). One board's folder is opened by the shell (shell.openBoardFolder).
   'boards.place', 'boards.setPlace',
@@ -1270,6 +1270,70 @@ function createWindow(): void {
           await run(`(document.querySelector('#board-main .pane[data-id="${hb.id}"] .prompt.hand')?.scrollIntoView({ block: 'center', inline: 'end' }), true)`);
           await shot('board-9-handoff');
           console.log(`smoke: the cards say it, the board that handed them on (opened · not opened) and the new one (where it came from)=${cardsSay && /새 판/.test(cardLines) && /열지 않음/.test(cardLines)}: ${cardLines.slice(0, 220)}`);
+          // 하루 마무리 and the week's numbers (12-25): a mark on a card taken
+          // off and put on, then the window: nothing chosen for the person, the
+          // chosen board ends, the others stay, the cards are put away, and the
+          // next day's greeting opens them in their places.
+          const card = (id: number): string => `#board-main .pane[data-id="${id}"]`;
+          const reported = (id: number, words: string): Promise<boolean> => until(`(document.querySelector('${card(id)}')?.textContent ?? '').includes(${JSON.stringify(words)}) && !document.querySelector('${card(id)} .stopb')`, 15_000);
+          const mk = (await core.call('boards.open', { task: 'BOARD 표시 시험' })) as { id: number };
+          await reported(mk.id, '시험 요청입니다');
+          await core.call('boards.raise', { id: mk.id, text: 'MARK {"fixed":"다른 파일을 보고 있었음"} 그 파일이 아니라 배포 파일이야' });
+          const markOn = await until(`/^바로잡음 · 다른 파일을 보고 있었음/.test(document.querySelector('${card(mk.id)} .prompt.mark')?.textContent ?? '')`, 15_000);
+          await run(`(document.querySelector('${card(mk.id)}')?.scrollIntoView({ block: 'nearest', inline: 'end' }), true)`);
+          await shot('board-10-mark');
+          await click(`${card(mk.id)} [data-act="mark-fixed"]`);
+          const markOff = await until(`document.querySelector('${card(mk.id)} .prompt.mark')?.textContent === '바로잡음 표시'`, 5_000);
+          await click(`${card(mk.id)} [data-act="mark-fixed"]`);
+          const markBack = await until(`/^바로잡음/.test(document.querySelector('${card(mk.id)} .prompt.mark.on')?.textContent ?? '')`, 5_000);
+          console.log(`smoke: a card says what the person corrected, 떼기 takes the mark off and a press puts it back=${markOn && markOff && markBack}`);
+          const ends: number[] = [];
+          for (const t of ['BOARD 저장 공간 줄이기', 'BOARD 경보 기준 고치기']) {
+            const b = (await core.call('boards.open', { task: t })) as { id: number };
+            ends.push(b.id);
+            await reported(b.id, '시험 요청입니다');
+            await core.call('boards.press', { id: b.id, button: 'call' });
+            await reported(b.id, '다 했습니다');
+          }
+          const [endA, endB] = ends as [number, number];
+          if (await run(`document.getElementById('chatw').hidden`)) await click('#fab');
+          await click('#cw-end');
+          const dayUp = await until(`!document.getElementById('day-scrim').hidden && !!document.querySelector('#day-modal .dayrow[data-board="${endA}"]') && !!document.querySelector('#day-modal .dayrow[data-board="${endB}"]') && !!document.querySelector('#day-modal .srow2[data-board="${mk.id}"]') && document.querySelectorAll('#day-modal .nums tr').length === 8`, 10_000);
+          const noneChosen = !(await run(`[...document.querySelectorAll('#day-modal .dayrow input')].some((c) => c.checked)`)) && (await run(`document.getElementById('day-go').textContent`)) === '마무리';
+          await click(`#day-modal .dayrow[data-board="${endA}"] input`);
+          const oneChosen = await until(`document.getElementById('day-go')?.textContent === '고른 판 1개를 끝내고 마무리'`, 5_000);
+          await wait(300);
+          await shot('day-1-end');
+          const fits = await run(`(() => { const m = document.getElementById('day-modal'); return m.scrollWidth <= m.clientWidth && [...m.querySelectorAll('.nums td, .nums th')].every((c) => c.scrollWidth <= c.clientWidth + 1); })()`);
+          console.log(`smoke: 하루 마무리 lists the boards at Showdown, the rest and seven days of numbers, with nothing chosen for the person=${dayUp && noneChosen && oneChosen && fits === true}: ${String(await run(`document.querySelector('#day-modal .nums tr.now').innerText.replace(/\\s+/g, ' ')`))}`);
+          await click('#day-go');
+          const dayDone = await until(`/마무리했습니다/.test(document.querySelector('#day-modal .hi')?.textContent ?? '') && document.querySelectorAll('#board-main .pane').length === 0`, 15_000);
+          await wait(300);
+          await shot('day-2-done');
+          const after = (await core.call('boards.list', {})) as { id: number; state: string }[];
+          const stateOf = (id: number): string => after.find((b) => b.id === id)?.state ?? '';
+          console.log(`smoke: the chosen board ended, the other stays, and the cards are put away=${dayDone && stateOf(endA) === 'done' && stateOf(endB) === 'mine'}: ${String(await run(`[...document.querySelectorAll('#day-modal .bl li')].map((l) => l.textContent).join(' | ')`)).slice(0, 300)}`);
+          await click('#day-ok');
+          // The next day, with the app left open.
+          await run(`(localStorage.setItem('royal.brief.day', '"2000-1-1"'), true)`);
+          await core.call('boards.mark', { id: mk.id, kind: 'undone', on: false });
+          const nextDay = await until(`!document.getElementById('scrim').hidden && !!document.getElementById('brief-last')`, 10_000);
+          await click('#brief-last');
+          const inPlace = await until(`!!document.querySelector('${card(endB)}') && !!document.querySelector('${card(mk.id)}') && !document.querySelector('${card(endA)}')`, 10_000);
+          console.log(`smoke: the next day's greeting comes with the app left open and opens the boards left, in their places=${nextDay && inPlace}: ${String(await run(`JSON.stringify([...document.querySelectorAll('#board-main .pane')].map((p) => Number(p.dataset.id)))`))}, ended ${endA}`);
+          if (await run(`document.getElementById('chatw').hidden`)) await click('#fab');
+          await until(`!!document.getElementById('brief-fold')`, 5_000);
+          if (await run(`!document.getElementById('day-numbers')`)) await click('#cw-brief');
+          await until(`!!document.getElementById('day-numbers')`, 5_000);
+          const today = String(await run(`document.getElementById('day-numbers').closest('.cs').innerText.replace(/\\s+/g, ' ')`));
+          await click('#day-numbers');
+          const alone = await until(`!document.getElementById('day-scrim').hidden && !!document.querySelector('#day-modal .nums') && !document.getElementById('day-go')`, 5_000);
+          await shot('day-3-numbers');
+          await run(`(document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })), true)`);
+          const shut = await until(`document.getElementById('day-scrim').hidden`, 3_000);
+          console.log(`smoke: the briefing says today's numbers in a line, 7일 보기 opens the week alone, and Esc closes it=${alone && shut && /답 \d+번/.test(today)}: ${today}`);
+          await click('#cw-brief');
+          await click('#fab');
           // One app per data folder (12-23): a second start on this check's own
           // folder ends at once, and the window comes forward (made small
           // first, so coming forward shows).

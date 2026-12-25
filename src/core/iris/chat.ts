@@ -115,6 +115,8 @@ export interface ChatWho {
   // of going on with the kept one; text: what goes before that message, for
   // the session only (the window shows the person's words). null: nothing new.
   opening?: () => { fresh: boolean; text: string } | null;
+  // Told how much each call to the model read, once a call (tally.ts).
+  read?: (tokens: number) => void;
   // The size (tokens) near which the agent shortens the conversation itself.
   compactAt?: number;
   // A place of its own for what the work makes (a board's folder, J-119):
@@ -190,6 +192,8 @@ export class AgentChat {
   // window are kept between runs of the app (settings, <key>.context).
   private size: { tokens: number; window: number | null } | null = null;
   private sizeModel: string | null = null;
+  // The call to the model last counted (who.read).
+  private lastCall: string | null = null;
   // A turn of Royal's own (aside, J-120): held from its start until release,
   // so what the person sends meanwhile waits for what comes of it; asideDone
   // tells whoever asked that the turn is over.
@@ -431,6 +435,15 @@ export class AgentChat {
     this.changed();
   }
 
+  // The day is over (하루 마무리): the idle process ends, and the next message
+  // goes on with the same conversation. False when there was none.
+  rest(): boolean {
+    if (!this.proc) return false;
+    this.end();
+    this.changed();
+    return true;
+  }
+
   // Whether a turn of Royal's own is under way or being decided on (aside).
   inAside(): boolean {
     return this.held;
@@ -454,6 +467,8 @@ export class AgentChat {
     if (ev.tokens !== undefined) {
       this.sizeModel = ev.model ?? null;
       this.size = { ...now, tokens: ev.tokens };
+      if (!ev.call || ev.call !== this.lastCall) this.who.read?.(ev.tokens);
+      this.lastCall = ev.call ?? null;
       return;
     }
     // A turn ended: its model's window (the turn may list others, a helper's).
