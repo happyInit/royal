@@ -16,6 +16,7 @@ import type { MapReader } from '../map/agent';
 import { markedBlock, type Material, materialBlock, materialName, type Materials } from '../materials';
 import type { AgentPlugin, BgTask, ChatEvent, ChatMessage, FoundTool, ModelPick } from '../types';
 import { boardInstructions, type Card, type Flow, IMPACT_ROW, readCard, readHeader, type Stage, STAGES } from './flow';
+import { broughtBack, carried, COMPACT_AT, FAILS_MAX, type Note, NOTE_TRIES, readTakeover, RECORD_KINDS, type RecordRow, recordText, TAKEOVER_AGAIN, TAKEOVER_ASK, TAKEOVER_WAIT, type Takeover, takeNote, takeoverAt, type TakeoverLine } from './takeover';
 import { calledBy, cleanName, NameError, nameKey, nameWhy } from './names';
 
 // going: the session is working · mine: a report waits for the person ·
@@ -72,6 +73,11 @@ export interface Board {
   // person said of each; and the hand-off it was opened for, if it was.
   handoffs: { id: number; request: string; state: HandoffState; opened: { id: number; name: string | null; title: string } | null }[];
   from: { handoff: number; board: number; name: string | null; title: string } | null;
+  // Its conversation handed to a new session once it had grown long (J-120).
+  // now: its session writes the note for the next one (writing), or the next
+  // message starts the new one (ready); last: the last time one took over, or
+  // the person went back; back: whether the person can go back to the one before.
+  takeover: { now: 'writing' | 'ready' | null; last: TakeoverLine | null; back: boolean };
 }
 
 // A side task a board's session handed to Iris (12-24, user 12:24 via
@@ -199,6 +205,9 @@ export class Boards {
   // A board's file changes under way: the tool's id to its name and what it
   // changes, kept until its result says whether it went through.
   private editing = new Map<number, Map<string, { tool: string; what: string }>>();
+  // Boards whose session writes its note for a new one (J-120), what it gave, and how often Royal sent it back.
+  private taking = new Map<number, { note: Note | null; refused: number }>();
+  private closing = false;
 
   constructor(
     private readonly db: DatabaseSync,
@@ -339,13 +348,176 @@ export class Boards {
     this.say(id, '일하는 중');
     if (h) this.handoffChanged(h);
     try {
-      await this.tell(id, { text: m ? withMaterial(text, m) : h ? withHandoff(text, h) : text, images: [] });
+      await this.tell(id, { text: this.requestOf(id, text), images: [] });
     } catch (e) {
       this.setState(id, 'mine');
       throw e;
     }
     this.changed(id);
     return this.board(this.row(id));
+  }
+
+  // A board's request as its session gets it: with the material it opened
+  // with, or what the board that handed it on wrote.
+  private requestOf(id: number, text: string): string {
+    const mid = this.materialOf(id)?.id;
+    const m = mid === undefined ? null : (this.materials?.get(mid) ?? null);
+    if (m) return withMaterial(text, m);
+    const r = this.db.prepare('SELECT id FROM handoffs WHERE new_board = ? LIMIT 1').get(id) as unknown as { id: number } | undefined;
+    const h = r ? this.handoff(r.id) : null;
+    return h ? withHandoff(text, h) : text;
+  }
+
+  // ---- A long board goes on in a new session (J-120, takeover.ts)
+
+  private setting(key: string): string | undefined {
+    return (this.db.prepare('SELECT value FROM settings WHERE key = ?').get(key) as unknown as { value: string } | undefined)?.value;
+  }
+
+  private takeover(id: number): Takeover {
+    return readTakeover(this.setting(`board.${id}.takeover`));
+  }
+
+  private keepTakeover(id: number, t: Takeover): void {
+    this.db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value').run(`board.${id}.takeover`, JSON.stringify(t));
+  }
+
+  // The board's record as board_record numbers it: the request, reports, buttons and Raises.
+  private rows(id: number): RecordRow[] {
+    return this.db.prepare(`SELECT id, at, kind, text FROM board_log WHERE board_id = ? AND kind IN (${RECORD_KINDS.map(() => '?').join(', ')}) ORDER BY id`).all(id, ...RECORD_KINDS) as unknown as RecordRow[];
+  }
+
+  // The files its sessions changed with their file tools, each once, oldest first.
+  private filesChanged(id: number): string[] {
+    const rows = this.db.prepare("SELECT text FROM board_log WHERE board_id = ? AND kind = 'edit' ORDER BY id").all(id) as { text: string }[];
+    const files = rows.flatMap((r) => {
+      try {
+        const what = (JSON.parse(r.text) as { what?: unknown }).what;
+        return typeof what === 'string' && what ? [what] : [];
+      } catch {
+        return [];
+      }
+    });
+    return [...new Set(files)];
+  }
+
+  // Whether the board's conversation has grown past where it is handed on, and
+  // nothing keeps it now: no reply, no work in the background (a watch belongs
+  // to its session), no question waiting for the person.
+  private long(id: number): boolean {
+    const t = this.takeover(id);
+    if (t.held || t.next || t.fails >= FAILS_MAX || this.taking.has(id) || !this.setting(`board.${id}.session`)) return false;
+    const c = this.chat(id);
+    if (c.isBusy() || c.inAside() || c.liveTasks().length || c.state().asks.length) return false;
+    const size = c.contextSize();
+    return size.tokens >= takeoverAt(this.setting('takeover.at'), size.window);
+  }
+
+  // A report waits for the person: a good place to hand the conversation on,
+  // in the background. Not at Showdown, where a Call ends the board: there
+  // only when the person's Raise comes (raise).
+  private afterReport(id: number): void {
+    setImmediate(() => {
+      const r = this.db.prepare('SELECT state, stage FROM boards WHERE id = ?').get(id) as unknown as { state: BoardState; stage: string | null } | undefined;
+      if (this.closing || r?.state !== 'mine' || r.stage === 'Showdown' || !this.long(id)) return;
+      void this.takeOver(id);
+    });
+  }
+
+  // The session writes its note, in a turn the card does not show. With a note
+  // Royal took, its process ends and the board's next message starts a new
+  // session (opening); without one, the board goes on as it was, and it is
+  // tried again after the next report. What the person sends meanwhile waits,
+  // and goes to whichever session goes on.
+  private async takeOver(id: number): Promise<void> {
+    const c = this.chat(id);
+    const now: { note: Note | null; refused: number } = { note: null, refused: 0 };
+    const from = Date.now();
+    const before = c.contextSize().tokens;
+    // What it has seen of the board: up to its last report (a Raise at Showdown is on the record already).
+    const since = this.rows(id).filter((r) => r.kind === 'report').at(-1)?.id ?? 0;
+    this.taking.set(id, now);
+    try {
+      for (let i = 0; i < NOTE_TRIES && !now.note && now.refused < NOTE_TRIES; i++) {
+        const turn = c.aside(i ? TAKEOVER_AGAIN : TAKEOVER_ASK, TAKEOVER_WAIT);
+        if (!i) this.changed(id);
+        if (!(await turn)) break;
+      }
+    } catch (e) {
+      console.error(`[board ${id}] takeover: ${(e as Error).message.slice(0, 120)}`);
+    }
+    // Ended meanwhile, or the app is closing: nothing to hand on.
+    if (this.taking.get(id) !== now) return;
+    this.taking.delete(id);
+    if (this.closing || this.chats.get(id) !== c) return;
+    const t = this.takeover(id);
+    const line: TakeoverLine = { at: new Date().toISOString(), kind: now.note ? 'new' : 'failed', before, after: null, ms: Date.now() - from };
+    if (now.note) this.keepTakeover(id, { ...t, next: 'new', prev: this.setting(`board.${id}.session`) ?? null, note: now.note, since, fails: 0, lines: [...t.lines, line] });
+    else this.keepTakeover(id, { ...t, fails: t.fails + 1, lines: [...t.lines, line] });
+    c.notice({ type: 'notice', text: now.note ? '판이 길어져 다음 말부터 새 세션이 이어받습니다.' : '새 세션에 넘길 글을 받지 못해 같은 세션으로 이어 갑니다.' });
+    c.release(!!now.note);
+    this.changed(id);
+  }
+
+  // The session's note (its tool take_over_note): only when Royal asked for it.
+  private note(id: number, args: Record<string, unknown>): string {
+    const now = this.taking.get(id);
+    if (!now) throw new Error('Royal has not asked for a note: it asks when a new session is to take this board over. Go on with the work.');
+    try {
+      now.note = takeNote(args);
+    } catch (e) {
+      now.refused++;
+      if (now.refused < NOTE_TRIES) throw e;
+      throw new Error('Royal took no note, and this session goes on with the board. End your reply now.');
+    }
+    return 'Royal has the note, and the new session gets it. End your reply now with one word.';
+  }
+
+  // What goes before the message a board's process starts for (AgentChat.ready):
+  // to a new session, all it needs of the board; to the earlier one, what
+  // happened since it left. The message's own words are the record's last line.
+  private opening(id: number): { fresh: boolean; text: string } | null {
+    const t = this.takeover(id);
+    if (!t.next) return null;
+    const rows = this.rows(id);
+    if (t.next === 'back') return { fresh: false, text: broughtBack(rows, t.since) };
+    const r = this.row(id);
+    return { fresh: true, text: carried({ request: this.requestOf(id, r.task), rows, note: t.note, files: this.filesChanged(id), stage: r.stage, importance: r.importance }) };
+  }
+
+  // The person goes back to the session before (the line's 앞 세션으로): the
+  // agent still has that conversation. It gets what happened since it left
+  // with the person's next word, and the board stays with it from then on.
+  back(id: number): Board {
+    this.workable(id);
+    const t = this.takeover(id);
+    if (!t.prev || t.held) throw new Error('no earlier session');
+    const c = this.chat(id);
+    if (c.liveTasks().length) throw new Error('the board is working');
+    const before = c.contextSize().tokens;
+    this.db.prepare('UPDATE settings SET value = ? WHERE key = ?').run(t.prev, `board.${id}.session`);
+    const line: TakeoverLine = { at: new Date().toISOString(), kind: 'back', before, after: null, ms: 0 };
+    // Not started yet: the earlier one has missed nothing.
+    this.keepTakeover(id, { ...t, next: t.next === 'new' ? null : 'back', held: true, lines: [...t.lines, line] });
+    c.leave();
+    c.notice({ type: 'notice', text: '앞 세션으로 돌아왔습니다. 다음 말부터 앞 세션이 이어 갑니다.' });
+    this.changed(id);
+    return this.board(this.row(id));
+  }
+
+  // The session the board's message started has begun: what it was given is done with.
+  private tookOver(id: number): void {
+    const t = this.takeover(id);
+    if (t.next) this.keepTakeover(id, { ...t, next: null });
+  }
+
+  // The new session's first report: how much one call to the model reads now.
+  private sizeAfter(id: number): void {
+    const t = this.takeover(id);
+    const last = t.lines.at(-1);
+    if (!last || t.next || last.after !== null || last.kind === 'failed') return;
+    const after = this.chats.get(id)?.contextSize().tokens;
+    if (after) this.keepTakeover(id, { ...t, lines: [...t.lines.slice(0, -1), { ...last, after }] });
   }
 
   // ---- Side tasks a board hands to Iris (12-24)
@@ -511,6 +683,9 @@ export class Boards {
     this.said.set(id, { kind: 'raise' });
     this.kept.delete(id);
     this.setState(id, 'going');
+    // At Showdown a long board is handed on only now that it goes on after all
+    // (afterReport): the words wait for the new session.
+    if (b.stage === 'Showdown' && this.long(id)) void this.takeOver(id);
     // The stage goes with the words, so the session answers at it (J-82).
     await this.tell(id, { text: `Raise${b.stage ? ` · ${b.stage}` : ''}: ${t}`.trimEnd(), images });
     return this.board(this.row(id));
@@ -564,8 +739,11 @@ export class Boards {
   // Stops the reply under way. The session ends the reply and stays (its
   // 'stopped' done puts the board in the person's hands, onChat); the board
   // shows 멈추는 중 until then, a moment as a rule.
+  // While the session writes its note for a new one (J-120) there is no work to
+  // stop: the turn is Royal's, and short.
   stop(id: number): Board {
     const c = this.chats.get(id);
+    if (this.taking.has(id)) return this.board(this.row(id));
     c?.stop();
     if (c?.isStopping()) this.say(id, '멈추는 중');
     else if (this.row(id).state === 'going') {
@@ -585,6 +763,7 @@ export class Boards {
   }
 
   shutdown(): void {
+    this.closing = true;
     for (const c of this.chats.values()) c.shutdown();
   }
 
@@ -623,6 +802,7 @@ export class Boards {
   // 30 days by default, code.claude.com/docs/en/settings-reference).
   remove(id: number): void {
     if (!this.row(id).archived_at) throw new Error('only an archived board is deleted');
+    this.taking.delete(id);
     this.chats.get(id)?.close();
     this.chats.delete(id);
     this.dropChatFile(id);
@@ -696,15 +876,18 @@ export class Boards {
     const raised = this.db.prepare("SELECT at, text FROM board_log WHERE board_id = ? AND kind = 'raise' ORDER BY id DESC LIMIT 1").get(r.id) as unknown as { at: string; text: string } | undefined;
     const last = this.db.prepare("SELECT text FROM board_log WHERE board_id = ? AND kind = 'button' ORDER BY id DESC LIMIT 1").get(r.id) as unknown as { text: string } | undefined;
     const note = last && /^(Check|Fold) · /.test(last.text) ? last.text.replace(/^(Check|Fold) · /, '') : null;
-    const session = this.db.prepare('SELECT value FROM settings WHERE key = ?').get(`board.${r.id}.session`) as unknown as { value: string } | undefined;
+    const session = this.setting(`board.${r.id}.session`);
+    const over = this.takeover(r.id);
+    const lastOver = over.lines.filter((l) => l.kind !== 'failed').at(-1) ?? null;
     return {
       id: r.id, name: r.name, title: r.title, task: r.task, state: r.state, stage: r.stage, importance: r.importance,
       meaning: this.flow().importance.find((l) => l.name === r.importance)?.meaning ?? null,
-      session: session ? session.value.slice(0, 8) : null,
+      session: session ? session.slice(0, 8) : null,
       createdAt: r.created_at, updatedAt: r.updated_at, endedAt: r.ended_at, asks: this.chats.get(r.id)?.state().asks ?? [],
       card, words, raised: raised ?? null, note, pick: this.models.chatPick(`board.${r.id}`), archivedAt: r.archived_at,
       bg: (this.chats.get(r.id)?.liveTasks() ?? []).map((t) => ({ what: t.what, kind: t.kind, since: t.since === null ? null : new Date(t.since).toISOString(), last: t.tail?.at(-1) ?? null, tail: t.tail ?? [] })),
-      replying: this.chats.get(r.id)?.isBusy() ?? false,
+      // The note for a new session (J-120) is no reply to the person.
+      replying: !this.taking.has(r.id) && (this.chats.get(r.id)?.isBusy() ?? false),
       others:
         !!this.db.prepare("SELECT 1 FROM board_log WHERE board_id = ? AND kind = 'material' LIMIT 1").get(r.id) ||
         !!this.db.prepare('SELECT 1 FROM handoffs WHERE new_board = ? AND others = 1 LIMIT 1').get(r.id),
@@ -713,6 +896,7 @@ export class Boards {
         return { id: h.id, request: handLine(h.request), state: h.state, opened: h.opened };
       }),
       from: this.fromOf(r.id),
+      takeover: { now: this.taking.has(r.id) ? 'writing' : over.next === 'new' ? 'ready' : null, last: lastOver, back: !!over.prev && !over.held && lastOver?.kind === 'new' && r.state !== 'done' && r.state !== 'folded' },
     };
   }
 
@@ -724,11 +908,14 @@ export class Boards {
     return { handoff: h.id, board: h.board_id, name: now ? now.name : h.board_name, title: now ? now.title : h.board_title };
   }
 
-  // A board that can still be worked on (not ended), and not while its session is replying.
+  // A board that can still be worked on (not ended), and not while its session
+  // is replying. While it writes its note for a new session (J-120) the
+  // person's word is taken, once: it waits for the session that goes on.
   private workable(id: number): Board {
     const b = this.board(this.row(id));
     if (b.state === 'done' || b.state === 'folded') throw new Error('the board has ended');
-    if (this.chats.get(id)?.isBusy()) throw new Error('the board is working');
+    const c = this.chats.get(id);
+    if (c && (c.inAside() ? b.state === 'going' : c.isBusy())) throw new Error('the board is working');
     return b;
   }
 
@@ -762,6 +949,7 @@ export class Boards {
     this.db.prepare('UPDATE boards SET state = ?, updated_at = ?, ended_at = ? WHERE id = ?').run(state, now, now, id);
     const c = this.chats.get(id);
     this.chats.delete(id);
+    this.taking.delete(id);
     c?.close();
     this.dropChatFile(id);
     this.editing.delete(id);
@@ -793,6 +981,9 @@ export class Boards {
       events: 'board',
       // A board with no name yet is asked to name itself first (name_board).
       instructions: () => boardInstructions(this.flow(), this.row(id).name),
+      // A long board goes on in a new session (J-120).
+      opening: () => this.opening(id),
+      compactAt: COMPACT_AT,
       tools: {
         // The map's tools, each question kept as one line of the board's record
         // (what was asked, whether the answer held nothing), so it can be counted
@@ -803,6 +994,9 @@ export class Boards {
           const b = this.rename(id, args.name, 'board');
           return `This board is now called "${b.name}". Royal calls this session "${sessionName(b)}" from now on: where the folder's instructions keep this session's name (a session board, for one), use that name.`;
         },
+        // The note for the session that takes this board over, and the board's own record, whole (J-120).
+        take_over_note: (args) => this.note(id, args),
+        board_record: (args) => recordText(this.rows(id), args),
         // A side task that is work of its own, to Iris, who asks the person
         // whether to open a board for it (12-24); bound to this board.
         hand_to_iris: (args) => {
@@ -855,6 +1049,7 @@ export class Boards {
         if (r?.state !== 'going' || c?.isBusy() || c?.liveTasks().length) return;
         this.setState(id, 'mine');
         this.say(id, '뒤에서 하던 일이 끝났습니다 · 답을 기다립니다');
+        this.afterReport(id);
       }, QUIET_AFTER_TASKS);
       t.unref();
       this.quiet.set(id, t);
@@ -906,6 +1101,7 @@ export class Boards {
       // 멈춤) leaves the board as it is.
       if (ev.type === 'started') {
         this.calm(id);
+        this.tookOver(id);
         const c = this.chats.get(id);
         if (c?.isBusy() && !c.isStopping() && this.row(id).state === 'mine') {
           this.setState(id, 'going');
@@ -930,6 +1126,7 @@ export class Boards {
           }
         } else {
           if (text) this.record(id, 'report', text);
+          this.sizeAfter(id);
           // The reply is over: the board waits for the person's button, unless
           // its session has work running in the background (J-93, 12-22 user:
           // "이건 사실 아직 나한테 턴이 안온거잖아?"): it goes on by itself when
@@ -939,6 +1136,7 @@ export class Boards {
           else if (r.state === 'going') {
             this.setState(id, 'mine');
             this.say(id, `${r.stage ? `${r.stage} 보고` : '보고'} · 답을 기다립니다`);
+            this.afterReport(id);
           }
         }
       }

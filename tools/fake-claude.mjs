@@ -25,6 +25,16 @@
 //   person's '넘긴 곁가지(넘김 N)로 새 판을 열어 주세요' opens it, tied to the
 //   hand-off, and '…(넘김 N)는 열지 않을게요' closes it. HANDOFF9 hands on one
 //   that Iris asks about slowly (its turn waits 1.5 s first).
+//   A long board (J-120): SIZE <tokens> makes the conversation read that much
+//   from this reply on (a new one reads 60000; kept per conversation in
+//   rec/size-<session>), told as Claude Code tells it. Asked for its note by
+//   Royal, a board gives one (each try in rec/notes), unless an earlier message
+//   said otherwise: NOTEFIX leaves a part out the first time, NOTEBAD each
+//   time, NOTENEVER gives none, NOTELATE takes 1.5 s, NOTEHANG does not end by
+//   itself, NOTEDIE ends the process, NOTECMD asks to run a command first. What Royal puts before the
+//   person's word for a session that takes a board over is noted in
+//   rec/given and left out of the word it answers. RECORD <JSON> reads the
+//   board's record; TAKENOTE gives a note no one asked for.
 // Each message it gets is written down in rec/said. Given tokens to look for
 // (rec/needles, the Slack check), it writes down only whether any is in its
 // environment or arguments (rec/env-hits), never the values.
@@ -79,6 +89,13 @@ const out = (o) => {
 };
 const flag = (f) => (a.includes(f) ? a[a.indexOf(f) + 1] : undefined);
 const session = flag('--resume') || 'sess-' + process.pid;
+// How much of the conversation one call reads (J-120), and how it gives its note.
+const sizeFile = rec + '/size-' + session;
+let size = fs.existsSync(sizeFile) ? Number(fs.readFileSync(sizeFile, 'utf8')) : 60000;
+let noteMode = '';
+const usage = () => ({ input_tokens: 2, cache_creation_input_tokens: 1000, cache_read_input_tokens: size - 1002, output_tokens: 50 });
+const modelUsage = () => ({ 'test-model': { inputTokens: 2, outputTokens: 50, contextWindow: fs.existsSync(rec + '/small-window') ? 200000 : 1000000 }, 'test-helper': { inputTokens: 1, outputTokens: 1, contextWindow: 1000 } });
+const GIVEN_END = "The person's word now, which your reply answers:\\n\\n";
 // Royal's MCP server, started from the config as the agent would, and one of
 // its tools called once (the tools it lists are noted in rec/tools).
 function mcpCall(name, args) {
@@ -229,11 +246,48 @@ rl.createInterface({ input: process.stdin }).on('line', async (line) => {
   const m = msg.message;
   const whole = (m.content.find((c) => c.type === 'text') || {}).text || '';
   const cut = whole.indexOf(NAME_ASK);
-  const text = cut < 0 ? whole : whole.slice(0, cut);
+  let text = cut < 0 ? whole : whole.slice(0, cut);
+  const givenEnd = text.startsWith('[Royal] ') ? text.indexOf(GIVEN_END) : -1;
+  if (givenEnd >= 0) {
+    fs.appendFileSync(rec + '/given', JSON.stringify({ pid: process.pid, session, text: text.slice(0, givenEnd) }) + '\\n');
+    text = text.slice(givenEnd + GIVEN_END.length);
+  }
+  const sized = /SIZE (\\d+)/.exec(text);
+  if (sized) fs.writeFileSync(sizeFile, String((size = Number(sized[1]))));
+  const mode = /NOTE(FIX|BAD|NEVER|LATE|HANG|DIE|CMD|OK)/.exec(text);
+  if (mode) noteMode = mode[1];
   const img = m.content.find((c) => c.type === 'image');
   fs.appendFileSync(rec + '/said', JSON.stringify({ pid: process.pid, front, text: whole }) + '\\n');
   out({ type: 'system', subtype: 'init', session_id: session, model: 'test-model', slash_commands: ['compact', 'usage', 'review'] });
   let reply;
+  // Royal asks for the note (J-120).
+  if (text.startsWith("[Royal] This board's conversation has grown long") || text.startsWith('[Royal] Royal has no note yet')) {
+    const again = text.startsWith('[Royal] Royal has no note yet');
+    const give = async (part) => {
+      const input = { decided: '정함: 가 안으로 간다(' + session + ')', checked: '확인: config.yaml 3행', done: '한 일: 가지 fix-1', ...(part ? {} : { next: '다음: 시험을 돌린다' }), careful: '조심: 운영은 사람이' };
+      out({ type: 'assistant', message: { model: 'test-model', usage: usage(), content: [{ type: 'tool_use', id: 'to1', name: 'mcp__royal__take_over_note', input }] } });
+      const r = await mcpCall('take_over_note', input);
+      out({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'to1', is_error: !!r.isError, content: r.text || r.error }] } });
+      fs.appendFileSync(rec + '/notes', JSON.stringify({ pid: process.pid, session, mode: noteMode, again, text: r.text || r.error }) + '\\n');
+      return !r.isError;
+    };
+    if (noteMode === 'CMD') fs.appendFileSync(rec + '/note-asks', JSON.stringify(await ask('Bash', { command: 'touch note' })) + '\\n');
+    if (noteMode === 'DIE') process.exit(1);
+    if (noteMode === 'LATE') await new Promise((r) => setTimeout(r, 1500));
+    if (noteMode === 'HANG') {
+      await new Promise((r) => { cancelTurn = r; });
+      cancelTurn = null;
+      out({ type: 'result', subtype: 'error_during_execution', is_error: true, total_cost_usd: 0, modelUsage: modelUsage() });
+      return;
+    }
+    if (noteMode === 'NEVER') fs.appendFileSync(rec + '/notes', JSON.stringify({ pid: process.pid, session, mode: noteMode, again, text: 'none' }) + '\\n');
+    else if (noteMode === 'BAD') { if (!(await give(true))) await give(true); }
+    else if (noteMode === 'FIX') { if (!(await give(true))) await give(false); }
+    else await give(false);
+    out({ type: 'assistant', message: { model: 'test-model', usage: usage(), content: [{ type: 'text', text: 'NOTE-TURN-REPLY' }] } });
+    out({ type: 'result', subtype: 'success', is_error: false, total_cost_usd: 0.01, modelUsage: modelUsage() });
+    return;
+  }
   // /usage typed in the conversation: the plan's usage as the agent reports it (no model runs).
   if (text.trim() === '/usage') {
     const limits = [{ kind: 'weekly_all', group: 'weekly', percent: 21, resets_at: '2026-12-27T06:00:00+00:00', scope: null, severity: 'normal', is_active: true }, { kind: 'weekly_scoped', group: 'weekly', percent: 16, resets_at: '2026-12-27T06:00:00+00:00', scope: { model: { display_name: 'Fable' }, surface: null }, severity: 'normal', is_active: false }];
@@ -359,6 +413,14 @@ rl.createInterface({ input: process.stdin }).on('line', async (line) => {
     const r = await mcpCall(name, input);
     out({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 't8', is_error: !!r.isError, content: r.text || r.error }] } });
     reply = 'map: ' + String(r.text || r.error).split('\\n')[0];
+  } else if (/(?:^|: )TAKENOTE$/.test(text)) {
+    // A note Royal did not ask for (J-120): refused.
+    const r = await mcpCall('take_over_note', { decided: 'a', checked: 'b', done: 'c', next: 'd' });
+    reply = 'note: ' + (r.isError ? 'refused · ' : 'taken · ') + (r.text || r.error);
+  } else if (/(?:^|: )RECORD (.+)$/.test(text)) {
+    // The board's own record (J-120): RECORD <the tool's arguments as JSON>.
+    const r = await mcpCall('board_record', JSON.parse(/(?:^|: )RECORD (.+)$/.exec(text)[1]));
+    reply = 'record: ' + (r.text || r.error);
   } else if (/(?:^|: )EDIT(FAIL)? ([^ ]+)$/.test(text)) {
     // A file the board changes (12-23): EDIT <path> goes through, EDITFAIL <path> does not.
     const [, fail, file] = /(?:^|: )EDIT(FAIL)? ([^ ]+)$/.exec(text);
@@ -429,8 +491,8 @@ rl.createInterface({ input: process.stdin }).on('line', async (line) => {
   else if (img) reply = 'image ' + img.source.media_type + ' ' + Buffer.from(img.source.data, 'base64').length;
   else reply = 'echo: ' + text;
   out({ type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: reply.slice(0, 2) } } });
-  out({ type: 'assistant', message: { content: [{ type: 'text', text: reply }] } });
-  out({ type: 'result', subtype: 'success', is_error: false, total_cost_usd: 0.01 });
+  out({ type: 'assistant', message: { model: 'test-model', usage: usage(), content: [{ type: 'text', text: reply }] } });
+  out({ type: 'result', subtype: 'success', is_error: false, total_cost_usd: 0.01, modelUsage: modelUsage() });
 });
 `,
   );

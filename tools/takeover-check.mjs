@@ -1,0 +1,393 @@
+// Checks that a long board goes on in a new session (J-120, src/core/boards/
+// takeover.ts) with the built core and a stand-in claude.
+//   node tools/takeover-check.mjs
+// The stand-in says how much its conversation reads (SIZE) and how it gives
+// its note (NOTE...). Nothing goes over the network and no real agent runs.
+import { spawn } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createInterface } from 'node:readline';
+import { DatabaseSync } from 'node:sqlite';
+import { writeFakeClaude } from './fake-claude.mjs';
+
+const electron = createRequire(import.meta.url)('electron');
+const root = mkdtempSync(join(tmpdir(), 'royal-over-'));
+const [home, bin, data, work, rec] = ['home', 'bin', 'data', 'work', 'rec'].map((d) => join(root, d));
+for (const d of [home, bin, data, work, rec]) mkdirSync(d, { recursive: true });
+writeFileSync(join(home, '.zshrc'), `export PATH="${bin}:$PATH"\n`);
+writeFakeClaude(bin, rec);
+
+let failed = 0;
+let passed = 0;
+const expect = (label, got, want) => {
+  const ok = got === want;
+  ok ? passed++ : failed++;
+  console.log(`${ok ? 'ok  ' : 'FAIL'} ${label}: ${String(got).slice(0, 300)}${ok ? '' : ` (want ${want})`}`);
+};
+
+let core;
+let log = '';
+let nextId = 1;
+const pending = new Map();
+const events = [];
+const asks = [];
+const irisEvents = [];
+const boot = () => {
+  core = spawn(electron, ['dist/core/main.js'], { env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', ROYAL_DATA_DIR: data, HOME: home, ROYAL_STOP_WAIT_MS: '800', ROYAL_TAKEOVER_WAIT_MS: '2500', ROYAL_TAKEOVER_AT: '' }, stdio: ['pipe', 'pipe', 'pipe'] });
+  core.stderr.on('data', (d) => (log += d));
+  createInterface({ input: core.stdout }).on('line', (line) => {
+    const m = JSON.parse(line);
+    if (m.event === 'board.event') events.push(m.params);
+    if (m.event === 'board.ask') asks.push(m.params);
+    if (m.event === 'iris.event') irisEvents.push(m.params);
+    if (m.event || !pending.has(m.id)) return;
+    const { resolve, reject } = pending.get(m.id);
+    pending.delete(m.id);
+    m.error ? reject(new Error(m.error.message)) : resolve(m.result);
+  });
+};
+const quit = async () => {
+  const gone = new Promise((r) => core.on('exit', r));
+  core.stdin.end();
+  await gone;
+};
+const call = (method, params = {}) =>
+  new Promise((resolve, reject) => {
+    const id = nextId++;
+    pending.set(id, { resolve, reject });
+    core.stdin.write(`${JSON.stringify({ id, method, params })}\n`);
+  });
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+const until = async (what, cond, ms = 12000) => {
+  const t = Date.now();
+  while (!(await cond())) {
+    if (Date.now() - t > ms) throw new Error(`timed out waiting for ${what}`);
+    await wait(40);
+  }
+};
+const refused = (method, params) => call(method, params).then(() => 'accepted', (e) => e.message);
+const lines = (f) => (existsSync(join(rec, f)) ? readFileSync(join(rec, f), 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : []);
+const starts = () => lines('starts').filter((s) => !s.args.join(' ').includes('disableAllHooks') && s.args.includes('--input-format'));
+const said = () => lines('said').filter((x) => !x.front);
+const notes = () => lines('notes');
+const given = () => lines('given');
+const view = (id) => call('boards.view', { id });
+const reportsOf = async (id) => (await view(id)).records.filter((r) => r.kind === 'report');
+const alive = (pid) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
+// A board opened, its first report in. Then one more word and its report.
+const open = async (task) => {
+  const b = await call('boards.open', { task });
+  await until(`the first report of ${task}`, async () => (await reportsOf(b.id)).length === 1);
+  return b.id;
+};
+const raise = async (id, text) => {
+  const n = (await reportsOf(id)).length;
+  await call('boards.raise', { id, text });
+  await until(`the report after ${text.slice(0, 40)}`, async () => (await reportsOf(id)).length === n + 1);
+};
+const ready = (id) => until('the new session made ready', async () => (await view(id)).takeover.now === 'ready');
+const sessionOf = (id) => {
+  const db = new DatabaseSync(join(data, 'royal.db'), { readOnly: true });
+  const v = db.prepare('SELECT value FROM settings WHERE key = ?').get(`board.${id}.session`)?.value;
+  db.close();
+  return v;
+};
+const stateOf = (id) => {
+  const db = new DatabaseSync(join(data, 'royal.db'), { readOnly: true });
+  const v = db.prepare('SELECT value FROM settings WHERE key = ?').get(`board.${id}.takeover`)?.value;
+  db.close();
+  return v ? JSON.parse(v) : null;
+};
+
+try {
+  boot();
+  await call('plugins.attach', { plugin: 'claude' });
+  await call('models.set', { work: 'important', agent: 'claude', model: 'opus', effort: 'high' });
+  await call('iris.folder', { folder: work });
+
+  // 0. Two words in one step, the process running: the second waits for the first's reply.
+  await call('iris.send', { text: 'MD 먼저' });
+  await until('Iris’s first reply', async () => !(await call('iris.state')).busy);
+  await Promise.all([call('iris.send', { text: '하나' }), call('iris.send', { text: '둘' })]);
+  await until('both answered', async () => (await call('iris.state')).log.filter((x) => !x.me && x.ev.type === 'done').length === 3);
+  expect('two words in one step go one after the other', (await call('iris.state')).log.filter((x) => x.me || x.ev.type === 'text').slice(-4).map((x) => (x.me ? x.text : x.ev.text)).join(' | '), '하나 | echo: 하나 | 둘 | echo: 둘');
+
+  // 1. When. Under the size nothing happens; past it, once the report waits for
+  // the person, the session writes its note and its process ends.
+  const a = await open('BOARD 길어지는 판의 첫 요청\n둘째 줄도 그대로');
+  await raise(a, '첫 말씀 SIZE 249999');
+  await wait(400);
+  expect('under 250 thousand: no note is asked', `${notes().length} ${(await view(a)).takeover.now}`, '0 null');
+  await raise(a, 'EDIT /tmp/example/one.yaml');
+  await raise(a, 'EDIT /tmp/example/one.yaml');
+  await call('boards.press', { id: a, button: 'call', how: {}, pick: 'own', text: '제 방식대로 HDR:Flop 가 주세요' });
+  await until('the Call answered', async () => (await reportsOf(a)).length === 5);
+  const before = await view(a);
+  const s1 = sessionOf(a);
+  const p1 = said().at(-1).pid;
+  const news = irisEvents.filter((e) => e.type === 'board').length;
+  await raise(a, '두 번째 말씀 HDR:Flop SIZE 260000');
+  await ready(a);
+  const newsAfter = irisEvents.filter((e) => e.type === 'board').length;
+  await wait(300);
+  let v = await view(a);
+  expect('past it: one note, asked once the report was in', `${notes().length} ${notes()[0]?.text.startsWith('Royal has the note')}`, '1 true');
+  expect('the card stays: the person’s turn, the same stage, the last report', `${v.state} ${v.stage} ${before.stage} ${v.card?.analysis[0]?.[1].includes('두 번째 말씀')}`, 'mine Flop Flop true');
+  expect('the note’s turn is no report and no line of the conversation', `${v.records.filter((r) => r.kind === 'report').length} ${JSON.stringify(v.log).includes('NOTE-TURN-REPLY')} ${events.some((e) => JSON.stringify(e.ev).includes('NOTE-TURN-REPLY'))} ${JSON.stringify(v.log).includes('take_over_note')}`, '6 false false false');
+  expect('no news of it on Iris’s screen after the report’s own', irisEvents.filter((e) => e.type === 'board').length - newsAfter, 0);
+  expect('the report’s news came (a word sent, a report)', newsAfter - news, 2);
+  expect('the earlier session’s process has ended, its id still kept', `${alive(p1)} ${sessionOf(a) === s1}`, 'false true');
+
+  // 2. The new session: started fresh, given all of it, answering the person's word.
+  await raise(a, '세 번째 말씀');
+  v = await view(a);
+  const st = starts().at(-1);
+  expect('the person’s next word starts a new conversation, on the same board', `${st.args.includes('--resume')} ${sessionOf(a) !== s1} ${v.records.filter((r) => r.kind === 'report').at(-1).text}`, 'false true echo: Raise · Flop: 세 번째 말씀');
+  expect('the agent’s own shortening is set for the launch', st.args[st.args.indexOf('--autocompact') + 1], '400000');
+  const g = given().at(-1).text;
+  expect('given: the request whole', g.includes('# The request\nBOARD 길어지는 판의 첫 요청\n둘째 줄도 그대로'), true);
+  expect('given: every word of the person, in order, as said', ['Raise: 첫 말씀 SIZE 249999', 'Raise: EDIT /tmp/example/one.yaml', 'Button: Call: 제 방식대로 HDR:Flop 가 주세요', 'Raise: 두 번째 말씀 HDR:Flop SIZE 260000'].map((w) => g.indexOf(w)).every((x, i, all) => x > 0 && (!i || x > all[i - 1])), true);
+  expect('given: the word it answers comes once, after all this', `${g.includes('세 번째 말씀')} ${said().at(-1).text.endsWith("The person's word now, which your reply answers:\n\nRaise · Flop: 세 번째 말씀")}`, 'false true');
+  expect('given: the last report with its options, whole', g.includes((await reportsOf(a))[5].text), true);
+  expect('given: the files changed, each once', g.split('/tmp/example/one.yaml').length - 1 >= 1 && g.includes('# Files the earlier session changed (1)\n- /tmp/example/one.yaml'), true);
+  expect('given: the note, its parts under their names, an empty one left out', `${g.includes(`## Decided, and why\n정함: 가 안으로 간다(${s1})`)} ${g.includes('## To do next\n다음: 시험을 돌린다')} ${g.includes('## Tried')}`, 'true true false');
+  expect('the window shows the person’s words only', `${v.log.filter((e) => e.me).at(-1).text} ${JSON.stringify(v.log).includes('You take over this board')}`, 'Raise · Flop: 세 번째 말씀 false');
+  expect('the card says a session took over, with what a call reads before and after', `${v.takeover.now} ${v.takeover.last.kind} ${v.takeover.last.before} ${v.takeover.last.after} ${v.takeover.back}`, 'null new 260000 60000 true');
+  await raise(a, '네 번째 말씀');
+  expect('the next word goes on with it, nothing given again', `${given().length} ${said().at(-1).pid === st.pid} ${said().at(-1).text}`, '1 true Raise · Flop: 네 번째 말씀');
+
+  // 3. The record's tool.
+  await raise(a, 'RECORD {"n":1}');
+  expect('board_record gives a line whole', (await reportsOf(a)).at(-1).text.endsWith('· Request\nBOARD 길어지는 판의 첫 요청\n둘째 줄도 그대로'), true);
+  await raise(a, 'RECORD {"find":"제 방식대로"}');
+  expect('board_record finds words, the person’s and the reports’', (await reportsOf(a)).at(-1).text.split('\n').filter((l) => l.includes('제 방식대로')).length >= 2, true);
+  await raise(a, 'RECORD {"n":999}');
+  expect('board_record says when there is no such line', (await reportsOf(a)).at(-1).text.startsWith("record: no line 999: this board's record has lines 1 to "), true);
+  await raise(a, 'TAKENOTE');
+  expect('a note no one asked for is refused', (await reportsOf(a)).at(-1).text.startsWith('note: refused · Royal has not asked for a note'), true);
+
+  // 4. A second time over, and back to the session before, which had missed what came since.
+  await raise(a, '다섯 번째 말씀 SIZE 300000');
+  await ready(a);
+  const s2 = sessionOf(a);
+  await raise(a, '여섯 번째 말씀');
+  expect('a third session after the second', `${sessionOf(a) !== s2} ${given().length} ${given().at(-1).text.includes(`(${s2})`)}`, 'true 2 true');
+  await call('boards.back', { id: a });
+  v = await view(a);
+  expect('back: the card says so, and cannot go back twice', `${v.takeover.last.kind} ${v.takeover.back} ${sessionOf(a) === s2} ${await refused('boards.back', { id: a })}`, 'back false true no earlier session');
+  await raise(a, '일곱 번째 말씀 SIZE 310000');
+  const st3 = starts().at(-1).args;
+  const g3 = given().at(-1).text;
+  expect('the earlier conversation goes on (resumed), given what it missed', `${st3[st3.indexOf('--resume') + 1] === s2} ${g3.startsWith('[Royal] The person brought this board back to you')} ${g3.includes('Raise: 여섯 번째 말씀')} ${g3.includes('Report of the other session:\necho: Raise · Flop: 여섯 번째 말씀')} ${g3.includes('다섯 번째 말씀')} ${g3.includes('일곱 번째 말씀')}`, 'true true true true false false');
+  await wait(400);
+  expect('a board brought back stays with that session, however long', `${(await view(a)).takeover.now} ${stateOf(a).held}`, 'null true');
+  await call('boards.press', { id: a, button: 'fold' });
+
+  // 5. Back before the new session has begun: nothing was missed, nothing is given.
+  const c = await open('BOARD 바로 되돌리는 판');
+  await raise(c, 'SIZE 260000');
+  await ready(c);
+  const sc = sessionOf(c);
+  await call('boards.back', { id: c });
+  const gn = given().length;
+  await raise(c, '되돌린 뒤의 말');
+  const stc = starts().at(-1).args;
+  expect('back before it began: the same conversation, nothing given', `${stc[stc.indexOf('--resume') + 1] === sc} ${given().length - gn} ${sessionOf(c) === sc}`, 'true 0 true');
+  await call('boards.press', { id: c, button: 'fold' });
+
+  // 6. The person's word while the note is written: taken once, kept for the new session.
+  const d = await open('BOARD 적는 중에 말하는 판');
+  await raise(d, 'NOTELATE SIZE 260000');
+  await until('the note being written', async () => (await view(d)).takeover.now === 'writing');
+  v = await view(d);
+  expect('while it writes the board is the person’s, not replying', `${v.state} ${v.replying}`, 'mine false');
+  await call('boards.raise', { id: d, text: '적는 중에 한 말' });
+  v = await view(d);
+  expect('the word is taken: the board goes on, the note still being written', `${v.state} ${v.takeover.now} ${v.raised.text}`, 'going writing 적는 중에 한 말');
+  expect('a second word waits its turn, as while a board works', await refused('boards.raise', { id: d, text: '또 한 말' }), 'the board is working');
+  await call('boards.stop', { id: d });
+  await until('the word answered', async () => (await reportsOf(d)).length === 3);
+  expect('it goes to the new session, once, and 멈춤 does not lose it', `${(await reportsOf(d)).at(-1).text} ${given().at(-1).text.includes('적는 중에 한 말')} ${said().filter((x) => x.text.includes('적는 중에 한 말')).length} ${stateOf(d).lines.at(-1).kind}`, 'echo: Raise · Preflop: 적는 중에 한 말 false 1 new');
+  await call('boards.press', { id: d, button: 'fold' });
+
+  // 7. A note with a part left out is sent back; without one, nothing changes.
+  const e = await open('BOARD 글이 모자란 판');
+  let nn = notes().length;
+  await raise(e, 'NOTEFIX SIZE 260000');
+  await ready(e);
+  expect('a part left out: sent back, saying which, then taken', notes().slice(nn).map((x) => x.text.slice(0, 31)).join(' | '), 'The note is missing next: write | Royal has the note, and the new');
+  await call('boards.press', { id: e, button: 'fold' });
+  const f = await open('BOARD 글을 못 받는 판');
+  nn = notes().length;
+  await raise(f, 'NOTEBAD SIZE 260000');
+  const sf = sessionOf(f);
+  await until('given up on the note', () => stateOf(f)?.fails === 1);
+  v = await view(f);
+  expect('no good note: the board stays with its session, the card says nothing', `${notes().length - nn} ${v.takeover.now} ${v.takeover.last} ${v.state}`, '2 null null mine');
+  const pf = said().at(-1).pid;
+  await raise(f, '이어서 한 말');
+  expect('the same conversation goes on', `${said().filter((x) => x.text.includes('이어서 한 말'))[0].pid === pf} ${sessionOf(f) === sf}`, 'true true');
+  await until('tried again after the next report', () => stateOf(f)?.fails === 2);
+  await raise(f, '한 번 더');
+  await until('and once more', () => stateOf(f)?.fails === 3);
+  nn = notes().length;
+  await raise(f, '그 뒤의 말');
+  await wait(400);
+  expect('after three in a row it is not asked again', `${notes().length - nn} ${stateOf(f).fails}`, '0 3');
+  await call('boards.press', { id: f, button: 'fold' });
+  const g0 = await open('BOARD 글을 안 주는 판');
+  nn = notes().length;
+  await raise(g0, 'NOTENEVER SIZE 260000');
+  await until('no note given', () => stateOf(g0)?.fails === 1);
+  expect('none given: asked a second time, then the board goes on as it was', notes().slice(nn).map((x) => `${x.again}:${x.text}`).join(' '), 'false:none true:none');
+  await call('boards.press', { id: g0, button: 'fold' });
+
+  // 8. A note that never ends is stopped at its time; the word sent meanwhile goes to the same session.
+  const h = await open('BOARD 글이 끝나지 않는 판');
+  await raise(h, 'NOTEHANG SIZE 260000');
+  await until('the note being written', async () => (await view(h)).takeover.now === 'writing');
+  const ph = said().at(-1).pid;
+  await call('boards.raise', { id: h, text: '기다리던 말' });
+  await until('the word answered by the same session', async () => (await reportsOf(h)).length === 3);
+  v = await view(h);
+  expect('past its time: stopped, the word answered by the same session', `${said().filter((x) => x.text.includes('기다리던 말')).map((x) => x.pid === ph).join()} ${stateOf(h).fails >= 1} ${v.log.some((x) => !x.me && x.ev.type === 'notice' && x.ev.text.startsWith('멈췄습니다'))}`, 'true true false');
+  await call('boards.press', { id: h, button: 'fold' });
+
+  // The session's process gone in the middle of its note: the board goes on with the same conversation.
+  const h2 = await open('BOARD 적다가 끊기는 판');
+  await raise(h2, 'NOTEDIE SIZE 260000');
+  const sh2 = sessionOf(h2);
+  await until('its end seen', () => stateOf(h2)?.fails === 1);
+  await raise(h2, 'NOTEOK 끊긴 뒤의 말');
+  const std = starts().at(-1).args;
+  expect('its process gone in the middle: the same conversation goes on', `${std[std.indexOf('--resume') + 1] === sh2} ${(await reportsOf(h2)).at(-1).text}`, 'true echo: Raise · Preflop: NOTEOK 끊긴 뒤의 말');
+  await ready(h2);
+  await call('boards.press', { id: h2, button: 'fold' });
+
+  // 9. Nothing in that turn asks the person.
+  const na = asks.length;
+  const i = await open('BOARD 묻는 판');
+  await raise(i, 'NOTECMD SIZE 260000');
+  await ready(i);
+  expect('a command in the note’s turn is refused without asking', `${asks.length - na} ${lines('note-asks').at(-1).behavior}`, '0 deny');
+  await call('boards.press', { id: i, button: 'fold' });
+
+  // 10. Work left in the background keeps the session until it ends.
+  const j = await open('BOARD 뒤에서 도는 판');
+  nn = notes().length;
+  await call('boards.raise', { id: j, text: 'BGWAIT 2 SIZE 260000' });
+  await until('the work in the background', async () => (await view(j)).bg.length === 1);
+  await wait(500);
+  expect('work in the background: not handed on', `${notes().length - nn} ${(await view(j)).takeover.now}`, '0 null');
+  await ready(j);
+  expect('handed on once that work ended and its report was in', `${(await reportsOf(j)).at(-1).text.includes('OWN-AFTER-WORK')} ${notes().length - nn}`, 'true 1');
+  await call('boards.press', { id: j, button: 'fold' });
+
+  // 11. Showdown: a Call ends the board with no note; a Raise is handed on first, then answered.
+  const k = await open('BOARD 끝에서 길어진 판');
+  nn = notes().length;
+  await raise(k, 'HDR:Showdown SIZE 100000');
+  await call('boards.press', { id: k, button: 'call', pick: 'own', text: 'HDR:Showdown SIZE 260000' });
+  await until('the Showdown report', async () => (await view(k)).stage === 'Showdown' && (await view(k)).state === 'mine');
+  await wait(400);
+  expect('at Showdown nothing is asked by itself', notes().length - nn, 0);
+  await call('boards.raise', { id: k, text: '끝내기 전에 하나 더' });
+  await until('the Raise answered', async () => (await reportsOf(k)).at(-1).text.includes('끝내기 전에 하나 더'));
+  expect('a Raise there: the note first, then the new session answers it', `${notes().length - nn} ${given().at(-1).text.includes('끝내기 전에 하나 더')} ${(await view(k)).takeover.last.kind} ${(await view(k)).stage}`, '1 false new Showdown');
+  // What the earlier session never saw is told when the person goes back.
+  await call('boards.back', { id: k });
+  await raise(k, '돌아온 뒤');
+  expect('back from there: it hears the Raise it never got', given().at(-1).text.includes('Raise: 끝내기 전에 하나 더'), true);
+  await call('boards.press', { id: k, button: 'call' });
+  expect('a Call ends it', (await view(k)).state, 'done');
+
+  // 12. Folded while the note is written: over, with nothing left behind.
+  const l = await open('BOARD 적는 중에 접는 판');
+  await raise(l, 'NOTELATE SIZE 260000');
+  await until('the note being written', async () => (await view(l)).takeover.now === 'writing');
+  const pl = said().at(-1).pid;
+  await call('boards.press', { id: l, button: 'fold' });
+  await until('its process gone', () => !alive(pl));
+  await wait(1700);
+  v = await view(l);
+  expect('folded meanwhile: folded, no session made ready', `${v.state} ${v.takeover.now} ${stateOf(l)}`, 'folded null null');
+
+  // 13. A model with a small window is handed on earlier.
+  writeFileSync(join(rec, 'small-window'), '');
+  const m = await open('BOARD 창이 작은 모델');
+  await raise(m, 'SIZE 119000');
+  await wait(400);
+  expect('a window of 200 thousand: not under 120 thousand', (await view(m)).takeover.now, null);
+  await raise(m, 'SIZE 121000');
+  await ready(m);
+  expect('a window of 200 thousand: past 120 thousand', stateOf(m).lines.at(-1).before, 121000);
+  rmSync(join(rec, 'small-window'));
+
+  // 14. Very long words are cut, saying where the rest is.
+  const long = '가'.repeat(9000);
+  const o = await open('BOARD 긴 말을 붙인 판');
+  await raise(o, long);
+  await raise(o, 'SIZE 260000');
+  await ready(o);
+
+  // 15. A board opened for a side task: its material goes along again.
+  const q = await open('BOARD 넘기는 판');
+  await raise(q, 'HANDOFF1 하나');
+  await until('Iris asks', () => irisEvents.some((x) => x.type === 'text' && x.text.startsWith('board turn ')));
+  const hid = (await view(q)).handoffs[0].id;
+  await call('iris.send', { text: `넘긴 곁가지(넘김 ${hid})로 새 판을 열어 주세요` });
+  await until('the board opened for it', async () => (await view(q)).handoffs[0].opened);
+  const r = (await view(q)).handoffs[0].opened.id;
+  await until('its first report', async () => (await reportsOf(r)).length === 1);
+  await raise(r, 'SIZE 260000');
+  await ready(r);
+
+  // 16. The app closed and opened again with a new session made ready: nothing is lost.
+  await quit();
+  boot();
+  v = await view(o);
+  expect('after a restart the new session is still ready', `${v.takeover.now} ${v.takeover.back}`, 'ready true');
+  await raise(o, '껐다 켠 뒤의 말');
+  const go = given().at(-1).text;
+  expect('after a restart the next word starts it, given all', `${starts().at(-1).args.includes('--resume')} ${go.includes('## Decided, and why')} ${go.includes('BOARD 긴 말을 붙인 판')}`, 'false true true');
+  expect('a very long word is cut, saying where the rest is', `${go.includes('가'.repeat(8000))} ${go.includes('가'.repeat(8001))} ${go.includes('board_record with n 3 gives it whole')}`, 'true false true');
+  await raise(r, '곁가지 판의 다음 말');
+  const gr = given().at(-1).text;
+  expect('a side task’s board: what was handed on goes along, still marked', `${gr.includes(`<royal-material id="h-${hid}"`)} ${gr.includes('결제 화면 1번 곁가지를 고친다')}`, 'true true');
+  // The size is known after a restart too: a Showdown Raise is still handed on first.
+  const u = await open('BOARD 껐다 켜는 긴 판');
+  await call('boards.press', { id: u, button: 'call', pick: 'own', text: 'HDR:Showdown SIZE 270000' });
+  await until('the Showdown report', async () => (await view(u)).stage === 'Showdown' && (await view(u)).state === 'mine');
+  await quit();
+  boot();
+  nn = notes().length;
+  await call('boards.raise', { id: u, text: '켠 뒤의 말' });
+  await until('answered', async () => (await reportsOf(u)).at(-1).text.includes('켠 뒤의 말'));
+  expect('the size is kept over a restart', `${notes().length - nn} ${stateOf(u).lines.at(-1).before}`, '1 270000');
+
+  // 17. What an earlier Royal finds: no line of the record it does not know.
+  const db = new DatabaseSync(join(data, 'royal.db'), { readOnly: true });
+  const kinds = db.prepare('SELECT DISTINCT kind FROM board_log ORDER BY kind').all().map((x) => x.kind);
+  db.close();
+  expect('the record has no new kind of line', kinds.join(','), 'button,edit,name,raise,report,task');
+  expect('nothing of the notes or the words reaches the core log', ['정함', '말씀', 'NOTE-TURN', '한 일'].filter((w) => log.includes(w)).length, 0);
+  expect('nothing went wrong on the way (core log)', log.split('\n').filter((l) => /takeover:|Error/.test(l)).join(' | '), '');
+} catch (err) {
+  console.error('check failed:', err.message);
+  failed++;
+} finally {
+  core.stdin.end();
+  await wait(500);
+  rmSync(root, { recursive: true, force: true });
+  console.log(failed ? `takeover-check: ${failed} failed (${passed} passed)` : `takeover-check: ok (${passed})`);
+  process.exitCode = failed ? 1 : 0;
+}

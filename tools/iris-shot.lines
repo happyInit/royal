@@ -125,6 +125,9 @@ shot royal-board-bgwork-stopped.png
 멈춤 on a card with background work: the person's turn at once, the work gone, no report from the session's own turn after it
 shot royal-board-bgwatch.png
 a watch on the card says what ends it, since when and how long, and what it saw last; a press shows its last lines; when it ends the board goes on
+shot royal-board-over-writing.png
+shot royal-board-over.png
+a long board handed to a new session: the card says the note is being written with its buttons live, a word sent meanwhile is taken, then one line says a session took over with the rest of the card as it was, and 앞 세션으로 goes back
 shot royal-slack-0-login.png
 the login list has the Slack row
 shot royal-slack-1-setup.png

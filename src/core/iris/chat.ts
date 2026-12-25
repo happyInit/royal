@@ -97,6 +97,13 @@ export interface ChatWho {
   // A board's name for a tool call that names it by number (Iris's board
   // tool): the screen shows the name, not the number (12-24).
   boardName?: (id: number) => string | null;
+  // A board handed to a new session (J-120): asked as the conversation's
+  // process starts for a message. fresh: it starts a new conversation instead
+  // of going on with the kept one; text: what goes before that message, for
+  // the session only (the window shows the person's words). null: nothing new.
+  opening?: () => { fresh: boolean; text: string } | null;
+  // The size (tokens) near which the agent shortens the conversation itself.
+  compactAt?: number;
 }
 
 const IRIS: ChatWho = { tag: 'iris', name: 'Iris', key: 'iris', events: 'iris' };
@@ -161,6 +168,16 @@ export class AgentChat {
   // boards it opened: a turn from a Slack tag opens one at most (front.ts).
   private turn: { from: ChatFrom | null; boards: number } = { from: null, boards: 0 };
   private readonly server: net.Server;
+  // How much of the conversation the model read in its last call, the model,
+  // and that model's whole window as last told (J-120). The size and the
+  // window are kept between runs of the app (settings, <key>.context).
+  private size: { tokens: number; window: number | null } | null = null;
+  private sizeModel: string | null = null;
+  // A turn of Royal's own (aside, J-120): held from its start until release,
+  // so what the person sends meanwhile waits for what comes of it; asideDone
+  // tells whoever asked that the turn is over.
+  private held = false;
+  private asideDone: ((ok: boolean) => void) | null = null;
 
   constructor(
     private readonly db: DatabaseSync,
@@ -269,7 +286,7 @@ export class AgentChat {
     if (!msg.text.trim() && !msg.images.length) throw new Error('empty message');
     const from = origin?.from ?? null;
     const shown = origin?.shown ?? msg.text;
-    if (this.busy || this.delivering || this.starting) {
+    if (this.busy || this.delivering || this.starting || this.held) {
       this.inbox.push({ msg, from, shown });
       return this.state();
     }
@@ -277,16 +294,8 @@ export class AgentChat {
   }
 
   private async deliver(msg: ChatMessage, from: ChatFrom | null, shown: string): Promise<IrisState> {
-    const folder = this.get('workFolder');
-    if (!folder) throw new Error('no work folder');
-    if (!this.proc) {
-      this.starting = true;
-      try {
-        await this.startProcess(folder);
-      } finally {
-        this.starting = false;
-      }
-    }
+    // Nothing waits when the process runs: two messages in one step stay in order (send).
+    const opening = this.proc ? null : await this.ready();
     const agent = this.agent!;
     this.busy = true;
     this.hushed = false;
@@ -297,9 +306,107 @@ export class AgentChat {
       this.log.push(entry);
       this.emit(`${this.who.events}.inbound`, entry);
     } else this.log.push({ at, me: true, text: shown, images: msg.images.length });
-    this.proc!.stdin!.write(agent.chatInput!(msg));
+    this.proc!.stdin!.write(agent.chatInput!(opening ? { ...msg, text: `${opening}\n\n${msg.text}` } : msg));
     this.changed();
     return this.state();
+  }
+
+  // The conversation's process, started when none runs; what goes before the
+  // message it starts for (who.opening, J-120).
+  private async ready(): Promise<string | null> {
+    const folder = this.get('workFolder');
+    if (!folder) throw new Error('no work folder');
+    this.starting = true;
+    try {
+      const opening = this.who.opening?.() ?? null;
+      await this.startProcess(folder, !!opening?.fresh);
+      return opening?.text ?? null;
+    } finally {
+      this.starting = false;
+    }
+  }
+
+  // A turn of Royal's own on the conversation (J-120: the note a board's
+  // session leaves for the next one): the window, its log and the board hear
+  // nothing of it, and no call of it asks the person. Resolves when the turn
+  // is over, true when the session ended it by itself; one still going after
+  // limitMs is stopped. The conversation is held until release: what the
+  // person sends meanwhile waits.
+  async aside(text: string, limitMs: number): Promise<boolean> {
+    if (this.busy || this.delivering || this.starting || this.stopping || this.asideDone) return false;
+    this.held = true;
+    if (!this.proc) await this.ready();
+    const p = this.proc;
+    const agent = this.agent;
+    if (!p || !agent) return false;
+    this.busy = true;
+    this.hushed = false;
+    this.turn = { from: null, boards: 0 };
+    return new Promise<boolean>((resolve) => {
+      const limit = setTimeout(() => this.stopOwnTurn(p), limitMs);
+      limit.unref();
+      this.asideDone = (ok) => {
+        clearTimeout(limit);
+        this.asideDone = null;
+        resolve(ok);
+      };
+      p.stdin!.write(agent.chatInput!({ text, images: [] }));
+    });
+  }
+
+  // The hold is over. swap: the session's process ends, and the next message
+  // starts one as who.opening says; else the same session goes on. What
+  // waited goes now.
+  release(swap: boolean): void {
+    if (!this.held) return;
+    this.held = false;
+    if (!swap) return this.afterTurn();
+    this.leave();
+    this.drain();
+  }
+
+  // The conversation goes on as another one (its kept id was changed, J-120):
+  // the process ends, and the next message starts the one kept now.
+  leave(): void {
+    this.end();
+    this.size = null;
+    this.set(`${this.who.key}.context`, null);
+    this.changed();
+  }
+
+  // Whether a turn of Royal's own is under way or being decided on (aside).
+  inAside(): boolean {
+    return this.held;
+  }
+
+  // How much of the conversation the model read in its last call, and its whole window when known.
+  contextSize(): { tokens: number; window: number | null } {
+    if (!this.size) {
+      try {
+        const k = JSON.parse(this.get(`${this.who.key}.context`) ?? 'null') as { tokens?: unknown; window?: unknown } | null;
+        if (typeof k?.tokens === 'number') this.size = { tokens: k.tokens, window: typeof k.window === 'number' ? k.window : null };
+      } catch {
+        // unreadable: as if not known
+      }
+    }
+    return this.size ?? { tokens: 0, window: null };
+  }
+
+  private onContext(ev: Extract<ChatEvent, { type: 'context' }>): void {
+    const now = this.contextSize();
+    if (ev.tokens !== undefined) {
+      this.sizeModel = ev.model ?? null;
+      this.size = { ...now, tokens: ev.tokens };
+      return;
+    }
+    // A turn ended: its model's window (the turn may list others, a helper's).
+    const window = (this.sizeModel && ev.windows?.[this.sizeModel]) || now.window;
+    this.size = { ...now, window };
+  }
+
+  // Kept as a turn ends, for the next run of the app.
+  private keepSize(): void {
+    if (this.size) this.set(`${this.who.key}.context`, JSON.stringify(this.size));
   }
 
   // A message from elsewhere (a Slack tag, a board's side task): handed in when
@@ -313,7 +420,7 @@ export class AgentChat {
   // A start again waiting for the reply to end (restartAfterTurn) goes first:
   // the message then goes to the new process.
   private drain(): void {
-    if (this.delivering || this.busy || this.starting || this.stopping || this.restartAfterTurn || !this.inbox.length) return;
+    if (this.delivering || this.busy || this.starting || this.stopping || this.restartAfterTurn || this.held || !this.inbox.length) return;
     const next = this.inbox.shift()!;
     this.delivering = true;
     this.deliver(next.msg, next.from, next.shown)
@@ -329,7 +436,7 @@ export class AgentChat {
     return this.turn;
   }
 
-  private async startProcess(folder: string): Promise<void> {
+  private async startProcess(folder: string, fresh = false): Promise<void> {
     const launch = await this.models.chatLaunch(this.who.key);
     const agent = this.agents().find((a) => a.id === launch.agent);
     if (!agent?.chatCommand || !agent.chatInput || !agent.readChat) throw new Error('this agent cannot hold a conversation without its own screen');
@@ -341,7 +448,8 @@ export class AgentChat {
     const cmd = await agent.chatCommand({
       cwd: folder,
       modelArgs: launch.args,
-      resume: this.get(`${this.who.key}.session`) ?? undefined,
+      resume: fresh ? undefined : (this.get(`${this.who.key}.session`) ?? undefined),
+      compactAt: this.who.compactAt,
       ask: { mcpConfig: this.mcpConfig, tool: `mcp__${OWN_SERVER}__ask` },
       tools: { chosen, known },
       name: this.who.name,
@@ -372,6 +480,23 @@ export class AgentChat {
         }
         if (ev.type === 'control') {
           if (this.proc === p) this.onControl(ev);
+          continue;
+        }
+        if (ev.type === 'context') {
+          if (this.proc === p) this.onContext(ev);
+          continue;
+        }
+        // A turn of Royal's own (aside): only that it ended is told, to whoever asked.
+        if (this.asideDone && this.proc === p && ev.type !== 'tasks') {
+          if (ev.type !== 'done') continue;
+          const ok = ev.ok && !this.stopping;
+          if (this.stopping) clearTimeout(this.stopping);
+          this.stopping = null;
+          this.hushing = false;
+          this.busy = false;
+          this.turned = true;
+          this.keepSize();
+          this.asideDone(ok);
           continue;
         }
         // The stopped reply has ended: the process waits for the next message.
@@ -413,6 +538,7 @@ export class AgentChat {
         if (ev.type === 'done') {
           this.busy = false;
           this.turned = true;
+          if (this.proc === p) this.keepSize();
         }
         this.record(ev);
         this.emit(`${this.who.events}.event`, ev);
@@ -423,7 +549,9 @@ export class AgentChat {
     p.on('exit', (code) => {
       if (this.proc !== p) return;
       const wasStopping = !!this.stopping;
+      const aside = !!this.asideDone;
       this.end();
+      if (aside) return; // whoever asked was told (end), and says how the board goes on
       if (wasStopping) return void this.stopped();
       if (code && code !== 0) {
         const ev: ChatEvent = { type: 'notice', text: `대화 프로세스가 끝났습니다(${code}). 다음 메시지에서 이어 갑니다.` };
@@ -459,7 +587,7 @@ export class AgentChat {
   // work with it). Questions waiting for the person are declined.
   stop(): IrisState {
     const p = this.proc;
-    if (!p || this.stopping || (!this.busy && !this.tasks.length)) return this.state();
+    if (!p || this.stopping || this.held || (!this.busy && !this.tasks.length)) return this.state();
     if (this.tasks.length) {
       const agent = this.agent;
       const lines = this.tasks.map((t) => (agent ? this.control(agent, { kind: 'stopTask', task: t.id }) : null));
@@ -547,19 +675,23 @@ export class AgentChat {
 
   // A turn the session started itself after a stop: ended at once, without a
   // second note (the stop has said so).
+  // Also a turn of Royal's own past its time (aside), which says nothing at all.
   private stopOwnTurn(p: ChildProcess): void {
+    if (this.proc !== p) return;
     const line = this.agent ? this.control(this.agent, { kind: 'stop' }) : null;
     if (!line) {
+      const aside = !!this.asideDone;
       this.end();
-      this.stopped(null, true);
+      if (!aside) this.stopped(null, true);
       return;
     }
     p.stdin!.write(line);
     this.hushing = true;
     this.stopping = setTimeout(() => {
       if (this.proc !== p || !this.stopping) return;
+      const aside = !!this.asideDone;
       this.end();
-      this.stopped(null, true);
+      if (!aside) this.stopped(null, true);
     }, STOP_WAIT);
     this.stopping.unref();
   }
@@ -638,8 +770,9 @@ export class AgentChat {
     }
     if (change.kind === 'stop') {
       if (!this.stopping) return;
+      const aside = !!this.asideDone;
       this.end();
-      this.stopped();
+      if (!aside) this.stopped();
     } else if (this.busy) this.restartAfterTurn = true;
     else {
       this.end();
@@ -761,6 +894,7 @@ export class AgentChat {
     this.tails.clear();
     this.seenTasks.clear();
     this.dropAsks('the conversation was stopped');
+    this.asideDone?.(false);
     p.stdin?.end();
     p.kill('SIGINT');
     setTimeout(() => {
@@ -787,6 +921,8 @@ export class AgentChat {
       if (!msg.request) return void c.destroy();
       const req = msg.request;
       const tool = String(req.tool_name ?? '');
+      // A turn of Royal's own (aside) never asks the person.
+      if (this.asideDone) return void c.end(`${JSON.stringify({ behavior: 'deny', message: 'This turn is for the note Royal asked for only: nothing else runs in it.' })}\n`);
       const input = (req.input ?? {}) as Record<string, unknown>;
       const id = this.nextAsk++;
       const ask: Ask =

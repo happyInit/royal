@@ -263,7 +263,7 @@ try {
   // The map (J-108): a board has Royal's two read-only map tools, allowed without
   // asking, and still the agent's own tools (it is no front desk).
   const bmcp = JSON.parse(readFileSync(bs.args[bs.args.indexOf('--mcp-config') + 1], 'utf8')).mcpServers.royal.env.ROYAL_TOOLS;
-  expect('a board has the map’s tools, allowed without asking, and its own tools', `${bmcp} ${bs.args[bs.args.indexOf('--allowedTools') + 1]} ${bs.args.includes('--tools')}`, 'map_find,map_item,name_board,hand_to_iris mcp__royal__map_find,mcp__royal__map_item,mcp__royal__name_board,mcp__royal__hand_to_iris false');
+  expect('a board has the map’s tools, allowed without asking, and its own tools', `${bmcp} ${bs.args[bs.args.indexOf('--allowedTools') + 1]} ${bs.args.includes('--tools')}`, 'map_find,map_item,name_board,take_over_note,board_record,hand_to_iris mcp__royal__map_find,mcp__royal__map_item,mcp__royal__name_board,mcp__royal__take_over_note,mcp__royal__board_record,mcp__royal__hand_to_iris false');
   // Named by Iris as it opened (12-24): not asked to name itself.
   expect('a board Iris named is not asked to name itself', bnote.includes('had no name when this session started'), false);
   expect('a board is told to ask the map first for what connects', bnote.includes("ask Royal's map first (map_find, then map_item)"), true);
@@ -358,7 +358,7 @@ try {
   expect('what is asked', `${boardAsks[0].id} ${boardAsks[0].ask.kind} ${boardAsks[0].ask.tool} ${boardAsks[0].ask.summary}`, `${t.id} permission Bash touch x`);
   expect('the request waits on the board', (await call('boards.view', { id: t.id })).asks.length, 1);
   await until('Iris says the board waits for an approval', () => news().some((n) => n.id === t.id && n.text === '허락을 기다립니다 · Bash'));
-  expect('a board’s server serves the approval tool, its own naming and hand-off and the map’s, no board tools', readFileSync(join(rec, 'tools'), 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((x) => !x.front).at(-1)?.tools.join(','), 'ask,name_board,hand_to_iris,map_find,map_item');
+  expect('a board’s server serves the approval tool, its own naming and hand-off and the map’s, no board tools', readFileSync(join(rec, 'tools'), 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((x) => !x.front).at(-1)?.tools.join(','), 'ask,name_board,hand_to_iris,take_over_note,board_record,map_find,map_item');
   // A board the person opened has no name: told so, and Royal's message asks for one; its session names it first (12-24).
   const tstart = starts().find((x) => x.args.includes('--mcp-config') && x.args[x.args.indexOf('--mcp-config') + 1].endsWith(`b${t.id}-mcp.json`));
   expect('a board the person opened is asked to name itself first', (tstart?.args[tstart.args.indexOf('--append-system-prompt') + 1] ?? '').includes('had no name when this session started'), true);
@@ -478,7 +478,7 @@ try {
   const mapRow = bevents(g.id).find((e) => e.type === 'tool' && e.name === 'mcp__royal__map_find');
   const itemRow = bevents(g.id).find((e) => e.type === 'tool' && e.name === 'mcp__royal__map_item');
   expect('the tool lines say what was asked: the name, the map item (not a board)', `${mapRow?.summary} / ${itemRow?.summary}`, 'payments / 항목 #999');
-  expect('a board’s server lists its own naming and hand-off and the map’s tools only', readFileSync(join(rec, 'tools'), 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((t) => !t.front).at(-1)?.tools.join(','), 'ask,name_board,hand_to_iris,map_find,map_item');
+  expect('a board’s server lists its own naming and hand-off and the map’s tools only', readFileSync(join(rec, 'tools'), 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((t) => !t.front).at(-1)?.tools.join(','), 'ask,name_board,hand_to_iris,take_over_note,board_record,map_find,map_item');
   // A change proposed with what may be affected (12-23): the map first, then the
   // report's row; a file change is counted when it went through; none of it is
   // drawn on the card as the person's words.

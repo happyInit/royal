@@ -737,6 +737,9 @@ button.mapend { background: none; border: 0; padding: 0; color: var(--fg); font:
 .bpanes .prompt.hand { color: var(--muted); margin-top: 4px; cursor: default; }
 .bpanes .prompt.hand.asking { color: var(--fg); }
 .bpanes .prompt.hand .x { margin-left: 4px; }
+/* The line of a board a new session took over (J-120). */
+.bpanes .prompt.over { color: var(--muted); margin-top: 4px; cursor: default; }
+.bpanes .prompt.over .x { margin-left: 4px; }
 
 /* Every code block in a report or a conversation copies whole (12-24). */
 .codebox { position: relative; }

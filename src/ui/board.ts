@@ -674,6 +674,39 @@ function bgEl(b: Board): HTMLElement[] {
 // The background lines opened to their last 20 lines, by board, place and description.
 const tailOpen = new Set<string>();
 
+// The board's conversation handed to a new session (J-120): one line, the card
+// and what it shows staying as they were. 앞 세션으로 goes back to the one before.
+function overEl(b: Board): HTMLElement | null {
+  const t = b.takeover;
+  const at = t.last ? clock(t.last.at) : '';
+  // What one call to the model reads, before and after, in 만.
+  const man = (n: number): string => `${Math.max(1, Math.round(n / 10_000))}만`;
+  const size = t.last?.after ? ` · 한 번에 읽는 양 ${man(t.last.before)} → ${man(t.last.after)} 토큰` : '';
+  const said =
+    t.now === 'writing' ? (b.state === 'going' ? '새 세션에 넘기는 중 · 보낸 말은 새 세션이 이어서 답합니다' : '새 세션에 넘기는 중 · 지금 답해도 됩니다')
+    : t.now === 'ready' ? `세션 이어받음 · ${at} · 다음 말부터 새 세션이 답합니다`
+    : t.last?.kind === 'new' ? `세션 이어받음 · ${at}${size}`
+    : t.last?.kind === 'back' ? `앞 세션으로 돌아옴 · ${at}`
+    : '';
+  if (!said) return null;
+  const line = el('div', `prompt over${t.now === 'writing' ? ' writing' : ''}`, said);
+  line.title = '판의 대화가 길어지면 새 세션이 같은 판을 이어받습니다. 요청, 하신 말씀 전부, 마지막 보고는 그대로 넘어가고, 나머지는 앞 세션이 글로 적어 넘깁니다.';
+  if (t.back && t.now !== 'writing') {
+    const back = el('button', 'x', '앞 세션으로');
+    back.dataset.act = 'back';
+    back.title = '이 판을 앞 세션이 다시 맡습니다. 그 사이 오간 말과 보고를 함께 넘깁니다. 그 뒤로는 이 판을 새 세션에 넘기지 않습니다.';
+    back.disabled = b.state === 'going' || b.asks.length > 0;
+    back.onclick = (e) => {
+      e.stopPropagation();
+      void call('boards.back', { id: b.id })
+        .catch((err: unknown) => toast('판', errText(err), 'red'))
+        .then(() => refresh(b.id));
+    };
+    line.append(back);
+  }
+  return line;
+}
+
 // What the strip shows, for its colours (style.css .pane.mini[data-min]).
 const minKind = (b: Board): string => (waits(b) ? (b.asks.length ? 'ask' : 'turn') : b.state === 'going' ? 'busy' : 'rest');
 
@@ -801,7 +834,8 @@ function cardEl(b: Board, items: Item[]): HTMLElement {
   const state = el('span', `lbl ${l.cls}`, `${l.text}${waits(b) ? ` · ${ago(b.updatedAt)}` : ''}`);
   // ■ before the word (J-94): it stops the work behind too, the costliest press
   // here. By the state it ends, so the title line keeps its buttons.
-  const stop = going ? el('button', 'x stopb') : null;
+  // Not while the session only writes its note for a new one (J-120): nothing of the board's work runs.
+  const stop = going && b.takeover.now !== 'writing' ? el('button', 'x stopb') : null;
   if (stop) {
     stop.append(icon('stop'), '멈춤');
     stop.dataset.act = 'stop';
@@ -919,6 +953,8 @@ function cardEl(b: Board, items: Item[]): HTMLElement {
     if (h.opened) goTo(line, h.opened.id);
     ps.append(line);
   }
+  const over = overEl(b);
+  if (over) ps.append(over);
   pane.append(ps);
 
   // While the session works: what it says it is doing now, and how long it has
@@ -930,7 +966,8 @@ function cardEl(b: Board, items: Item[]): HTMLElement {
     const waitingOnly = b.bg.length > 0 && !b.replying;
     // Its card block is for Royal (the analysis below shows it), not words to read here.
     const said = now ? now.text.replace(/```royal[\s\S]*?(?:```|$)/g, '').trim() : '';
-    const body = said ? [markdown(said)] : [el('div', 'muted', waitingOnly ? '맡은 세션이 뒤에서 하는 일이 끝나기를 기다립니다.' : '맡은 세션이 일하는 중입니다.')];
+    // Its session writes the note for a new one (J-120): the last words on the log are of the report before.
+    const body = b.takeover.now === 'writing' ? [el('div', 'muted', '판이 길어져 새 세션에 넘기는 중입니다. 보통 1분 안팎이고, 끝나면 새 세션이 이어서 답합니다.')] : said ? [markdown(said)] : [el('div', 'muted', waitingOnly ? '맡은 세션이 뒤에서 하는 일이 끝나기를 기다립니다.' : '맡은 세션이 일하는 중입니다.')];
     pane.append(section('ana', `지금 · ${who(b)}`, ...body, ...bgEl(b), ...(waitingOnly ? [] : [workingEl()])));
   }
 

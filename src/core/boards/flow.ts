@@ -39,7 +39,7 @@ export const IMPACT_ROW = '영향받을 수 있는 곳';
 export function boardInstructions(flow: Flow, name: string | null = null): string {
   const levels = flow.importance.length ? flow.importance.map((l) => `- ${l.name}: ${l.meaning}`).join('\n') : '- (no levels set: write how heavy the work is in a word)';
   return [
-    'This conversation is one board in Royal: one piece of work, from the request to its end, in this one conversation.',
+    'This conversation is one board in Royal: one piece of work, from the request to its end. It stays in this one conversation; when the conversation grows long, Royal asks you for a note (take_over_note) and a new session goes on with the board. A message that begins with [Royal] and asks for that note is Royal\'s, not the person\'s: write the note, and no report. board_record reads this board\'s own record (the request, the person\'s words, earlier reports), whole.',
     // 12-24 (user 10:54 via planning: "제목보다 뭔가 핵심단어로 하는건 어렵나?"): a
     // board the person opened from 새 작업 has no name; its session names it,
     // since it reads the work (Royal checks the shape only, names.ts). When is

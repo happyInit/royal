@@ -19,7 +19,7 @@ const CORE_METHODS = new Set([
   'describe.state', 'refresh.state', 'refresh.start', 'refresh.resume', 'refresh.pause',
   // The week's usage for the battery by the refresh button (read by the core only).
   'usage.state',
-  'boards.list', 'boards.view', 'boards.open', 'boards.raise', 'boards.press', 'boards.answer', 'boards.stop', 'boards.news', 'boards.pick',
+  'boards.list', 'boards.view', 'boards.open', 'boards.raise', 'boards.press', 'boards.answer', 'boards.stop', 'boards.back', 'boards.news', 'boards.pick',
   'boards.archive', 'boards.unarchive', 'boards.remove', 'boards.rename',
   // The side tasks boards handed on (12-24): their lines in the Iris window, and its 열지 않기.
   'boards.handoffs', 'boards.declineHandoff',
@@ -1139,6 +1139,30 @@ function createWindow(): void {
             if (!watchWords.includes('OWN-AFTER-WATCH')) await wait(250);
           }
           console.log(`smoke: a watch on the card says what ends it, since when and how long, and what it saw last; a press shows its last lines; when it ends the board goes on=${watchUp && /PR이 머지되면 끝 · 2시간 뒤 포기\(\d\d:\d\d부터 · \d+분째\)/.test(watchLine) && tailShown && watchGone && watchWords.includes('OWN-AFTER-WATCH')}: ${watchLine.slice(0, 200)}`);
+          // A long board goes on in a new session (J-120, user 12-24 16:42: "백그라운드에서
+          // 알아서 새롭게 열어주는걸로"): the card stays as it is, one line says so, a word
+          // sent while the note is written is taken, and 앞 세션으로 goes back.
+          const longId = ((await core.call('boards.open', { task: 'BOARD 이어받는 판' })) as { id: number }).id;
+          const overBox = `${P(longId)} .prompt.over`;
+          const overCard = `(() => { const c = document.querySelector('${P(longId)}'); return JSON.stringify([c.querySelector('.dh .title').textContent, c.querySelector('.st.cur')?.textContent ?? '', [...c.querySelectorAll('.cs.ana dd')].map((d) => d.textContent), c.querySelectorAll('.opt').length]); })()`;
+          await until(`/결정 기다림/.test(document.querySelector('${P(longId)} .lbl')?.textContent ?? '')`, 15_000);
+          await core.call('boards.raise', { id: longId, text: 'BOARD NOTELATE SIZE 260000' });
+          const overWriting = await until(`/^새 세션에 넘기는 중 · 지금 답해도 됩니다/.test(document.querySelector('${overBox}')?.textContent ?? '') && /결정 기다림/.test(document.querySelector('${P(longId)} .lbl')?.textContent ?? '')`, 15_000);
+          await run(`document.querySelector('${P(longId)}').scrollIntoView({ inline: 'nearest', block: 'nearest' }); true`);
+          const overFree = String(await run(`!document.querySelector('${P(longId)} [data-act="call"]').disabled && !document.querySelector('${P(longId)} [data-act="back"]')`)) === 'true';
+          const overAs = String(await run(overCard));
+          await wait(200);
+          await shot('board-over-writing');
+          await core.call('boards.raise', { id: longId, text: 'BOARD 넘기는 중에 한 말' });
+          const overHeld = await until(`/^새 세션에 넘기는 중 · 보낸 말은 새 세션이 이어서 답합니다/.test(document.querySelector('${overBox}')?.textContent ?? '') && !document.querySelector('${P(longId)} [data-act="stop"]')`, 5_000);
+          const overDone = await until(`/^세션 이어받음 · \\d\\d:\\d\\d · 한 번에 읽는 양 26만 → 6만 토큰/.test(document.querySelector('${overBox}')?.textContent ?? '') && /결정 기다림/.test(document.querySelector('${P(longId)} .lbl')?.textContent ?? '')`, 20_000);
+          const overSame = String(await run(overCard)) === overAs;
+          const overLine = String(await run(`document.querySelector('${overBox}')?.textContent ?? ''`));
+          await wait(200);
+          await shot('board-over');
+          await click(`${overBox} [data-act="back"]`);
+          const overBack = await until(`/^앞 세션으로 돌아옴 · \\d\\d:\\d\\d$/.test(document.querySelector('${overBox}')?.textContent ?? '')`, 5_000);
+          console.log(`smoke: a long board handed to a new session: the card says the note is being written with its buttons live, a word sent meanwhile is taken, then one line says a session took over with the rest of the card as it was, and 앞 세션으로 goes back=${overWriting && overFree && overHeld && overDone && overSame && overBack}: ${JSON.stringify({ overWriting, overFree, overHeld, overDone, overSame, overBack, overLine })}`);
           await run('delete document.hasFocus; true');
           // Slack (J-112): tools/iris-shot.mjs runs a stand-in Slack on this
           // computer (ROYAL_SLACK_API) that tags Iris once the app connects. The

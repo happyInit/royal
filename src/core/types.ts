@@ -202,6 +202,10 @@ export interface ChatOptions {
   // asking: a front desk's board tools, and the map's two read-only tools on
   // a board and on Iris (J-108).
   royalTools?: string[];
+  // The size (tokens) near which the agent shortens the conversation by itself,
+  // for this conversation only (J-120: the net under a board's takeover). An
+  // agent that cannot be told keeps its own.
+  compactAt?: number;
   // How calls are approved: 'auto' lets the agent's own safety check decide
   // (risky calls blocked, the rest run without asking), 'manual' asks the
   // person each time a rule does not allow the call.
@@ -260,6 +264,10 @@ export type ChatEvent =
   // The work the session has running in the background now, the whole list
   // each time. For the core only; the window never gets it.
   | { type: 'tasks'; tasks: BgTask[] }
+  // How much of the conversation the model read in its last call (tokens), and
+  // the model; or, as a turn ends, each model's whole window (J-120). For the
+  // core only; the window never gets it.
+  | { type: 'context'; tokens?: number; model?: string; windows?: Record<string, number> }
   | { type: 'notice'; text: string }
   // The plan's usage (/usage): its limits as numbers, and the agent's own text.
   | { type: 'usage'; rows: UsageRow[]; text: string }

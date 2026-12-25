@@ -564,6 +564,8 @@ const handlers: Record<string, (p: Params) => unknown> = {
     }),
   'boards.answer': (p) => boards.answer(rowId(p.id), Number(p.ask), p.allow === true, answers(p.answers), optional(p.message)),
   'boards.stop': (p) => boards.stop(rowId(p.id)),
+  // Back to the session before the one that took a long board over (J-120).
+  'boards.back': (p) => boards.back(rowId(p.id)),
   // The archive (보관함): put away (a board not ended is folded first when the
   // person said so), taken out, or deleted for good from there.
   'boards.archive': (p) => boards.archive(rowId(p.id), p.fold === true, optional(p.note)),

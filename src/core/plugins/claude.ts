@@ -139,6 +139,26 @@ function usageRows(report: unknown): UsageRow[] | null {
   return rows.length ? rows : null;
 }
 
+// How much the model read in one call: what is new, what was put in the cache
+// and what came from it (the three add up to the whole prompt,
+// platform.claude.com/docs/en/build-with-claude/prompt-caching). Each
+// assistant message carries it (code.claude.com/docs/en/agent-sdk/typescript,
+// SDKAssistantMessage). None for a message no model wrote.
+function contextOf(message: unknown): ChatEvent[] {
+  const m = (message ?? {}) as { model?: unknown; usage?: Record<string, unknown> };
+  const n = (k: string): number => (typeof m.usage?.[k] === 'number' ? (m.usage[k] as number) : 0);
+  const tokens = n('input_tokens') + n('cache_creation_input_tokens') + n('cache_read_input_tokens');
+  return tokens > 0 ? [{ type: 'context', tokens, ...(typeof m.model === 'string' ? { model: m.model } : {}) }] : [];
+}
+
+// Each model's context window, as a turn's result says (ModelUsage.contextWindow).
+function windowsOf(usage: unknown): ChatEvent[] {
+  if (!usage || typeof usage !== 'object') return [];
+  const windows: Record<string, number> = {};
+  for (const [model, u] of Object.entries(usage as Record<string, { contextWindow?: unknown } | null>)) if (typeof u?.contextWindow === 'number' && u.contextWindow > 0) windows[model] = u.contextWindow;
+  return Object.keys(windows).length ? [{ type: 'context', windows }] : [];
+}
+
 // What a session Royal starts is told about itself (12-21): its name, and
 // that the tools for other sessions are left out (ALONE, OUTSIDE_TOOLS). A
 // folder's rules that ask a session for its name (a session board) then use
@@ -503,6 +523,10 @@ export class ClaudePlugin extends CliAgent implements AgentPlugin {
     // (a -p run with no mode starts in Manual).
     if (opts.permissionMode === 'auto' && (await this.takesAutoMode(opts.modelArgs))) args.push('--permission-mode', 'auto');
     if (opts.ask) args.push('--mcp-config', opts.ask.mcpConfig, '--permission-prompt-tool', opts.ask.tool);
+    // Where the conversation is shortened by the agent itself (J-120), for this
+    // launch only: the flag leaves the person's saved size as it is (model-config,
+    // "Set the auto-compact window"; cli-reference: v2.1.221 or later).
+    if (opts.compactAt && compareVersions(inst.version, '2.1.221') >= 0) args.push('--autocompact', String(opts.compactAt));
     // A board's conversation has the browser tools (CHROME_SERVER); the front desk does not.
     if (!opts.front) args.push('--chrome');
     const load = opts.front ? frontArgs(opts.royalTools ?? []) : loadArgs(opts.tools, opts.royalTools ?? []);
@@ -581,7 +605,7 @@ export class ClaudePlugin extends CliAgent implements AgentPlugin {
         // /usage: its limits as numbers for a card, the text folded under it.
         const rows = usageRows(o.usage_report);
         if (rows) return [{ type: 'usage', rows, text: blocks(o.message).map((b) => (b.type === 'text' && typeof b.text === 'string' ? b.text : '')).join('\n') }];
-        return blocks(o.message).flatMap((b): ChatEvent[] => {
+        return [...contextOf(o.message), ...blocks(o.message).flatMap((b): ChatEvent[] => {
           if (b.type === 'text' && typeof b.text === 'string') return [{ type: 'text', text: b.text }];
           if (b.type === 'thinking' && typeof b.thinking === 'string' && b.thinking) return [{ type: 'thinking', text: b.thinking }];
           if (b.type === 'tool_use') {
@@ -589,7 +613,7 @@ export class ClaudePlugin extends CliAgent implements AgentPlugin {
             return [{ type: 'tool', id: String(b.id ?? ''), name, summary: toolSummary(name, b.input), ...(EDIT_TOOLS.has(name) ? { edits: true } : {}), ...toolBoard(name, b.input) }];
           }
           return [];
-        });
+        })];
       }
       case 'user':
         return blocks(o.message).flatMap((b): ChatEvent[] => {
@@ -601,7 +625,7 @@ export class ClaudePlugin extends CliAgent implements AgentPlugin {
         });
       case 'result': {
         const ok = o.subtype === 'success' && o.is_error !== true;
-        return [{ type: 'done', ok, costUsd: typeof o.total_cost_usd === 'number' ? o.total_cost_usd : null, error: ok ? undefined : String(o.subtype ?? 'error') }];
+        return [...windowsOf(o.modelUsage), { type: 'done', ok, costUsd: typeof o.total_cost_usd === 'number' ? o.total_cost_usd : null, error: ok ? undefined : String(o.subtype ?? 'error') }];
       }
       case 'control_response': {
         const r = o.response as { request_id?: unknown; subtype?: unknown; error?: unknown; response?: { mcpServers?: unknown } } | undefined;

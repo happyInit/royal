@@ -120,6 +120,34 @@ const ROYAL_TOOLS = [
       required: ['request', 'why'],
     },
   },
+  {
+    name: 'take_over_note',
+    description: "The note for the new session that takes this board over, when Royal asks for it in a [Royal] message (the conversation has grown long). Only then. Royal gives the new session the request, the person's words, the last report and the files changed by itself: write only what you know beyond those. In the language of the work.",
+    inputSchema: {
+      type: 'object',
+      properties: {
+        decided: { type: 'string', description: 'What was settled and why, and the choices turned down.' },
+        checked: { type: 'string', description: 'What was found to be so, each with where it was seen; apart from it, what is only taken to be so.' },
+        done: { type: 'string', description: 'What is done and where it stands now, with exact names, paths and numbers.' },
+        next: { type: 'string', description: 'What comes next, in order, and what the board waits for.' },
+        tried: { type: 'string', description: 'What did not work. Left out: nothing.' },
+        careful: { type: 'string', description: 'What the person asked for that holds from here on, what must not be touched, what pictures showed, and what was written down elsewhere under this session.' },
+      },
+      required: ['decided', 'checked', 'done', 'next'],
+    },
+  },
+  {
+    name: 'board_record',
+    description: "This board's own record: the request, every word of the person (Raise, Call, Check) and every report, numbered, those of its earlier sessions too. With nothing given, a list of the latest lines; find: those with these words; before: those ahead of a number; n: one line, whole.",
+    inputSchema: {
+      type: 'object',
+      properties: {
+        n: { type: 'number', description: 'The number of the line to read whole.' },
+        find: { type: 'string', description: 'Words to look for in the lines.' },
+        before: { type: 'number', description: 'List the lines ahead of this number.' },
+      },
+    },
+  },
   ...MAP_TOOLS,
 ].filter((t) => EXTRA.includes(t.name));
 
