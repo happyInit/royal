@@ -6,15 +6,18 @@
 // The person answers a report with buttons (PLAN 7): Call goes on, Check is
 // later, Fold ends the board, and anything they write is a Raise. Royal does
 // not judge what words mean; it reads only the header a report begins with.
+import { spawn } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import type { ChatPick, WorkModels } from '../models';
+import { userEnv } from '../env';
 import { AgentChat, type Ask, chatConfigFile, type IrisState } from '../iris/chat';
 import { mapToolsNoting } from '../iris/maptools';
 import type { MapReader } from '../map/agent';
 import { markedBlock, type Material, materialBlock, materialName, type Materials } from '../materials';
 import type { AgentPlugin, BgTask, ChatEvent, ChatMessage, FoundTool, ModelPick } from '../types';
+import { ASIDE, type Cleaned, type FolderMark, NOT_YET } from './clean-said';
 import { BoardFolders, type BoardPlace, homeShort } from './folders';
 import { boardInstructions, type Card, type Flow, IMPACT_ROW, readCard, readHeader, type Stage, STAGES } from './flow';
 import { broughtBack, carried, COMPACT_AT, COMPACT_STAYS, FAILS_MAX, finishAsk, finishAt, type Note, NOTE_END_WAIT, NOTE_TRIES, PROGRESS, readTakeover, RECORD_KINDS, type RecordRow, recordText, TAKEOVER_AGAIN, takeoverAsk, TAKEOVER_WAIT, type Takeover, takeNote, takeoverAt, type TakeoverLine } from './takeover';
@@ -83,6 +86,8 @@ export interface Board {
   // The folder of its own, where what its work makes goes (J-119), as the
   // person reads the path. null: none yet, or gone.
   folder: { path: string } | null;
+  // What Royal deleted from it once the board had ended, and what stayed (clean.ts). null: it has not looked yet.
+  cleaned: Cleaned | null;
   // The marks the week's numbers count (12-25, tally.ts). fixed: whether the
   // person's last word corrected the board; canFix: that word may be marked so
   // (a Raise or their own plan). undone: a real change of it was taken back.
@@ -139,6 +144,38 @@ export const NAME_ASK = '[Royal] This board has no name yet: before anything els
 
 // Why a board's folder could not be made, in the person's words.
 const FOLDER_WHY: Record<string, string> = { ENOENT: '고른 자리가 없음', EACCES: '쓸 권한이 없음', EPERM: '쓸 권한이 없음', EROFS: '읽기 전용 자리', ENOSPC: '디스크가 가득 참', ENOTDIR: '폴더가 아닌 자리' };
+
+// How long after a board's end its folder is cleaned (its session needs a
+// moment to end), and after Royal's start for what an earlier run left undone.
+const CLEAN_AFTER = Number(process.env.ROYAL_CLEAN_AFTER_MS) || 4_000;
+const CLEAN_AT_START = Number(process.env.ROYAL_CLEAN_START_MS) || 60_000;
+// How long after its end what stayed is looked at again at each start. Its
+// remotes are asked each time, and boards only add up.
+const CLEAN_AGAIN_FOR = 14 * 24 * 3600_000;
+
+// Cleans a board's folder with the program that does it (cleaner.ts): it may
+// take minutes, and the core goes on. It ends with the core, whose end closes
+// its input.
+async function runCleaner(dir: string, mark: FolderMark, list: string): Promise<Cleaned> {
+  const env = { ...(await userEnv()), ELECTRON_RUN_AS_NODE: '1' };
+  return new Promise((resolve, reject) => {
+    const p = spawn(process.execPath, [path.join(__dirname, 'clean.js'), dir, '--mark', JSON.stringify(mark), list], { cwd: '/', env, stdio: ['pipe', 'pipe', 'pipe'] });
+    let out = '';
+    let err = '';
+    p.stdout.on('data', (d: Buffer) => (out += d));
+    p.stderr.on('data', (d: Buffer) => (err += d));
+    p.stdin.on('error', () => undefined);
+    p.on('error', reject);
+    p.on('close', (code) => {
+      try {
+        if (code !== 0) throw new Error(err.trim().split('\n').at(-1) || `code ${code}`);
+        resolve(JSON.parse(out) as Cleaned);
+      } catch (e) {
+        reject(e as Error);
+      }
+    });
+  });
+}
 
 // A line of the briefing's 받은 보고: a board's report or its end.
 export interface BoardNews {
@@ -229,6 +266,9 @@ export class Boards {
   // Boards whose session writes its note for a new one (J-120), what it gave, and how often Royal sent it back.
   private taking = new Map<number, { note: Note | null; refused: number }>();
   private closing = false;
+  // Boards that have ended whose folders wait to be cleaned, one at a time.
+  private toClean: number[] = [];
+  private cleaning = false;
   private readonly folders: BoardFolders;
   private readonly tally: Tally;
 
@@ -256,6 +296,7 @@ export class Boards {
     this.folders = new BoardFolders(db, dataDir);
     this.tally = new Tally(db);
     this.sweepChatFiles();
+    setTimeout(() => this.cleanLeft(), CLEAN_AT_START).unref();
   }
 
   // ---- A folder of its own for each board (J-119, folders.ts)
@@ -295,6 +336,81 @@ export class Boards {
       console.error(`[board ${id}] folder: ${String(why).slice(0, 80)}`);
       this.chats.get(id)?.notice({ type: 'notice', text: `판 폴더를 만들지 못했습니다(${FOLDER_WHY[String(why)] ?? why}). 판은 폴더 없이 이어 갑니다.` });
       return null;
+    }
+  }
+
+  // ---- What it leaves there when it has ended (J-119, J-137, clean.ts)
+
+  // Which copies of repositories went from it, and who has them: a line each.
+  private listOf(id: number): string {
+    return path.join(this.dataDir, 'cleaned', `b${id}.txt`);
+  }
+
+  private cleaned(id: number): Cleaned | null {
+    try {
+      return { ...NOT_YET, ...(JSON.parse(this.setting(`board.${id}.cleaned`) ?? '') as Cleaned) };
+    } catch {
+      return null;
+    }
+  }
+
+  private keepCleaned(id: number, c: Cleaned): void {
+    // Deleted meanwhile: what was kept of it is gone, and stays so.
+    if (!this.db.prepare('SELECT 1 FROM boards WHERE id = ?').get(id)) return fs.rmSync(this.listOf(id), { force: true });
+    this.db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value').run(`board.${id}.cleaned`, JSON.stringify(c));
+    this.changed(id);
+  }
+
+  // A board has ended: its folder's turn comes once its session is gone.
+  private cleanSoon(id: number): void {
+    if (!this.folders.of(id, this.row(id).created_at)) return;
+    this.keepCleaned(id, { ...NOT_YET, state: 'going', at: new Date().toISOString() });
+    setTimeout(() => {
+      this.toClean.push(id);
+      void this.cleanNext();
+    }, CLEAN_AFTER).unref();
+  }
+
+  // After a start: the boards that ended while Royal could not finish, and
+  // those where something stayed (it may have been pushed since, or be free now).
+  private cleanLeft(): void {
+    for (const r of this.db.prepare("SELECT * FROM boards WHERE state IN ('done', 'folded') ORDER BY ended_at").all() as unknown as Row[]) {
+      const c = this.cleaned(r.id);
+      const f = this.folders.of(r.id, r.created_at);
+      if (!f || this.toClean.includes(r.id)) continue;
+      // (What a run that was killed had set aside goes back whenever that was.)
+      if (c?.state === 'done' && ((!c.again && !c.left.length) || Date.now() - Date.parse(r.ended_at ?? '') > CLEAN_AGAIN_FOR) && !fs.existsSync(path.join(f.path, ASIDE))) continue;
+      if (c?.state !== 'done') this.keepCleaned(r.id, { ...(c ?? NOT_YET), state: 'going', at: new Date().toISOString() });
+      this.toClean.push(r.id);
+    }
+    void this.cleanNext();
+  }
+
+  private async cleanNext(): Promise<void> {
+    if (this.cleaning || this.closing) return;
+    const id = this.toClean.shift();
+    if (id === undefined) return;
+    this.cleaning = true;
+    try {
+      const r = this.db.prepare("SELECT * FROM boards WHERE id = ? AND state IN ('done', 'folded')").get(id) as unknown as Row | undefined;
+      const f = r && this.folders.of(id, r.created_at);
+      if (f) {
+        const had = this.cleaned(id) ?? NOT_YET;
+        const list = this.listOf(id);
+        fs.mkdirSync(path.dirname(list), { recursive: true, mode: 0o700 });
+        const now = await runCleaner(f.path, this.folders.markOf(id, r.created_at), list);
+        // What went in all, over its runs.
+        this.keepCleaned(id, { ...now, repos: had.repos + now.repos, packages: had.packages + now.packages, bytes: had.bytes + now.bytes, ...(fs.existsSync(list) ? { list: homeShort(list) } : {}) });
+      }
+    } catch (e) {
+      const why = (e as Error).message.slice(0, 120);
+      console.error(`[board ${id}] cleaning its folder: ${why}`);
+      // One done before, looked at again after a start, stays as it was said.
+      const had = this.cleaned(id);
+      if (!this.closing && had?.state !== 'done') this.keepCleaned(id, { ...(had ?? NOT_YET), state: 'failed', at: new Date().toISOString(), error: why });
+    } finally {
+      this.cleaning = false;
+      void this.cleanNext();
     }
   }
 
@@ -970,6 +1086,7 @@ export class Boards {
     this.editing.delete(id);
     this.db.prepare('DELETE FROM boards WHERE id = ?').run(id);
     this.db.prepare('DELETE FROM settings WHERE key LIKE ?').run(`board.${id}.%`);
+    fs.rmSync(this.listOf(id), { force: true });
     // Its hand-offs keep the name it had; one opened as this board has none now.
     this.db.prepare('UPDATE handoffs SET new_board = NULL WHERE new_board = ?').run(id);
     this.said.delete(id);
@@ -1058,6 +1175,7 @@ export class Boards {
       }),
       from: this.fromOf(r.id),
       folder: this.folder(r),
+      cleaned: this.cleaned(r.id),
       marks: { fixed: word ? this.tally.mark(r.id, 'fixed', word.id) : null, canFix: !!word && ownWords(word), undone: this.tally.mark(r.id, 'undone') },
       takeover: { now: this.taking.has(r.id) ? 'writing' : over.next === 'new' ? 'ready' : null, last: lastOver, back: !!over.prev && !over.held && lastOver?.kind === 'new' && r.state !== 'done' && r.state !== 'folded' },
     };
@@ -1118,6 +1236,7 @@ export class Boards {
     this.editing.delete(id);
     this.say(id, state === 'done' ? '끝났습니다' : '접었습니다');
     this.changed(id);
+    this.cleanSoon(id);
   }
 
   // A board's news on Iris's screen, where it shows as the board's one row.

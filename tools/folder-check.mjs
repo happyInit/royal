@@ -126,7 +126,7 @@ try {
   expect('it works in the work folder as before', realpathSync(s.cwd), work);
   expect('its variable says the folder too', s.env, da);
   expect('its instructions say to keep the progress there as it goes, and to read it when the conversation was shortened', `${s.told.includes(`keep ${da}/progress.md as you go, not at the end`)} ${s.told.includes('When this conversation has been shortened, read it before you go on.')}`, 'true true');
-  expect('its instructions say the folder and what goes there', `${s.told.includes(`beside the work folder: ${da} `)} ${s.told.includes('copies of repositories')} ${s.told.includes('Royal clears nothing in this folder yet')}`, 'true true true');
+  expect('its instructions say the folder and what goes there', `${s.told.includes(`beside the work folder: ${da} `)} ${s.told.includes('copies of repositories')} ${s.told.includes('When the board ends, Royal deletes from that folder only what can be had again')}`, 'true true true');
   expect('the folder and the place are the person’s only', [da, place, join(home, '.royal')].map((d) => (statSync(d).mode & 0o777).toString(8)).join(' '), '700 700 700');
   let v = await view(a);
   expect('its mark says which board, and when it opened', `${mark(da).board === a} ${mark(da).opened === v.createdAt} ${mark(da).royal === setting('royal.install')}`, 'true true true');
@@ -285,7 +285,7 @@ try {
   await raise(a, '앞 세션으로 온 말');
   expect('the session before, back again: told, then what it missed', `${news().length - k} ${lines('given').at(-1).text.includes('The person brought this board back to you')} ${(await reportsOf(a)).at(-1).text.includes('Royal tells')}`, '1 true false');
 
-  // 9. The end: Royal deletes nothing in it.
+  // 9. The end: what is no copy or package stays (tools/clean-check.mjs has the rest).
   writeFileSync(join(da, 'left.txt'), 'x');
   await call('boards.press', { id: a, button: 'fold' });
   expect('a board that ended keeps its folder', `${(await view(a)).folder.path} ${existsSync(join(da, 'left.txt'))}`, `~/.royal/boards/b${a} true`);

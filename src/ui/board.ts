@@ -8,6 +8,7 @@
 // card's 기록 panel, not on the card; the card's 터미널 opens a shell where the
 // board's session runs (K-84). With no card open, the middle is Iris.
 import type { Board, BoardView } from '../core/boards/boards';
+import type { Cleaned } from '../core/boards/clean-said';
 import type { ChatEvent } from '../core/types';
 import { call, onEvent } from './bridge';
 import { applyEvent, askEl, copyText, type Item, itemEl, itemsFromLog, markdown, type Picture, readPictures, thumbsEl, workingEl } from './chatview';
@@ -730,10 +731,15 @@ function overEl(b: Board): HTMLElement | null {
 // Finder. Whether git has a name there is the person's own setting (12-25
 // user: "개인의 세팅이라고 봐야할듯"): the card does not say, and the board's
 // session asks when it is about to commit without one (flow.ts).
+//
+// Once the board has ended it says what Royal deleted there and what stayed
+// (clean.ts); a board that waits at Showdown says so beforehand.
 function folderEl(b: Board): HTMLElement | null {
-  if (!b.folder) return null;
+  const ended = b.state === 'done' || b.state === 'folded';
+  const c = ended ? b.cleaned : null;
+  if (!b.folder) return c?.gone ? el('div', 'prompt place', `판 폴더 · 치웠습니다(${freed(c)}). 남길 것이 없었습니다`) : null;
   const line = el('div', 'prompt place', `판 폴더 · ${b.folder.path}`);
-  line.title = '이 판이 받은 레포 복사본과 시험 결과가 모이는 폴더입니다. 판이 끝나도 Royal이 지우지 않습니다.';
+  line.title = '이 판이 받은 레포 복사본과 시험 결과가 모이는 폴더입니다. 판이 끝나면 다시 받을 수 있는 것(설치된 꾸러미, 원격에 다 있는 레포 복사본)만 지우고 나머지는 그대로 둡니다.';
   const open = el('button', 'x', '폴더 열기');
   open.dataset.act = 'folder';
   open.onclick = (e) => {
@@ -741,7 +747,44 @@ function folderEl(b: Board): HTMLElement | null {
     void call('shell.openBoardFolder', { id: b.id }).catch((err: unknown) => toast('판', errText(err).includes('no folder') ? '판 폴더가 없습니다. 다음에 이 판의 세션이 뜰 때 다시 만듭니다.' : errText(err), 'red'));
   };
   line.append(open);
+  const more = c ? cleanedText(c) : !ended && b.stage === 'Showdown' && b.state === 'mine' ? ['끝내면 이 폴더에서 다시 받을 수 있는 것(설치된 꾸러미, 원격에 다 있는 레포 복사본)만 지우고 나머지는 둡니다'] : [];
+  for (const t of more) line.append(el('div', 'cleaned', t));
+  if (c?.list) (line.querySelector('.cleaned') as HTMLElement).title = `지운 레포 복사본의 주소와 커밋: ${c.list}`;
+  if (c?.error) (line.lastElementChild as HTMLElement).title = c.error;
+  if (c?.left.length) (line.lastElementChild as HTMLElement).title = c.left.map((l) => `${l.path}: ${STAYS[l.why]}`).join('\n');
   return line;
+}
+
+// Why a copy of a repository stayed, in the person's words.
+const STAYS: Record<Cleaned['left'][number]['why'], string> = {
+  changed: '커밋하지 않은 변경',
+  new: '커밋하지 않은 새 파일',
+  stash: '임시 보관(stash)',
+  unpushed: '원격에 없는 커밋',
+  noremote: '다시 받을 원격이 없음',
+  silent: '원격에 확인하지 못함',
+  ignored: 'git이 무시하는 파일',
+  hidden: '숨겨 둔 변경',
+  gitonly: '.git에만 있는 것',
+  worktrees: '폴더 밖에 딸린 작업 트리',
+  leaned: '남긴 레포가 기대는 원본',
+  bare: '작업 트리가 없는 레포',
+  busy: '쓰는 중',
+  cannot: '지우지 못함',
+  unknown: '확인하지 못함',
+};
+const disk = (bytes: number): string => (bytes >= 1 << 30 ? `${(bytes / (1 << 30)).toFixed(1)}GB` : `${Math.max(1, Math.round(bytes / (1 << 20)))}MB`);
+// The size of what went, not of what the disk got back: files copied by cloning share their place on it.
+const freed = (c: Cleaned): string => [`${disk(c.bytes)} 지움`, ...(c.repos ? [`레포 복사본 ${c.repos.toLocaleString('en-US')}개`] : []), ...(c.packages ? [`설치된 꾸러미 ${c.packages.toLocaleString('en-US')}개`] : [])].join(' · ');
+function cleanedText(c: Cleaned): string[] {
+  if (c.state === 'going') return ['다시 받을 수 있는 것을 지우는 중입니다'];
+  if (c.state === 'failed') return ['폴더를 정리하지 못했습니다. Royal을 다시 켜면 다시 합니다'];
+  const by = new Map<string, number>();
+  for (const l of c.left) by.set(STAYS[l.why], (by.get(STAYS[l.why]) ?? 0) + 1);
+  return [
+    `${c.repos || c.packages ? `정리함 · ${freed(c)}` : '정리함 · 지울 것이 없었습니다'} · 남은 것 ${disk(c.rest)}${c.again ? ' · 쓰는 중이거나 확인하지 못한 것은 Royal을 다시 켜면 다시 봅니다' : ''}`,
+    ...(c.left.length ? [`남긴 레포 복사본 ${c.left.length}개: ${[...by].sort((a, b) => b[1] - a[1]).map(([w, n]) => `${w} ${n}`).join(' · ')}`] : []),
+  ];
 }
 
 // What the strip shows, for its colours (style.css .pane.mini[data-min]).

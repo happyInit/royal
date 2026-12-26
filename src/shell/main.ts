@@ -1169,6 +1169,25 @@ function createWindow(): void {
           for (let i = 0; i < 40 && !openedFolder; i++) await wait(50);
           const placeWhole = path.join(fs.realpathSync(os.homedir()), '.royal', 'boards', `b${longId}`);
           console.log(`smoke: a board's card says its own folder, whole, 폴더 열기 opens that folder, and nothing is said of git=${placeLine === JSON.stringify([`판 폴더 · ~/.royal/boards/b${longId}폴더 열기`, true]) && openedFolder === placeWhole && fs.existsSync(placeWhole)}: ${placeLine}`);
+          // What the board's end deletes there (J-119, clean.ts): said at Showdown
+          // beforehand, and once it is over what went and what stayed, and why.
+          const tidyId = ((await core.call('boards.open', { task: 'BOARD 끝나면 치우는 판' })) as { id: number }).id;
+          const tidyDir = path.join(path.dirname(placeWhole), `b${tidyId}`);
+          const tidyLine = `[...document.querySelectorAll('${P(tidyId)} .prompt.place .cleaned')].map((x) => x.textContent).join(' | ')`;
+          await until(`/결정 기다림/.test(document.querySelector('${P(tidyId)} .lbl')?.textContent ?? '')`, 15_000);
+          for (const d of ['t/node_modules/p', 'mine/.git/objects', 'mine/.git/refs']) fs.mkdirSync(path.join(tidyDir, d), { recursive: true });
+          for (const [f, words] of [['t/package.json', '{}'], ['t/package-lock.json', '{}'], ['t/node_modules/p/package.json', '{"version":"1.0.0"}'], ['t/node_modules/.package-lock.json', '{"packages":{"node_modules/p":{"version":"1.0.0"}}}'], ['result.json', '{}'], ['mine/note.md', 'x'], ['mine/.git/HEAD', 'ref: refs/heads/main\n'], ['mine/.git/config', '[core]\n\trepositoryformatversion = 0\n']] as const) fs.writeFileSync(path.join(tidyDir, f), words);
+          await core.call('boards.press', { id: tidyId, button: 'call' });
+          const tidyBefore = await until(`${tidyLine} === '끝내면 이 폴더에서 다시 받을 수 있는 것(설치된 꾸러미, 원격에 다 있는 레포 복사본)만 지우고 나머지는 둡니다'`, 15_000);
+          await run(`document.querySelector('${P(tidyId)}').scrollIntoView({ inline: 'nearest', block: 'nearest' }); true`);
+          await wait(200);
+          await shot('board-clean-before');
+          await core.call('boards.press', { id: tidyId, button: 'call' });
+          const tidyAfter = await until(`/^정리함 · 1MB 지움 · 설치된 꾸러미 1개 · 남은 것 1MB \\| 남긴 레포 복사본 1개: 커밋하지 않은 새 파일 1$/.test(${tidyLine})`, 20_000);
+          const tidyFits = String(await run(`(() => { const p = document.querySelector('${P(tidyId)} .prompt.place'); return !!p && p.scrollWidth <= p.clientWidth && p.scrollHeight <= p.clientHeight + 1; })()`)) === 'true';
+          await wait(200);
+          await shot('board-cleaned');
+          console.log(`smoke: a board at Showdown says what its end deletes in its folder, and once over what went and what stayed=${tidyBefore && tidyAfter && tidyFits && !fs.existsSync(path.join(tidyDir, 't', 'node_modules')) && fs.existsSync(path.join(tidyDir, 't', 'package.json')) && fs.existsSync(path.join(tidyDir, 'mine', 'note.md'))}: ${String(await run(tidyLine))}`);
           await run('delete document.hasFocus; true');
           // Slack (J-112): tools/iris-shot.mjs runs a stand-in Slack on this
           // computer (ROYAL_SLACK_API) that tags Iris once the app connects. The

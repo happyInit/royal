@@ -32,6 +32,7 @@ AI 에이전트 세션을 여러 개 띄워 일하다 보니 같은 불편이 �
 - 판(board): 일 하나에 에이전트 세션 하나, 단계와 버튼. 판마다 자기 폴더를 받습니다. 길어진 판은 하던 조각을 끝내고 정리한 뒤 새 세션이 이어받고, 정한 것과 진행은 판 폴더의 파일에 쌓입니다.
 - 슬랙 글타래에서 Iris를 불러 판 열기(선택)
 - 하루 마무리: Showdown에서 기다리는 판 가운데 고른 것을 한 번에 끝내고 쉬는 세션을 닫습니다. 다음 날 인사에서 열려 있던 판을 그 자리 그대로 엽니다.
+- 판이 끝나면 그 판의 폴더를 치웁니다. 설치된 꾸러미와 원격에 다 있는 레포 복사본처럼 다시 받을 수 있는 것만 지우고, 확인이 안 되는 것은 남깁니다.
 
 기억
 
@@ -68,7 +69,20 @@ tools/install-local.sh
 
 ### 판 폴더
 
-판을 열면 Royal이 `~/.royal/boards` 아래에 그 판의 폴더를 하나 만들어 에이전트에게 줍니다. 에이전트는 받은 레포 복사본과 시험 결과를 작업 폴더가 아니라 그곳에 둡니다. 자리는 로그인 목록의 '판 폴더 자리'에서 바꿉니다. 판이 끝나도 Royal은 이 폴더를 지우지 않으니, 필요 없으면 직접 지웁니다.
+판을 열면 Royal이 `~/.royal/boards` 아래에 그 판의 폴더를 하나 만들어 에이전트에게 줍니다. 에이전트는 받은 레포 복사본과 시험 결과를 작업 폴더가 아니라 그곳에 둡니다. 자리는 로그인 목록의 '판 폴더 자리'에서 바꿉니다.
+
+판이 끝나면(Showdown의 Call, Fold) Royal이 그 폴더에서 다시 받을 수 있는 것만 지웁니다.
+
+- 설치하거나 내려받은 것: `package.json`과 잠금 파일이 옆에 있는 `node_modules`, 필요한 꾸러미 목록이 옆에 있는 Python 가상 환경, npm · Yarn · pnpm의 내려받기 캐시, `__pycache__`, `.terraform/providers`. 설치가 끝난 뒤 고쳤거나 손으로 넣은 꾸러미는 그것만 그 자리에 남기고, Python 가상 환경은 그런 것이 있으면 통째로 남깁니다. 설치와 거의 동시에(2초 안에) 고친 것과 같은 판 번호로 통째로 바꿔 넣은 꾸러미는 가려내지 못할 수 있으니, 꾸러미를 고쳤다면 패치 파일로도 남겨 두세요.
+- 레포 복사본: 파일이 모두 git에 든 그대로이고, 그 복사본이 아는 모든 커밋과 태그를 지우기 직전에 원격에서 다시 받을 수 있을 때. 임시 보관(stash)이나 git이 무시하는 파일(꾸러미는 빼고), `.git`에만 있는 것이 하나라도 있으면 남깁니다.
+
+원격에는 먼저 로그인 없이 묻고, 로그인이 필요한 곳에만 git이 평소처럼 사용자의 로그인으로 묻습니다. 저장된 로그인은 읽기만 하고 바꾸지 않습니다. 이 컴퓨터나 사설망에 있는 원격은 치지 않고, 답이 없으면 남긴 뒤 다음에 Royal을 켤 때 다시 봅니다(끝난 지 2주까지).
+
+스크립트, 결과 파일, 올리지 않은 작업이 있는 레포는 그 자리에 남고, 무엇이 왜 남았는지는 카드에 보입니다. 돌고 있는 프로그램은 멈추지 않고, 그것이 쓰는 것은 남깁니다. 지운 레포 복사본의 주소와 커밋은 앱 자료 폴더의 `cleaned/b<번호>.txt`에 적어 두니, 필요하면 다시 받습니다. 지울 것은 먼저 그 폴더 안의 `.royal-aside`로 옮겨 마지막으로 한 번 더 봅니다. 그 사이에 누가 쓰기 시작했거나 바뀐 것은 제자리로 돌려놓고, 도중에 끊기면 다음에 켤 때 돌려놓습니다. 지우지 않고 보기만 하려면 이렇게 합니다.
+
+```
+node dist/core/clean.js ~/.royal/boards/b1 --dry
+```
 
 ### 슬랙에서 Iris 부르기(선택)
 
@@ -131,6 +145,7 @@ Handing work over
 - Boards: one agent session per piece of work, with stages and buttons. Each board gets a folder of its own, and a board that has grown long goes on in a new session.
 - Calling Iris from a Slack thread to open a board (optional)
 - The day's end: the boards waiting at Showdown that you pick end with one press, and idle sessions close. The next day's greeting opens the boards that were open, each in its place.
+- When a board ends, its folder is cleaned: only what can be had again goes (installed packages, copies of repositories that are whole on their remote), and what Royal is not sure of stays.
 
 Memory
 
@@ -167,7 +182,20 @@ tools/install-local.sh
 
 #### Board folders
 
-When a board opens, Royal makes a folder for it under `~/.royal/boards` and gives it to the agent, which keeps copies of repositories and test results there instead of in the work folder. Change the place in the login list (판 폴더 자리). Royal does not delete these folders when a board ends; delete the ones you no longer need yourself.
+When a board opens, Royal makes a folder for it under `~/.royal/boards` and gives it to the agent, which keeps copies of repositories and test results there instead of in the work folder. Change the place in the login list (판 폴더 자리).
+
+When a board ends (a Call at Showdown, or Fold), Royal deletes from its folder only what can be had again.
+
+- What was installed or downloaded: `node_modules` with its `package.json` and lock file beside it, Python virtual environments with the list of what they need beside them, the download caches of npm, Yarn and pnpm, `__pycache__`, and `.terraform/providers`. A package changed after the install, or put in by hand, stays where it is while the others go; a Python environment with such a thing in it stays whole. A change made in the same breath as the install (within two seconds), and one's own copy put in whole under the same version number, may not be told from what was installed, so keep a change to a package as a patch file too.
+- Copies of repositories, when every file is as git keeps it and every commit and tag the copy knows of can be had again from its remote just before it goes. One with a stash, a file git ignores (besides packages) or anything that is in its `.git` alone stays.
+
+The remote is asked without a login first; only where it wants one, git asks with yours, as it always does. A saved login is only read, never changed. A remote on this computer or on a private network does not count, and one that does not answer keeps the copy; Royal looks again at the next start, for two weeks after the board's end.
+
+Scripts, results and repositories with work not pushed stay where they are, and the card says what stayed and why. No program is stopped, and what one uses stays. The address and commit of each copy that went are written to `cleaned/b<number>.txt` in the app's data folder, to have it again. What is to go is first moved to `.royal-aside` in the folder and looked at once more: what someone has come to use, or what has changed, goes back to its place, and so does all of it at the next start if Royal was cut off. To see what would go without deleting anything:
+
+```
+node dist/core/clean.js ~/.royal/boards/b1 --dry
+```
 
 #### Calling Iris from Slack (optional)
 

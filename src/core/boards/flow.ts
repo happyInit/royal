@@ -45,7 +45,12 @@ export const IMPACT_ROW = '영향받을 수 있는 곳';
 // computer's name, and a commit pushed with it shows that name to everyone.
 function folderInstructions(folder: BoardFolder): string[] {
   return [
-    `This board has a folder of its own, given to you beside the work folder: ${folder.path} (also in the variable ROYAL_BOARD_DIR). Put there what this work makes that nobody reads again: copies of repositories, git worktrees, downloads, test and conversion results, one-time scripts. Do so also when the work folder's instructions name another place, or a command that makes one, for such things: those are for sessions outside Royal. What the person reads again (records, notes) goes where the work folder's instructions keep it, not in this folder. What this work already put elsewhere stays where it is. The folders beside this one belong to other boards: leave them alone. Royal clears nothing in this folder yet.`,
+    `This board has a folder of its own, given to you beside the work folder: ${folder.path} (also in the variable ROYAL_BOARD_DIR). Put there what this work makes that nobody reads again: copies of repositories, git worktrees, downloads, test and conversion results, one-time scripts. Do so also when the work folder's instructions name another place, or a command that makes one, for such things: those are for sessions outside Royal. What the person reads again (records, notes) goes where the work folder's instructions keep it, not in this folder. What this work already put elsewhere stays where it is. The folders beside this one belong to other boards: leave them alone.`,
+    // 12-26 (user, via planning: "작업이 완전히 완료된 부분에서는"): what can be
+    // had again goes by itself at the end (clean.ts); whether a trial's copy or a
+    // result is still needed, only the session knows. A board of many days would
+    // keep all of it until then.
+    `When the board ends, Royal deletes from that folder only what can be had again: installed packages (node_modules and the like) and copies of repositories that hold nothing which is not on their remote. All else stays where it is. Keep a change you make inside an installed package as a patch file beside it too. So keep it tidy yourself: once a trial has given its result, delete its copies, packages and caches, without waiting for the end. Before the Showdown report, delete there what nobody needs any more, push what should be pushed, stop what you left running (servers, watchers), and say in the report what stays in the folder and why.`,
     // 12-25 (user, via planning: the work is finished and put in order before
     // the session changes): what lives on is in a file, whatever becomes of
     // the conversation.

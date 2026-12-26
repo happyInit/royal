@@ -2,7 +2,8 @@
 // its work go (copies of repositories, test results), so they gather in one
 // place a board and stay out of the work folder. The agent gets it as one more
 // directory beside the work folder, whose rules and hooks hold as before.
-// Royal makes the folder and says where it is; it deletes nothing in it.
+// Royal makes the folder and says where it is; once the board has ended, what
+// can be had again goes from it (clean.ts).
 //
 // The place is a setting ('boards.folder'), ~/.royal/boards until the person
 // picks another: a hidden folder of the home folder, outside the work folder
@@ -16,9 +17,8 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { userEnv } from '../env';
+import { type FolderMark, MARK } from './clean-said';
 
-// The mark Royal puts in a board's folder: which Royal made it, for which board.
-export const MARK = '.royal-board.json';
 const PLACE = 'boards.folder';
 const INSTALL = 'royal.install';
 // How long git may take to say whether it has a name for the folder.
@@ -124,11 +124,16 @@ export class BoardFolders {
   private ours(dir: string, id: number, opened: string): boolean {
     try {
       if (!fs.lstatSync(dir).isDirectory()) return false;
-      const m = JSON.parse(fs.readFileSync(path.join(dir, MARK), 'utf8')) as { royal?: unknown; board?: unknown; opened?: unknown };
+      const m = JSON.parse(fs.readFileSync(path.join(dir, MARK), 'utf8')) as Partial<FolderMark>;
       return m.royal === this.install() && m.board === id && m.opened === opened;
     } catch {
       return false;
     }
+  }
+
+  // The mark in it: which Royal made it, for which board, opened when.
+  markOf(id: number, opened: string): FolderMark {
+    return { royal: this.install(), board: id, opened };
   }
 
   // The board's folder as it stands, null when it has none (or it is gone).
@@ -164,7 +169,7 @@ export class BoardFolders {
         if (this.ours(dir, id, opened)) return dir;
         continue;
       }
-      fs.writeFileSync(path.join(dir, MARK), `${JSON.stringify({ royal: this.install(), board: id, opened, made: new Date().toISOString() })}\n`, { flag: 'wx', mode: 0o600 });
+      fs.writeFileSync(path.join(dir, MARK), `${JSON.stringify({ ...this.markOf(id, opened), made: new Date().toISOString() })}\n`, { flag: 'wx', mode: 0o600 });
       return dir;
     }
     throw new Error('no free name');

@@ -23,6 +23,8 @@ await Promise.all([
   build({ ...common, entryPoints: ['src/core/main.ts'], outfile: 'dist/core/main.js', platform: 'node', format: 'cjs', external: ['node-pty', '@slack/socket-mode', '@slack/web-api'] }),
   // Royal's approval tool, started by an agent conversation (an MCP server on stdio).
   build({ ...common, entryPoints: ['src/core/iris/ask.ts'], outfile: 'dist/core/ask.js', platform: 'node', format: 'cjs' }),
+  // Cleans the folder of a board that has ended: a program of its own, so the core goes on meanwhile (J-119).
+  build({ ...common, entryPoints: ['src/core/boards/cleaner.ts'], outfile: 'dist/core/clean.js', platform: 'node', format: 'cjs' }),
   // Asks the same questions again with one thing changed: a program of its own, run by hand (J-124).
   build({ ...common, entryPoints: ['src/core/rerun/main.ts'], outfile: 'dist/core/rerun.js', platform: 'node', format: 'cjs' }),
   // Shell: Electron main process and preload.

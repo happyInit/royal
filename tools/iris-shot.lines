@@ -128,6 +128,9 @@ shot royal-board-over-writing.png
 shot royal-board-over.png
 a long board handed to a new session: the card says the note is being written with its buttons live, a word sent meanwhile is taken, then one line says a session took over with the rest of the card as it was, and 앞 세션으로 goes back
 a board's card says its own folder, whole, 폴더 열기 opens that folder, and nothing is said of git
+shot royal-board-clean-before.png
+shot royal-board-cleaned.png
+a board at Showdown says what its end deletes in its folder, and once over what went and what stayed
 shot royal-slack-0-login.png
 the login list has the Slack row
 shot royal-place-login.png

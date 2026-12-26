@@ -59,7 +59,7 @@ const slackApi = await slack.start();
 // ROYAL_APP=<a packaged app's executable>: the same check on a release candidate
 // (tools/release-mac.sh) instead of the work tree.
 const shot = `--smoke-shot=${join(out, 'royal.png')}`;
-const p = spawn(process.env.ROYAL_APP || electron, process.env.ROYAL_APP ? [shot] : ['.', shot], { env: { ...process.env, HOME: home, ROYAL_TAIL_MS: '500', ROYAL_SMOKE_DATA: data, ROYAL_SMOKE_IRIS: work, ROYAL_SLACK_API: slackApi, ROYAL_SMOKE_SLACK: JSON.stringify({ app: slackApp, bot: slackBot, user: 'UME0001', channel: 'CHELP01' }) }, stdio: ['ignore', 'pipe', 'inherit'] });
+const p = spawn(process.env.ROYAL_APP || electron, process.env.ROYAL_APP ? [shot] : ['.', shot], { env: { ...process.env, HOME: home, ROYAL_TAIL_MS: '500', ROYAL_CLEAN_AFTER_MS: '500', ROYAL_SMOKE_DATA: data, ROYAL_SMOKE_IRIS: work, ROYAL_SLACK_API: slackApi, ROYAL_SMOKE_SLACK: JSON.stringify({ app: slackApp, bot: slackBot, user: 'UME0001', channel: 'CHELP01' }) }, stdio: ['ignore', 'pipe', 'inherit'] });
 // Whole lines only: a line the pipe hands over in two pieces is kept until
 // its end comes.
 const printed = [];
