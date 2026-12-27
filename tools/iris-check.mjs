@@ -747,6 +747,82 @@ try {
     await call('boards.press', { id: xb.id, button: 'fold' });
   }
 
+  // A wait for the person's own step (J-141, 12-27 user: "Pr 머지를 기다리는데
+  // 말을 안해줘서 내가 알 수 없었어"): the board is the person's at once, with
+  // what they are to do, the watch goes on, and once they have done it the
+  // board goes on by itself. One for a machine leaves them be, as before.
+  const stateOf = (v) => `${v.state} ${v.bg.length} ${v.hand ? `${v.hand.what || '(by hand)'} ${v.hand.watched ? 'watched' : 'not watched'}` : 'no step'}`;
+  const course = (id) => {
+    const seen = [];
+    let on = true;
+    void (async () => {
+      for (; on; await settle(20)) {
+        const v = await viewOf(id).catch(() => null);
+        const at = v && `${v.state}${v.bg.length ? '+watch' : ''}`;
+        if (at && seen.at(-1) !== at) seen.push(at);
+      }
+    })();
+    return () => {
+      on = false;
+      return seen.join(' > ');
+    };
+  };
+  const waitsFor = async (words) => {
+    const b = await call('boards.open', { task: `BOARD BGWATCH ${words}` });
+    await until(`the report that leaves a watch (${words})`, () => reports(b.id) === 1);
+    await settle(200);
+    return b.id;
+  };
+  const ps = await call('boards.open', { task: 'BOARD BGWATCH 3 FOR-PERSON' });
+  const psSeen = course(ps.id);
+  await until('the report that waits for the person', () => reports(ps.id) === 1);
+  await settle(200);
+  expect('a wait for the person’s step: their turn, what they are to do, the watch going on', stateOf(await viewOf(ps.id)), 'mine 1 PR 1 머지 watched');
+  await call('iris.send', { text: `DETAIL ${ps.id}` });
+  await until('Iris told of the step', () => texts().at(-1)?.includes(`(board ${ps.id})`));
+  expect('Iris is told what it waits for', texts().at(-1).split('\n')[0].split(' · ').find((x) => x.startsWith('waits')), 'waits for the person to do a step themselves: PR 1 머지 (it watches for it, and goes on by itself once it is done)');
+  await until('the board’s own report once it is done', () => reports(ps.id) === 2, 15000);
+  await settle(200);
+  expect('once they have done it the board goes on by itself, and then reports', psSeen(), 'going > mine+watch > going > mine');
+  expect('nothing is left for them to do', stateOf(await viewOf(ps.id)), 'mine 0 no step');
+  const pm = await call('boards.open', { task: 'BOARD BGWATCH 3 FOR-MACHINE WITH-RUN' });
+  const pmSeen = course(pm.id);
+  await until('the machine’s wait, over', () => reports(pm.id) === 2, 15000);
+  await settle(200);
+  expect('a wait for a machine leaves the person be, a list for their hand or not', pmSeen(), 'going > going+watch > going > mine');
+  const [pr, pq] = [await waitsFor('30 WITH-RUN'), await waitsFor('30')];
+  expect('a session that does not say: the person’s with something for their hand, else working', `${stateOf(await viewOf(pr))} | ${stateOf(await viewOf(pq))}`, 'mine 1 (by hand) watched | going 1 no step');
+  // The person's words meanwhile: the watch lives, and the step is still theirs after the reply.
+  const pw = await waitsFor('7 FOR-PERSON');
+  await call('boards.raise', { id: pw, text: '왜 이렇게 했어' });
+  await until('the reply meanwhile', () => reports(pw) === 2);
+  await settle(200);
+  expect('a Raise meanwhile: answered, the watch lives, the step still theirs', stateOf(await viewOf(pw)), 'mine 1 PR 1 머지 watched');
+  await until('the board going on after that', () => reports(pw) === 3, 15000);
+  await settle(200);
+  expect('and it goes on by itself all the same', `${stateOf(await viewOf(pw))} ${(await viewOf(pw)).words.includes('OWN-AFTER-WATCH')}`, 'mine 0 no step true');
+  // 멈춤: the watch alone; the board stays theirs and says that nothing watches.
+  const pt = await waitsFor('30 FOR-PERSON');
+  expect('멈춤: the card says at once that nothing watches', (await call('boards.stop', { id: pt })).hand?.watched, false);
+  await settle(1500);
+  const ptv = await viewOf(pt);
+  expect('멈춤 ends the watch alone: still theirs, not watched, no report from it', `${stateOf(ptv)} ${ptv.records.filter((r) => r.kind === 'report').length}`, 'mine 0 PR 1 머지 not watched 1');
+  // Put off (Check): the watch lives, and doing it later brings the board back.
+  const pc = await waitsFor('4 FOR-PERSON');
+  await call('boards.press', { id: pc, button: 'check', note: '나중에' });
+  expect('put off: the watch lives', stateOf(await viewOf(pc)), 'later 1 PR 1 머지 watched');
+  const pcSeen = course(pc);
+  await until('the board put off going on by itself', () => reports(pc) === 2, 15000);
+  await settle(200);
+  expect('done later, it comes back to the person by itself', pcSeen(), 'later+watch > going > mine');
+  // 하루 마무리 leaves one that waits for their step, at Showdown too.
+  const pd = await waitsFor('30 FOR-PERSON AT-SHOWDOWN');
+  const day = await call('boards.endDay', { call: [pd] });
+  expect('the day’s end does not end it nor close its session', `${day.ended.length} ${day.failed.length} ${day.working.includes(pd)} ${stateOf(await viewOf(pd))}`, '0 1 true mine 1 PR 1 머지 watched');
+  const pnote = starts().at(-1).args[starts().at(-1).args.indexOf('--append-system-prompt') + 1] ?? '';
+  expect('a board is told to say whose step it waits for, and to watch for it alone', `${pnote.includes('- "waits": in every report that ends with work of yours still running')} ${pnote.includes('waits for that step alone and ends the moment it is done')}`, 'true true');
+  for (const id of [ps.id, pm.id, pr, pq, pw, pt, pc, pd]) await call('boards.press', { id, button: 'fold' });
+
   // A board's side task to Iris (12-24, user 12:24 via planning: "곁가지로
   // 나온것들 … 바로 iris에게 전달하고 iris가 나에게 물어보고 진행할지 말지
   // 결정하면 좋겠어"): the board's tool hands it on, three at most waiting;

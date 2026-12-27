@@ -101,8 +101,10 @@ function table(days: DayRow[]): HTMLElement {
 
 // ---- The window
 
-const atShowdown = (): Board[] => boardList().filter((b) => b.stage === 'Showdown' && b.state === 'mine' && !b.archivedAt);
-const rest = (): Board[] => boardList().filter((b) => !b.archivedAt && ['going', 'mine', 'later'].includes(b.state) && !(b.stage === 'Showdown' && b.state === 'mine'));
+// Not one that waits for a step of the person's (J-141), watched or not: it is not over.
+const over = (b: Board): boolean => b.stage === 'Showdown' && b.state === 'mine' && !b.hand && !b.bg.length;
+const atShowdown = (): Board[] => boardList().filter((b) => over(b) && !b.archivedAt);
+const rest = (): Board[] => boardList().filter((b) => !b.archivedAt && ['going', 'mine', 'later'].includes(b.state) && !over(b));
 
 // What a board came to, in a line: its card's answer, or its first words.
 function gist(b: Board): string {
@@ -184,7 +186,7 @@ function windowEl(): HTMLElement {
       const l = label(b);
       const r = el('div', 'srow2');
       r.dataset.board = String(b.id);
-      r.append(el('span', `dot ${l.dot || 'd-mut'}`), el('span', 't', calledBy(b)), el('span', 'bfmut', `${l.text} · ${b.stage ?? 'Preflop 준비'} · ${rankText(b)}${b.state === 'going' || b.asks.length ? ' · 세션도 그대로 둠' : ''}`));
+      r.append(el('span', `dot ${l.dot || 'd-mut'}`), el('span', 't', calledBy(b)), el('span', 'bfmut', `${l.text} · ${b.stage ?? 'Preflop 준비'} · ${rankText(b)}${b.state === 'going' || b.asks.length || b.bg.length ? ' · 세션도 그대로 둠' : ''}`));
       n.append(r);
     }
     if (later.length > SHOWN) n.append(el('div', 'bfmut', `그 밖에 ${later.length - SHOWN}개`));

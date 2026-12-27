@@ -116,6 +116,10 @@ export function boardInstructions(flow: Flow, name: string | null = null, folder
     // 명령어 쳐야하는 것들은 전부 다 복사할 수 있는 형태로" · "머지하거나 이런것들도
     // 기본적으로 cli 명령어를 주거나"): all the person does by hand, copyable.
     '- run: each command the person is to run themselves (one you hand over rather than run), and everything else they are to do by hand: a value to enter, a piece of text to put in or change. Each goes on its own, whole and exact, ready to copy: the first item says what it is and where it goes (the file, the screen, the field), the second is the text itself. A step the person would take on a web page (a merge, an approval, a re-run) goes here as the command that does it when there is one (for example gh pr merge with its number), with a command that checks it after. Leave it out when there is none.',
+    // J-141 (12-27, user 11:01 via planning: "Pr 머지를 기다리는데 말을 안해줘서
+    // 내가 알 수 없었어"): a wait for the person's own step was as quiet as one
+    // for a machine. Asked for in every such report, so that one left out shows.
+    '- "waits": in every report that ends with work of yours still running in the background (a watch, a command, an agent), whose step it waits for: ["person", "<what they are to do, in a few words of their language>", "<the id of your watch for it, as its start told you>"] for a step only the person of this board takes (their merge, their approval, a command or a screen of theirs), or ["machine", "<what it waits for>"] for all else: a deploy, a job, an agent, and a step someone else takes (another reviewer). When it waits for both, say the person\'s. For "person" Royal calls them (a sound, and the board comes to them) while the watch goes on; for "machine" it leaves them be. Put the step itself in run too. Name a step the same way each time while it is still to do, and so that it is told from the next one (a pull request by its number). With nothing running in the background leave it out, except for a step of theirs that is still to do though your watch for it is over (it gave up, or was stopped): then say "person" again.',
     // 12-25: the numbers the week is judged by (tally.ts). Kept narrow: a
     // question back may be the person's own mistake.
     '- "fixed": "<one line>": only when the person\'s last words corrected you: they said that something you said or did was wrong, or told you to do it another way than you did ("that is the wrong file", "not like that, do it this way"). Say in one short line, in the person\'s language, what was corrected. Leave it out for a new request, for a question, and for a question back such as "is that right?", even when looking into it showed you a mistake.',
@@ -131,7 +135,7 @@ export function boardInstructions(flow: Flow, name: string | null = null, folder
     // 12-24 (user: "vscode 여기서 일할때도 머지기다리면 watch 돌려놓고 있다가
     // 머지되면 이제 알아서 그 뒤에 확인할거하고 그 뒤에 플로우 알려주고"): a wait
     // is a watch that ends by itself, and the card shows what it sees.
-    'When the work has to wait for something (a merge, a deploy, a job, a step the person takes), wait with a watch, as Claude Code does, rather than asking the person to tell you: run a command in the background that checks the real condition every 20 to 60 seconds and ends the moment it holds, and when it ends go on at once (check what follows, then report). Have it print one short line each time it checks, in the person\'s language, saying what it saw: Royal shows the last one on the card. Give it a give-up time that fits the wait (hours for the person\'s merge, minutes for a deploy), and when it gives up, report what it saw. Its description says what ends it and when it gives up, in the person\'s language. Never wait for a process your own session started (one under your session\'s own processes, such as a helper a git command left): it ends only with the session.',
+    'When the work has to wait for something (a merge, a deploy, a job, a step the person takes), wait with a watch, as Claude Code does, rather than asking the person to tell you: run a command in the background that checks the real condition every 20 to 60 seconds and ends the moment it holds, and when it ends go on at once (check what follows, then report). Have it print one short line each time it checks, in the person\'s language, saying what it saw: Royal shows the last one on the card. Give it a give-up time that fits the wait (hours for the person\'s merge, minutes for a deploy), and when it gives up, report what it saw. Its description says what ends it and when it gives up, in the person\'s language. A watch for the person\'s step waits for that step alone and ends the moment it is done; what the machines do after it gets a watch of its own. Never wait for a process your own session started (one under your session\'s own processes, such as a helper a git command left): it ends only with the session.',
   ].join('\n');
 }
 
@@ -149,6 +153,10 @@ export interface Card {
   // whole: never cut or shortened (12-21 user: "내가 cli를 받아야하는데 풀로 글이
   // 다 안나오고 요약만 되니까 내가 cli를 받을 수 없는 현상이 나타나").
   run: [string, string][];
+  // Whose step the work waits for, as the session says it (J-141), and what
+  // that step is. null: it said nothing.
+  // watch: the background command that watches for it, by its id.
+  waits: { who: 'person' | 'machine'; what: string; watch: string | null } | null;
 }
 
 // fixed · undone: what the session marked (tally.ts), one line each.
@@ -187,7 +195,7 @@ export function readCard(text: string): Report {
           .map(([what, cmd]): [string, string] => [what, cmd.replace(/^\s*\n|\s+$/g, '')])
           .slice(0, 10)
       : [];
-  const o = (d ?? {}) as { analysis?: unknown; options?: unknown; lines?: unknown; run?: unknown; fixed?: unknown; undone?: unknown };
+  const o = (d ?? {}) as { analysis?: unknown; options?: unknown; lines?: unknown; run?: unknown; waits?: unknown; fixed?: unknown; undone?: unknown };
   const line = (v: unknown): string | null => (typeof v === 'string' && v.trim() ? v.trim().split('\n')[0]!.slice(0, 200) : null);
   const opts = Array.isArray(o.options) ? o.options.filter((x): x is unknown[] => Array.isArray(x) && typeof x[0] === 'string' && !!x[0].trim()).slice(0, 5) : [];
   const stageOf = (v: unknown): Stage | null => (typeof v === 'string' ? (STAGES.find((s) => s.toLowerCase() === v.trim().toLowerCase()) ?? null) : null);
@@ -197,8 +205,10 @@ export function readCard(text: string): Report {
     const st = stageOf(v);
     return st === 'Preflop' ? null : st;
   };
-  const card = { analysis: pairs(o.analysis), options: pairs(opts), back: opts.map((x) => backOf(x[2])), lines: pairs(o.lines), run: runs(o.run) };
-  return { card: card.analysis.length || card.options.length || card.lines.length || card.run.length ? card : null, words, fixed: line(o.fixed), undone: line(o.undone) };
+  const w = Array.isArray(o.waits) ? (o.waits as unknown[]) : [];
+  const waits: Card['waits'] = w[0] === 'person' || w[0] === 'machine' ? { who: w[0], what: line(w[1]) ?? '', watch: line(w[2]) } : null;
+  const card = { analysis: pairs(o.analysis), options: pairs(opts), back: opts.map((x) => backOf(x[2])), lines: pairs(o.lines), run: runs(o.run), waits };
+  return { card: card.analysis.length || card.options.length || card.lines.length || card.run.length || card.waits ? card : null, words, fixed: line(o.fixed), undone: line(o.undone) };
 }
 
 // The header a report begins with, "[Stage · Importance ...]" (the stage may

@@ -84,6 +84,10 @@ const STOP_WAIT = Number(process.env.ROYAL_STOP_WAIT_MS) || 10_000;
 // turn of its own.
 const TOOL_RUNS = 150;
 const SETTLE_WAIT = 1000;
+// How long after a reply the session may still start a turn of its own for work
+// that ended in the background (ownTurnDue): it does so at once as a rule, a
+// little later where the person's own hooks run first.
+const OWN_TURN = 5000;
 // How often a watch's last lines are read for the card (12-24; a check gives
 // a shorter time from the shell: ROYAL_TAIL_MS).
 const TAIL_EVERY = Number(process.env.ROYAL_TAIL_MS) || 3000;
@@ -210,6 +214,12 @@ export class AgentChat {
   // tells whoever asked that the turn is over.
   private held = false;
   private asideDone: ((ok: boolean) => void) | null = null;
+  // Background work ended: the session starts a turn of its own for it, at
+  // once or when the reply under way ends, unless that reply took it in. The
+  // time from which it is due (0: none is).
+  private dueFrom = 0;
+  // Whether the turn under way is one the session started itself.
+  private own = false;
   // The reply under way was told to finish the piece at hand (finishSoon).
   // toolNow: the tool the message goes in with; hadTasks: work ran in the
   // background during the reply.
@@ -345,6 +355,8 @@ export class AgentChat {
     const agent = this.agent!;
     const news = this.takeNews(msg.text, !!opening);
     this.busy = true;
+    this.own = false;
+    if (!this.ownTurnDue()) this.dueFrom = 0;
     this.hushed = false;
     this.turn = { from, boards: 0 };
     const at = new Date().toISOString();
@@ -421,6 +433,7 @@ export class AgentChat {
     const agent = this.agent;
     if (!p || !agent) return false;
     this.busy = true;
+    this.own = false;
     this.hushed = false;
     this.turn = { from: null, boards: 0 };
     return new Promise<boolean>((resolve) => {
@@ -466,7 +479,11 @@ export class AgentChat {
     const told = this.told;
     this.told = false;
     this.toolNow = null;
-    if (!told || this.hadTasks) return;
+    if (!told) return;
+    if (this.hadTasks) {
+      this.dueFrom = Date.now();
+      return;
+    }
     const timer = setTimeout(() => this.settleDone(), SETTLE_WAIT);
     timer.unref();
     this.settling = { timer, tell };
@@ -484,6 +501,23 @@ export class AgentChat {
   // Whether a reply that was told is only just over (settle).
   isSettling(): boolean {
     return !!this.settling;
+  }
+
+  // How long (ms) the session may still start a turn of its own for work that
+  // ended in the background: whatever else would run in the conversation then
+  // waits for it, or that turn would be taken for its own. 0: none is due.
+  ownTurnDue(): number {
+    return this.dueFrom ? Math.max(0, this.dueFrom + OWN_TURN - Date.now()) : 0;
+  }
+
+  // Whether the turn under way is one the session started itself.
+  isOwnTurn(): boolean {
+    return this.busy && this.own;
+  }
+
+  // Whether the conversation's process runs: with none, no turn comes by itself.
+  isRunning(): boolean {
+    return !!this.proc;
   }
 
   // The hold is over. swap: the session's process ends, and the next message
@@ -651,6 +685,8 @@ export class AgentChat {
           this.asideDone(ok);
           continue;
         }
+        // Work that ended before this reply did may bring a turn still.
+        if (ev.type === 'done' && this.proc === p && this.dueFrom) this.dueFrom = Date.now();
         // The stopped reply has ended: the process waits for the next message.
         if (ev.type === 'done' && this.stopping && this.proc === p) {
           clearTimeout(this.stopping);
@@ -668,6 +704,7 @@ export class AgentChat {
         }
         if (ev.type === 'tasks') {
           if (this.proc !== p) continue;
+          if (this.tasks.some((t) => !ev.tasks.some((x) => x.id === t.id))) this.dueFrom = Date.now();
           this.tasks = ev.tasks;
           if (ev.tasks.length) this.hadTasks = true;
           this.keepTails();
@@ -689,6 +726,7 @@ export class AgentChat {
           // is replying. After a stop, it is stopped as it starts.
           if (!this.busy && this.turned && this.proc === p) {
             this.busy = true;
+            this.own = true;
             if (this.settling) clearTimeout(this.settling.timer);
             if (this.hushed || this.settling) this.stopOwnTurn(p);
           }
@@ -711,18 +749,22 @@ export class AgentChat {
         if (ev.type === 'done' && this.proc === p) this.afterTurn();
       }
     });
-    p.on('exit', (code) => {
+    p.on('exit', (code, signal) => {
       if (this.proc !== p) return;
       const wasStopping = !!this.stopping;
       const aside = !!this.asideDone;
+      const cut = this.busy;
       this.end();
       if (aside) return; // whoever asked was told (end), and says how the board goes on
       if (wasStopping) return void this.stopped();
-      if (code && code !== 0) {
-        const ev: ChatEvent = { type: 'notice', text: `대화 프로세스가 끝났습니다(${code}). 다음 메시지에서 이어 갑니다.` };
-        this.record(ev);
-        this.emit(`${this.who.events}.event`, ev);
+      // A reply it cut short is over: a board that was not told would look as if
+      // it worked on, with nothing running (12-27).
+      if (cut) {
+        const done: ChatEvent = { type: 'done', ok: false, costUsd: null, error: 'gone' };
+        this.record(done);
+        this.emit(`${this.who.events}.event`, done);
       }
+      if (cut || code) this.notice({ type: 'notice', text: `대화 프로세스가 끝났습니다(${code ?? signal}). ${cut ? '하던 답은 끊겼습니다. ' : ''}다음 메시지에서 이어 갑니다.` });
       this.changed();
       this.drain();
     });
@@ -1053,6 +1095,8 @@ export class AgentChat {
     this.told = false;
     this.toolNow = null;
     this.hadTasks = false;
+    this.dueFrom = 0;
+    this.own = false;
     if (this.settling) clearTimeout(this.settling.timer);
     this.settling = null;
     // The background work ends with the process: the boards are told.

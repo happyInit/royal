@@ -638,6 +638,11 @@ button.ssot-total:hover { border-color: var(--muted); }
 .bpanes textarea.free { flex: 1; min-width: 0; resize: none; overflow-y: auto; font: inherit; line-height: 1.45; field-sizing: content; max-height: 220px; }
 .bpanes .pplus { flex: 0 0 auto; font-size: 15px; line-height: 1; padding: 4px 8px; border: 1px solid var(--line); }
 .bpanes .opt .imatt { margin: 0 0 6px; }
+/* What the person is to do themselves while the board watches for it (J-141):
+   blue, the person's hand on the lists too. */
+.bpanes .cs.hand { background: color-mix(in srgb, var(--accent) 10%, var(--panel)); }
+.bpanes .cs.hand .sl span::before { background: var(--accent); }
+.bpanes .cs.hand .handwhat { font-size: 14.5px; font-weight: 700; line-height: 1.4; overflow-wrap: anywhere; user-select: text; }
 /* A card in its place while its board has not come (blankFor): said only once
    it takes a while, or why it did not come. */
 .bpanes .pane.blank.coming > .cs { animation: comein .15s .4s both; }

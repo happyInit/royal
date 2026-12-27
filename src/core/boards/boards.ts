@@ -66,6 +66,13 @@ export interface Board {
   // person's turn. A watch's last lines too, when the agent says where it
   // writes them (12-24): what it sees now, on the screen only.
   bg: { what: string; kind: string; since: string | null; last: string | null; tail: string[] }[];
+  // What the person is to do themselves (a merge, a command of theirs), while
+  // the board waits for it (J-141): it is the person's then, although a watch
+  // runs. watched: that watch runs still, and the board goes on by itself once
+  // it is done; not after 멈춤, a restart, or a watch that gave up or died.
+  // Empty words: what the report's own list says (card.run). null: it waits
+  // for no such step.
+  hand: { what: string; watched: boolean } | null;
   // Whether its session is replying now (a turn under way, the person's or its own).
   replying: boolean;
   // Whether it read text other people wrote that Royal handed it (a Slack
@@ -136,7 +143,13 @@ type HandoffRow = { id: number; board_id: number; board_name: string | null; boa
 
 // Background work that ended with no turn after it (the session starts one at
 // once as a rule, J-93): after this long the board is the person's.
-const QUIET_AFTER_TASKS = 15_000;
+// (A check gives a shorter one from the shell: ROYAL_QUIET_MS.)
+const QUIET_AFTER_TASKS = Number(process.env.ROYAL_QUIET_MS) || 15_000;
+// The same once the session's process is gone: no turn comes by itself then.
+const GONE_AFTER = 500;
+// The kinds of background work that are a session's helpers, not a command of
+// its own (as the agent names them): none of them watches for the person.
+const AGENTS = /agent|teammate|workflow/;
 
 // The line Royal ends each message to a board's session with while the board
 // has no name (12-24, tell): the session names it in that reply (flow.ts).
@@ -250,6 +263,20 @@ type Row = { id: number; name: string | null; title: string; task: string; state
 // stage the option Called goes back to, when it goes back).
 type Said = { kind: 'task' } | { kind: 'raise' } | { kind: 'call'; back: Stage | null };
 
+// A step the person is to do themselves (J-141). what: their session's words
+// for it (empty: its own list says it, card.run); step: what tells it from
+// another (those words, or that list); tasks: the watch for it in the
+// background, or all the commands it is among when the session did not say
+// which. None: nothing watches for it.
+interface Hand {
+  what: string;
+  step: string;
+  tasks: string[];
+}
+// The same words but for how they are written (the gaps stay: 'PR 1, 2' is not 'PR 12').
+const plain = (s: string): string => s.normalize('NFC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+const watchEnded = (what: string): string => `지켜보기가 끝났습니다 · 하신 뒤 판에 알려 주세요${what ? ` · ${what}` : ''}`;
+
 export class Boards {
   private chats = new Map<number, AgentChat>();
   // The last report text of the reply under way, per board.
@@ -260,6 +287,13 @@ export class Boards {
   private kept = new Set<number>();
   // A board's background work ended with no turn after it yet (QUIET_AFTER_TASKS).
   private quiet = new Map<number, NodeJS.Timeout>();
+  // Boards put off (Check) whose session goes on by itself just now: they go
+  // back there when that turn is over, or come to the person (onChat).
+  private putOff = new Set<number>();
+  // The person's word each piece of a board's background work was started
+  // under, by its id; that of the work that ended last (ended), and that of the
+  // turn the session has started itself for it (now): see wordNow.
+  private works = new Map<number, { under: Map<string, Said>; ended: Said | null; now: Said | null }>();
   // A board's file changes under way: the tool's id to its name and what it
   // changes, kept until its result says whether it went through.
   private editing = new Map<number, Map<string, { tool: string; what: string }>>();
@@ -589,7 +623,7 @@ export class Boards {
     const t = this.takeover(id);
     if (t.held || t.next || t.fails >= FAILS_MAX || this.taking.has(id) || !this.setting(`board.${id}.session`)) return false;
     const c = this.chat(id);
-    if (c.isBusy() || c.inAside() || c.isSettling() || c.liveTasks().length || c.state().asks.length) return false;
+    if (c.isBusy() || c.inAside() || c.isSettling() || c.ownTurnDue() || c.liveTasks().length || c.state().asks.length) return false;
     const size = c.contextSize();
     // A session that has just taken the board over reads much again in its
     // first reply: it goes on past that report while under finishAt, so that
@@ -637,12 +671,16 @@ export class Boards {
 
   // A report waits for the person: a good place to hand the conversation on,
   // in the background. Not at Showdown, where a Call ends the board: there
-  // only when the person's Raise comes (raise).
+  // only when the person's Raise comes (raise). A turn the session may still
+  // start itself, for work that ended meanwhile, comes first (ownTurnDue): the
+  // note's turn would take it for its own, and its report would be lost.
   private afterReport(id: number): void {
     setImmediate(() => {
       const r = this.db.prepare('SELECT state, stage FROM boards WHERE id = ?').get(id) as unknown as { state: BoardState; stage: string | null } | undefined;
-      if (this.closing || r?.state !== 'mine' || r.stage === 'Showdown' || !this.long(id)) return;
-      void this.takeOver(id);
+      if (this.closing || r?.state !== 'mine' || r.stage === 'Showdown') return;
+      const due = this.chats.get(id)?.ownTurnDue() ?? 0;
+      if (due) setTimeout(() => this.afterReport(id), due).unref();
+      else if (this.long(id)) void this.takeOver(id);
     });
   }
 
@@ -886,6 +924,7 @@ export class Boards {
     const asks = b.asks;
     if (asks.some((a) => a.kind === 'permission')) return `waits for the person's approval (${asks.filter((a) => a.kind === 'permission').map((a) => a.tool).join(', ')})`;
     if (asks.length) return "waits for the person's answer to its question";
+    if (b.hand && b.state === 'mine') return `waits for the person to do a step themselves${b.hand.what ? `: ${b.hand.what}` : ''}${b.hand.watched ? ' (it watches for it, and goes on by itself once it is done)' : ''}`;
     return { going: 'working', mine: "waits for the person's answer to its report", later: 'put off by the person (Check)', done: 'ended: done', folded: 'ended: folded' }[b.state];
   }
 
@@ -907,7 +946,7 @@ export class Boards {
     if (!t && !images.length) throw new Error('empty message');
     const b = this.workable(id);
     this.record(id, 'raise', withPictures(t, images.length));
-    this.said.set(id, { kind: 'raise' });
+    this.nowSaid(id, { kind: 'raise' });
     this.kept.delete(id);
     this.setState(id, 'going');
     // At Showdown a long board is handed on only now that it goes on after all
@@ -945,7 +984,7 @@ export class Boards {
       back = b.card?.back?.[how.pick - 1] ?? null;
     }
     this.record(id, 'button', withPictures(said, images.length));
-    this.said.set(id, { kind: 'call', back });
+    this.nowSaid(id, { kind: 'call', back });
     this.kept.delete(id);
     if (b.stage === 'Showdown') this.end(id, 'done');
     else {
@@ -973,6 +1012,9 @@ export class Boards {
   stop(id: number): Board {
     const c = this.chats.get(id);
     if (this.taking.has(id)) return this.board(this.row(id));
+    // Its watch for the person's step ends too (J-141): the board stays theirs,
+    // and the step is still to do.
+    this.unwatched(id);
     c?.stop();
     if (c?.isStopping()) this.say(id, '멈추는 중');
     else if (this.row(id).state === 'going') {
@@ -1025,7 +1067,7 @@ export class Boards {
     for (const id of new Set(call)) {
       try {
         const r = this.row(id);
-        if (r.stage !== 'Showdown' || r.state !== 'mine') throw new Error('not waiting at Showdown');
+        if (r.stage !== 'Showdown' || r.state !== 'mine' || this.handKept(id) || this.chats.get(id)?.liveTasks().length) throw new Error('not waiting at Showdown');
         await this.press(id, 'call');
         done.ended.push(id);
       } catch (e) {
@@ -1084,6 +1126,8 @@ export class Boards {
     this.chats.delete(id);
     this.dropChatFile(id);
     this.editing.delete(id);
+    this.works.delete(id);
+    this.putOff.delete(id);
     this.db.prepare('DELETE FROM boards WHERE id = ?').run(id);
     this.db.prepare('DELETE FROM settings WHERE key LIKE ?').run(`board.${id}.%`);
     fs.rmSync(this.listOf(id), { force: true });
@@ -1164,6 +1208,7 @@ export class Boards {
       createdAt: r.created_at, updatedAt: r.updated_at, endedAt: r.ended_at, asks: this.chats.get(r.id)?.state().asks ?? [],
       card, words, raised: raised ?? null, note, pick: this.models.chatPick(`board.${r.id}`), archivedAt: r.archived_at,
       bg: (this.chats.get(r.id)?.liveTasks() ?? []).map((t) => ({ what: t.what, kind: t.kind, since: t.since === null ? null : new Date(t.since).toISOString(), last: t.tail?.at(-1) ?? null, tail: t.tail ?? [] })),
+      hand: r.state === 'mine' || r.state === 'later' ? this.handNow(r.id) : null,
       // The note for a new session (J-120) is no reply to the person.
       replying: !this.taking.has(r.id) && (this.chats.get(r.id)?.isBusy() ?? false),
       others:
@@ -1234,6 +1279,9 @@ export class Boards {
     c?.close();
     this.dropChatFile(id);
     this.editing.delete(id);
+    this.works.delete(id);
+    this.putOff.delete(id);
+    this.keepHand(id, null);
     this.say(id, state === 'done' ? '끝났습니다' : '접었습니다');
     this.changed(id);
     this.cleanSoon(id);
@@ -1300,13 +1348,14 @@ export class Boards {
   // taken as written. The stage moves only as the person's last word allows:
   // a reply to a Raise keeps it, at any stage; a reply to a Call moves it
   // forward, and back only to the earlier stage of the option Called (the card
-  // names it); the request's first reply sets it. A stage not taken is said
-  // once on the board's screen; the board's stage stays.
+  // names it); the request's first reply sets it. What the session does by
+  // itself goes on from the word its work was started under (wordNow). A stage
+  // not taken is said once on the board's screen; the board's stage stays.
   private takeHeader(id: number, h: { stage: Stage | null; importance: string | null }): void {
     const now = this.row(id).stage as Stage | null;
     let stage = h.stage;
     if (stage && now && stage !== now) {
-      const said = this.lastSaid(id);
+      const said = this.wordNow(id);
       const ahead = STAGES.indexOf(stage) > STAGES.indexOf(now);
       // Never back to Preflop (J-115, 12-24): a board is one piece of work.
       const toPreflop = stage === 'Preflop';
@@ -1325,29 +1374,126 @@ export class Boards {
 
   // The board's background work changed (J-93). When it has all ended and no
   // turn has started (the session starts one at once as a rule), the board is
-  // the person's after QUIET_AFTER_TASKS.
+  // the person's after QUIET_AFTER_TASKS. One that waits for their step (J-141)
+  // is theirs already: they are told that nothing watches for it any more, or
+  // they would do it and wait for a board that does not go on (at once when
+  // the session's process is gone, as no turn comes then).
   private onTasks(id: number, tasks: BgTask[]): void {
     this.calm(id);
-    if (!tasks.length && this.row(id).state === 'going' && !this.chats.get(id)?.isBusy()) {
-      const t = setTimeout(() => {
-        this.quiet.delete(id);
-        const r = this.db.prepare('SELECT state FROM boards WHERE id = ?').get(id) as unknown as { state: BoardState } | undefined;
-        const c = this.chats.get(id);
-        if (r?.state !== 'going' || c?.isBusy() || c?.liveTasks().length) return;
-        this.setState(id, 'mine');
-        this.say(id, '뒤에서 하던 일이 끝났습니다 · 답을 기다립니다');
-        this.afterReport(id);
-      }, QUIET_AFTER_TASKS);
+    this.workWords(id, tasks);
+    const c = this.chats.get(id);
+    const going = this.row(id).state === 'going';
+    if (!c?.isBusy() && (going ? !tasks.length : this.watchOver(id, tasks))) {
+      const t = setTimeout(
+        () => {
+          this.quiet.delete(id);
+          const r = this.db.prepare('SELECT state FROM boards WHERE id = ?').get(id) as unknown as { state: BoardState } | undefined;
+          const live = this.chats.get(id)?.liveTasks() ?? [];
+          if (!r || this.closing || this.chats.get(id)?.isBusy()) return;
+          if (r.state === 'going' && !live.length) {
+            this.setState(id, 'mine');
+            this.say(id, '뒤에서 하던 일이 끝났습니다 · 답을 기다립니다');
+          } else if ((r.state === 'mine' || r.state === 'later') && this.watchOver(id, live)) {
+            this.say(id, watchEnded(this.unwatched(id)));
+            this.changed(id);
+          } else return;
+          this.afterReport(id);
+        },
+        going || c?.isRunning() ? QUIET_AFTER_TASKS : GONE_AFTER,
+      );
       t.unref();
       this.quiet.set(id, t);
     }
     this.changed(id);
   }
 
+  // What the board waits for the person to do themselves (J-141), kept under it
+  // so that neither 멈춤 nor a restart loses it (Hand).
+  private handKept(id: number): Hand | null {
+    try {
+      const h = JSON.parse(this.setting(`board.${id}.hand`) ?? 'null') as Partial<Hand> | null;
+      return h && typeof h.what === 'string' && Array.isArray(h.tasks) ? { what: h.what, step: h.step ?? h.what, tasks: h.tasks } : null;
+    } catch {
+      return null; // unreadable: as if none were kept
+    }
+  }
+
+  private keepHand(id: number, h: Hand | null): void {
+    if (h) this.db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value').run(`board.${id}.hand`, JSON.stringify(h));
+    else this.db.prepare('DELETE FROM settings WHERE key = ?').run(`board.${id}.hand`);
+  }
+
+  // Nothing watches for the person's step any more; what it is.
+  private unwatched(id: number): string {
+    const h = this.handKept(id);
+    if (h?.tasks.length) this.keepHand(id, { ...h, tasks: [] });
+    return h?.what ?? '';
+  }
+
+  // Whether the watch for the person's step has ended, or may have (one of the
+  // commands it is among): what it saw, the session's next report says.
+  private watchOver(id: number, live: BgTask[]): boolean {
+    return !!this.handKept(id)?.tasks.some((t) => !live.some((x) => x.id === t));
+  }
+
+  // What a reply that is over waits for the person to do themselves (J-141), as
+  // its report says it. One that does not say: what was said before, while its
+  // watch still runs (a Raise answered while the step is still to do); else,
+  // with a command running, its own list of what the person does by hand. An
+  // agent waits for no one. null: it waits for no such step.
+  private handOf(id: number, text: string, left: BgTask[]): Hand | null {
+    const had = this.handKept(id);
+    const card = text ? readCard(text).card : null;
+    const commands = left.filter((t) => !AGENTS.test(t.kind)).map((t) => t.id);
+    const list = card?.run.map(([, cmd]) => cmd).join('\n') ?? '';
+    const w = card?.waits;
+    const named = left.filter((t) => w?.watch?.includes(t.id)).map((t) => t.id);
+    const h: Hand | null =
+      w ? (w.who === 'person' ? { what: w.what, step: w.what || list, tasks: named.length ? named : commands } : null)
+      : had?.tasks.length && !this.watchOver(id, left) ? had
+      : list && commands.length ? { what: '', step: list, tasks: commands }
+      : null;
+    this.keepHand(id, h);
+    return h;
+  }
+
+  // The same for its card, now.
+  private handNow(id: number): Board['hand'] {
+    const h = this.handKept(id);
+    return h && { what: h.what, watched: h.tasks.length > 0 && (this.quiet.has(id) || !this.watchOver(id, this.chats.get(id)?.liveTasks() ?? [])) };
+  }
+
   private calm(id: number): void {
     const t = this.quiet.get(id);
     if (t) clearTimeout(t);
     this.quiet.delete(id);
+  }
+
+  // The person's word: what the session does from now on is of it.
+  private nowSaid(id: number, said: Said): void {
+    this.said.set(id, said);
+    const w = this.works.get(id);
+    if (w) w.ended = null;
+  }
+
+  // The word each piece of background work goes by (works): what started it.
+  private workWords(id: number, tasks: BgTask[]): void {
+    let w = this.works.get(id);
+    if (!w) this.works.set(id, (w = { under: new Map(), ended: null, now: null }));
+    for (const [t, said] of [...w.under]) {
+      if (tasks.some((x) => x.id === t)) continue;
+      w.under.delete(t);
+      w.ended = said;
+    }
+    for (const t of tasks) if (!w.under.has(t.id)) w.under.set(t.id, this.wordNow(id));
+  }
+
+  // The person's word the turn under way answers. One the session started
+  // itself goes on from the word its work was started under: a watch left by a
+  // Call reports for that Call, although a Raise was asked and answered
+  // meanwhile (J-141).
+  private wordNow(id: number): Said {
+    return this.works.get(id)?.now ?? this.lastSaid(id);
   }
 
   // What the person last sent the board: kept in this run of the app, else
@@ -1393,13 +1539,18 @@ export class Boards {
         return;
       }
       // A turn the session started itself, its background work having ended
-      // (J-93): the board is working again. One stopped as it starts (after
-      // 멈춤) leaves the board as it is.
+      // (J-93): the board is working again, one put off (Check) too while the
+      // turn lasts (below). One stopped as it starts (after 멈춤) leaves the
+      // board as it is.
       if (ev.type === 'started') {
         this.calm(id);
         this.tookOver(id);
         const c = this.chats.get(id);
-        if (c?.isBusy() && !c.isStopping() && this.row(id).state === 'mine') {
+        const w = this.works.get(id);
+        if (w) w.now = c?.isOwnTurn() ? w.ended : null;
+        const { state } = this.row(id);
+        if (c?.isBusy() && !c.isStopping() && (state === 'mine' || state === 'later')) {
+          if (state === 'later') this.putOff.add(id);
           this.setState(id, 'going');
           this.say(id, '뒤에서 하던 일이 끝나 이어서 일하는 중');
         }
@@ -1414,11 +1565,19 @@ export class Boards {
         const text = this.lastText.get(id);
         this.lastText.delete(id);
         this.kept.delete(id);
+        const w = this.works.get(id);
+        if (w) w.now = null;
+        const off = this.putOff.delete(id);
         const r = this.row(id);
-        if (ev.error === 'stopped') {
+        if (ev.error === 'stopped' || ev.error === 'gone') {
+          // Its process gone, what it left in the background is too.
+          if (ev.error === 'gone') {
+            this.calm(id);
+            this.unwatched(id);
+          }
           if (r.state === 'going') {
             this.setState(id, 'mine');
-            this.say(id, '멈췄습니다 · 답을 기다립니다');
+            this.say(id, ev.error === 'gone' ? '세션이 끝나 답이 끊겼습니다 · 다시 보내면 이어 갑니다' : '멈췄습니다 · 답을 기다립니다');
           }
         } else {
           if (text) {
@@ -1429,14 +1588,24 @@ export class Boards {
           // The reply is over: the board waits for the person's button, unless
           // its session has work running in the background (J-93, 12-22 user:
           // "이건 사실 아직 나한테 턴이 안온거잖아?"): it goes on by itself when
-          // that work ends.
+          // that work ends. Not when that work waits for a step of the person's
+          // own (J-141): the board is theirs then, and goes on by itself all
+          // the same once they have done it. One put off (Check) goes back
+          // there while the step it waited for is still to do (an agent of its
+          // session's ended, or the watch gave up); done, or with another step
+          // to do, it comes to them.
           const left = this.chats.get(id)?.liveTasks() ?? [];
-          if (r.state === 'going' && left.length) this.say(id, `뒤에서 일하는 중 · ${left.map((t) => t.what || '이름 없는 일').join(' · ')}`);
-          else if (r.state === 'going') {
+          const had = this.handKept(id);
+          const hand = this.handOf(id, text ?? '', left);
+          const same = !had || (!!hand && plain(hand.step) === plain(had.step));
+          if (r.state === 'going' && off && same) {
+            this.setState(id, 'later');
+            if (hand && !hand.tasks.length) this.say(id, watchEnded(hand.what));
+          } else if (r.state === 'going' && (hand || !left.length)) {
             this.setState(id, 'mine');
-            this.say(id, `${r.stage ? `${r.stage} 보고` : '보고'} · 답을 기다립니다`);
+            this.say(id, hand ? `할 일을 기다립니다${hand.what ? ` · ${hand.what}` : ''}` : `${r.stage ? `${r.stage} 보고` : '보고'} · 답을 기다립니다`);
             this.afterReport(id);
-          }
+          } else if (r.state === 'going') this.say(id, `뒤에서 일하는 중 · ${left.map((t) => t.what || '이름 없는 일').join(' · ')}`);
         }
       }
       this.send('board.event', { id, ev });

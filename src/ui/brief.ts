@@ -61,17 +61,20 @@ export async function loadNews(force = false): Promise<void> {
 }
 
 // Where to begin, by fixed rules: sign-ins first, then the boards waiting
-// for an answer (approvals and questions before decisions), the longest wait first.
+// for an answer (approvals and questions, then the person's own steps, before
+// decisions), the longest wait first.
 function advice(): string {
   const out = logins().filter((l) => l.state === 'out');
   const mine = waiting();
   const hand = mine.filter((b) => b.asks.length);
-  const decide = mine.filter((b) => !b.asks.length);
+  const todo = mine.filter((b) => !b.asks.length && b.hand);
+  const decide = mine.filter((b) => !b.asks.length && !b.hand);
   const going = boardList().filter((b) => b.state === 'going' && !b.asks.length);
   const parts: string[] = [];
   if (out.length) parts.push(`로그인부터 하세요(${out.map((l) => l.name).join(' · ')}).`);
   if (hand.length) parts.push(`허락이나 답을 기다리는 판 ${hand.length}건이 먼저입니다('${calledBy(hand[0]!)}').`);
-  if (decide.length) parts.push(`${hand.length ? '그다음 ' : ''}결정을 기다리는 판 ${decide.length}건을 오래된 것부터 보세요('${calledBy(decide[0]!)}', ${ago(decide[0]!.updatedAt)} 기다림).`);
+  if (todo.length) parts.push(`${hand.length ? '그다음 ' : ''}내가 할 일을 기다리는 판 ${todo.length}건을 보세요('${calledBy(todo[0]!)}'${todo[0]!.hand!.what ? `: ${todo[0]!.hand!.what}` : ''}).`);
+  if (decide.length) parts.push(`${hand.length || todo.length ? '그다음 ' : ''}결정을 기다리는 판 ${decide.length}건을 오래된 것부터 보세요('${calledBy(decide[0]!)}', ${ago(decide[0]!.updatedAt)} 기다림).`);
   if (!mine.length) parts.push(going.length ? `지금 내 차례인 판은 없습니다. 진행 중인 판 ${going.length}건은 답이 필요해지면 알려 드립니다.` : '지금 내 차례인 판이 없습니다. 새 일은 ＋ 새 작업으로 시작하세요.');
   return parts.join(' ');
 }

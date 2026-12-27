@@ -50,7 +50,8 @@ export function applyEvent(items: Item[], ev: ChatEvent): void {
     case 'done':
       if (last?.kind === 'text' && last.live) last.live = false;
       // A stopped reply is said by its own note (멈췄습니다 …).
-      if (!ev.ok && ev.error !== 'stopped') items.push({ kind: 'notice', text: `답이 끝나지 못했습니다(${ev.error ?? '오류'}).` });
+      // A stop, and a process that ended, each have a line of their own.
+      if (!ev.ok && ev.error !== 'stopped' && ev.error !== 'gone') items.push({ kind: 'notice', text: `답이 끝나지 못했습니다(${ev.error ?? '오류'}).` });
       return;
     case 'notice':
       items.push({ kind: 'notice', text: ev.text });

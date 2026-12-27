@@ -52,6 +52,8 @@ interface CardUi {
   more: boolean;
   prompt: boolean;
   result: string;
+  // The board went on by itself while the person was writing: their box stays (took).
+  keep: boolean;
 }
 
 let boards: Board[] = [];
@@ -78,6 +80,8 @@ const open = new Map<number, { view: BoardView; items: Item[] }>();
 // left its place empty with no word, and a press on its row looked like a
 // press that did nothing.
 const missed = new Map<number, string>();
+// Boards the person has just sent a word: they go on by that, not by themselves (took).
+const sent = new Set<number>();
 const uis = new Map<number, CardUi>();
 const unfolded = new Set<string>();
 let termId: number | null = null;
@@ -92,7 +96,7 @@ let late = false;
 
 const uiOf = (id: number): CardUi => {
   let u = uis.get(id);
-  if (!u) uis.set(id, (u = { pick: '1', own: '', pics: [], ask: '', archive: false, note: '', more: false, prompt: false, result: '' }));
+  if (!u) uis.set(id, (u = { pick: '1', own: '', pics: [], ask: '', archive: false, note: '', more: false, prompt: false, result: '', keep: false }));
   return u;
 };
 const openIds = (): number[] => cols.flat();
@@ -316,18 +320,22 @@ async function loadList(): Promise<void> {
   }
 }
 
-// The boards that waited for the person at the last look; none before the
-// first, so opening the app rings nothing.
-let waitedBefore: Set<number> | null = null;
+// The boards that waited for the person at the last look, and whether nothing
+// watched for the step one waited for; none before the first, so opening the
+// app rings nothing.
+let waitedBefore: Map<number, boolean> | null = null;
 
 // A board that came to the person since the last look makes the 내 차례 sound
 // (sound.ts): it finished and waits for a decision, or it asks a question or an
-// approval. Not for the card the person is looking at: the window in front and
-// that card chosen, open and on the screen.
+// approval. So does one whose watch for their step is over with nothing come of
+// it: they were told that it goes on by itself (J-141), and it does not. Not for
+// the card the person is looking at: the window in front and that card chosen,
+// open and on the screen.
 function turns(): void {
-  const now = new Set(boards.filter(waits).map((b) => b.id));
+  const now = new Map(boards.filter(waits).map((b) => [b.id, !!b.hand && !b.hand.watched]));
   const seen = (id: number): boolean => document.hasFocus() && isOpen(id) && focusId === id && !mini.has(id) && onScreen(id);
-  if (waitedBefore && [...now].some((id) => !waitedBefore!.has(id) && !seen(id))) ding();
+  const before = waitedBefore;
+  if (before && [...now].some(([id, alone]) => (!before.has(id) || (alone && !before.get(id))) && !seen(id))) ding();
   waitedBefore = now;
 }
 
@@ -362,10 +370,26 @@ async function loadView(id: number): Promise<void> {
 function took(id: number, view: BoardView): void {
   if (!isOpen(id)) return;
   const had = open.get(id);
+  const u = uiOf(id);
+  if (view.state !== 'going') u.keep = false;
+  else if (had && had.view.state !== 'going') {
+    // It went on by itself while the person was choosing (J-141): the choice
+    // goes back to the recommended option, and the box they write in stays
+    // with their words. Taken away under them, what they typed next went to
+    // the page, where a digit presses a button.
+    u.pick = '1';
+    u.keep = !sent.has(id) && (!!u.own.trim() || u.pics.length > 0 || writingIn(id));
+  }
   // The conversation drawn so far stays when the core's copy is not newer.
   const items = view.log.length ? itemsFromLog(view.log) : had && had.items.length ? had.items : fromRecords(view);
   open.set(id, { view, items });
   missed.delete(id);
+}
+
+// Whether the person is in a card's box for their own words.
+function writingIn(id: number): boolean {
+  const a = document.activeElement;
+  return a instanceof HTMLTextAreaElement && a.classList.contains('free') && a.dataset.id === String(id);
 }
 
 // After a restart the conversation is gone (it stays on this computer only
@@ -397,6 +421,7 @@ export function label(b: Board): { text: string; cls: string; dot: string } {
   if (b.asks.length) return { text: '사람 차례', cls: 'l-run', dot: 'd-blue' };
   switch (b.state) {
     case 'mine':
+      if (b.hand) return { text: '할 일 기다림', cls: 'l-run', dot: 'd-blue' };
       return { text: '결정 기다림', cls: 'l-decide', dot: 'd-amber' };
     case 'going':
       return { text: '진행 중', cls: 'l-other', dot: '' };
@@ -410,6 +435,11 @@ export function label(b: Board): { text: string; cls: string; dot: string } {
 }
 
 export const waits = (b: Board): boolean => b.asks.length > 0 || b.state === 'mine';
+// Whether what it waits for is the person's own hand (an answer to a question,
+// a step of theirs, J-141), not a decision: blue on the lists, not amber.
+export const byHand = (b: Board): boolean => b.asks.length > 0 || (b.state === 'mine' && !!b.hand);
+// Whether the watch for the person's step is all that runs in the background.
+const onlyWatch = (b: Board): boolean => !!b.hand?.watched && b.bg.length === 1;
 // A bundle's meaning starts with its short name ('가벼운 일: …'); the chip shows that, the whole meaning on hover.
 const short = (meaning: string | null): string => {
   if (!meaning) return '';
@@ -482,7 +512,7 @@ function group(box: HTMLElement, key: string, name: string, list: Board[], alway
   head.append(el('span', undefined, `${name} ${list.length}${always ? '' : unfolded.has(key) ? ' ▾' : ' ▸'}`));
   if (always) {
     const c = el('span', 'cnt');
-    const decide = list.filter((b) => !b.asks.length).length;
+    const decide = list.filter((b) => !byHand(b)).length;
     const hand = list.length - decide;
     if (decide) c.append(el('span', 'dot d-amber'), `결정 ${decide}`);
     if (hand) c.append(el('span', 'dot d-blue'), `사람 차례 ${hand}`);
@@ -676,8 +706,8 @@ function section(cls: string, title: string, ...body: (HTMLElement | string)[]):
 // Its bar, in the card's place and as wide, one line high; the cards under it
 // in the column come up. It says what the board is doing:
 // 처리 중… while its session works, 내 차례 when the board waits for the
-// person (amber for a decision, blue for an approval or a question, as the
-// lists colour them), else the state's name. It never opens by itself (the
+// person (amber for a decision, blue for their own hand, as the lists colour
+// them), else the state's name. It never opens by itself (the
 // person may be busy in another card); pressed, it opens in its place.
 function stripEl(b: Board): HTMLElement {
   const l = label(b);
@@ -712,9 +742,10 @@ function stripEl(b: Board): HTMLElement {
 function bgEl(b: Board): HTMLElement[] {
   if (!b.bg.length) return [];
   const box = el('div', 'bgwork');
-  box.title = '이 일이 끝나면 판이 스스로 이어서 일합니다. 그때까지는 내 차례가 아닙니다. 멈춤을 누르면 이 일까지 모두 멈춥니다.';
+  const watch = onlyWatch(b);
+  box.title = watch ? '이 판이 뒤에서 지켜보고 있습니다. 하시면 알아채고 스스로 이어서 일합니다. 멈춤을 누르면 지켜보기를 멈춥니다.' : `이 일이 끝나면 판이 스스로 이어서 일합니다. ${b.hand ? '' : '그때까지는 내 차례가 아닙니다. '}멈춤을 누르면 이 일까지 모두 멈춥니다.`;
   const minutes = (since: string): number => Math.max(0, Math.floor((Date.now() - Date.parse(since)) / 60_000));
-  box.append(`뒤에서 일하는 중: ${b.bg.map((t) => `${t.what || (t.kind === 'local_agent' ? '하위 에이전트' : '이름 없는 일')}${t.since ? `(${clock(t.since)}부터 · ${minutes(t.since)}분째)` : ''}`).join(' · ')}`);
+  box.append(`${watch ? '지켜보는 중' : '뒤에서 일하는 중'}: ${b.bg.map((t) => `${t.what || (t.kind === 'local_agent' ? '하위 에이전트' : '이름 없는 일')}${t.since ? `(${clock(t.since)}부터 · ${minutes(t.since)}분째)` : ''}`).join(' · ')}`);
   b.bg.forEach((t, i) => {
     if (!t.last) return;
     const key = `${b.id}:${i}:${t.what}`;
@@ -757,7 +788,7 @@ function overEl(b: Board): HTMLElement | null {
     const back = el('button', 'x', '앞 세션으로');
     back.dataset.act = 'back';
     back.title = '이 판을 앞 세션이 다시 맡습니다. 그 사이 오간 말과 보고를 함께 넘깁니다. 그 뒤로는 이 판을 새 세션에 넘기지 않습니다.';
-    back.disabled = b.state === 'going' || b.asks.length > 0;
+    back.disabled = b.state === 'going' || b.asks.length > 0 || b.bg.length > 0;
     back.onclick = (e) => {
       e.stopPropagation();
       void call('boards.back', { id: b.id })
@@ -830,7 +861,7 @@ function cleanedText(c: Cleaned): string[] {
 }
 
 // What the strip shows, for its colours (style.css .pane.mini[data-min]).
-const minKind = (b: Board): string => (waits(b) ? (b.asks.length ? 'ask' : 'turn') : b.state === 'going' ? 'busy' : 'rest');
+const minKind = (b: Board): string => (waits(b) ? (byHand(b) ? 'ask' : 'turn') : b.state === 'going' ? 'busy' : 'rest');
 
 // The head's 줄이기, on a card whose board has not ended.
 // The ⋯ menu of a narrow card: its rows press the buttons it folds. Under the
@@ -995,11 +1026,12 @@ function cardEl(b: Board, items: Item[]): HTMLElement {
   // ■ before the word (J-94): it stops the work behind too, the costliest press
   // here. By the state it ends, so the title line keeps its buttons.
   // Not while the session only writes its note for a new one (J-120): nothing of the board's work runs.
-  const stop = going && b.takeover.now !== 'writing' ? el('button', 'x stopb') : null;
+  // By a board that waits for the person's step too, while it watches for it (J-141).
+  const stop = (going || (!ended && b.bg.length > 0)) && b.takeover.now !== 'writing' ? el('button', 'x stopb') : null;
   if (stop) {
     stop.append(icon('stop'), '멈춤');
     stop.dataset.act = 'stop';
-    stop.title = '도는 답과 뒤에서 도는 일을 모두 멈춥니다(판은 그대로, 다음 단추에서 같은 대화를 이어 감)';
+    stop.title = going ? '도는 답과 뒤에서 도는 일을 모두 멈춥니다(판은 그대로, 다음 단추에서 같은 대화를 이어 감)' : `${onlyWatch(b) ? '지켜보기를' : '뒤에서 도는 일을 모두'} 멈춥니다. 판은 그대로 있${b.hand ? `고, 하신 뒤에 ${b.stage === 'Showdown' ? 'Raise' : 'Call'}로 알려 주시면 이어 갑니다` : '습니다'}`;
     stop.onclick = () => void stopBoard(b.id);
   }
   w.append(state, ...(stop ? [stop] : []), stageWord(b), rank, el('span', 'mono', who(b)), mc);
@@ -1128,6 +1160,21 @@ function cardEl(b: Board, items: Item[]): HTMLElement {
     pane.append(section('ana', `지금 · ${who(b)}`, ...body, ...bgEl(b), ...(waitingOnly ? [] : [workingEl()])));
   }
 
+  // What the person is to do themselves, and that the board sees it done and
+  // goes on by itself (J-141, 12-27 user: "Pr 머지를 기다리는데 말을 안해줘서 내가
+  // 알 수 없었어"); under it the watch, as while it works.
+  if (b.hand && !ended && !going)
+    pane.append(
+      section(
+        'hand',
+        `내가 할 일 · ${who(b)}`,
+        el('div', 'handwhat', b.hand.what || (b.card?.run.length ? "아래 '손으로 할 것'에 있습니다" : '보고에 적혀 있습니다')),
+        // A Call at Showdown ends the board: the session would not be told there.
+        el('div', 'muted', b.hand.watched ? '하시면 판이 알아채고 스스로 이어 갑니다. Call을 누르지 않아도 됩니다.' : b.stage === 'Showdown' ? "지금은 지켜보지 않습니다. 하신 뒤 Raise로 '했습니다'라고 알려 주세요. 여기서 Call은 판을 끝냅니다." : '지금은 지켜보지 않습니다. 하신 뒤 Call을 누르세요.'),
+        ...bgEl(b),
+      ),
+    );
+
   // The analysis from the last report's card (its first rows), or the
   // report's words when it had no card, folded. 더 보기 opens what the agent
   // wrote, whole, not the rest of the summary (J-75 3, 12-21 user: "더 보기는
@@ -1214,16 +1261,20 @@ function cardEl(b: Board, items: Item[]): HTMLElement {
   // The session waits for the person's hand: an approval or its own question.
   if (b.asks.length) pane.append(section('rec', `사람 차례 · ${who(b)}`, ...b.asks.map((a) => askEl(a, (id, allow, ans) => void answer(b.id, id, allow, ans), `'${calledBy(b)}' 판이`, `bd${b.id}`))));
 
-  // The options to choose from, the recommended first, and the person's own words.
+  // The options to choose from, the recommended first, and the person's own
+  // words: those alone while the board has gone on by itself under them (took).
   if (!ended && !going && !b.asks.length) pane.append(optionsEl(b, u));
+  else if (going && u.keep) pane.append(optionsEl(b, u, true));
 
   // The buttons, and what the person is asked for Check and Fold.
   if (!ended) pane.append(footEl(b, u, going));
   return pane;
 }
 
-function optionsEl(b: Board, u: CardUi): HTMLElement {
-  const opts = b.card?.options ?? [];
+// working: the board works, so there is nothing to choose, and what the person
+// writes waits for their next turn.
+function optionsEl(b: Board, u: CardUi, working = false): HTMLElement {
+  const opts = working ? [] : (b.card?.options ?? []);
   const s = section('rec', opts.length ? `추천 · ${who(b)}` : '직접 입력');
   const radios: HTMLInputElement[] = [];
   const pickRow = (value: string, on: boolean, body: HTMLElement): HTMLLabelElement => {
@@ -1339,16 +1390,17 @@ function optionsEl(b: Board, u: CardUi): HTMLElement {
     if (e.isComposing || e.metaKey || e.ctrlKey || e.altKey) return;
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
-      void raise(b);
+      if (!working) void raise(b);
       return;
     }
-    const act = EMPTY_BOX_ACT[e.key];
+    const act = working ? undefined : EMPTY_BOX_ACT[e.key];
     if (act && !free.value.trim() && !u.pics.length) {
       e.preventDefault();
       pressOn(b.id, act);
     }
   };
   s.append(own);
+  if (working) s.append(el('div', 'muted', '판이 스스로 이어서 일하는 중이라 지금은 보내지 않습니다. 쓰신 글은 그대로 있고, 다음 내 차례에 보낼 수 있습니다.'));
   return s;
 }
 
@@ -1424,7 +1476,7 @@ function baseKey(id: number, o: { view: BoardView; items: Item[] }): string {
   const last = o.items[o.items.length - 1];
   return JSON.stringify([o.view, pickLabel(o.view.pick), o.items.length, last && last.kind === 'text' ? last.text.length : 0, termId === id, missed.get(id) ?? null]);
 }
-const uiKey = (u: CardUi): string => JSON.stringify([u.pick, u.ask, u.archive, u.more, u.prompt, u.result, u.pics.length]);
+const uiKey = (u: CardUi): string => JSON.stringify([u.pick, u.ask, u.archive, u.more, u.prompt, u.result, u.pics.length, u.keep]);
 // A card's own screen state: its UI, and the background lines opened to their last lines (bgEl).
 const cardUi = (id: number): string => uiKey(uiOf(id)) + JSON.stringify([...tailOpen].filter((k) => k.startsWith(`${id}:`)));
 
@@ -1687,6 +1739,15 @@ async function refresh(id: number): Promise<void> {
   changed();
 }
 
+// A word that did not go: what the person wrote stays, in its box too when the
+// board has just gone on by itself (took).
+function notSent(b: Board, e: unknown): void {
+  const u = uiOf(b.id);
+  sent.delete(b.id);
+  u.keep = !!u.own.trim() || u.pics.length > 0;
+  toast('판', errText(e) === 'the board is working' ? '판이 방금 이어서 일하기 시작해 보내지 않았습니다. 다음 내 차례에 보내 주세요.' : errText(e), 'red');
+}
+
 async function callBoard(b: Board): Promise<void> {
   const u = uiOf(b.id);
   const opts = b.card?.options ?? [];
@@ -1698,6 +1759,7 @@ async function callBoard(b: Board): Promise<void> {
     return;
   }
   const pick: number | 'own' | undefined = own ? (u.own.trim() ? 'own' : undefined) : Number(u.pick);
+  sent.add(b.id);
   try {
     const images = pick === 'own' ? u.pics.map(({ mediaType, data }) => ({ mediaType, data })) : undefined;
     const next = callTo(b, u);
@@ -1710,9 +1772,10 @@ async function callBoard(b: Board): Promise<void> {
     u.pick = '1';
     cardNodes.delete(b.id); // the box is emptied by drawing the card again
   } catch (e) {
-    toast('판', errText(e), 'red');
+    notSent(b, e);
   }
   await refresh(b.id);
+  sent.delete(b.id);
 }
 
 async function raise(b: Board): Promise<void> {
@@ -1726,6 +1789,7 @@ async function raise(b: Board): Promise<void> {
     document.querySelector<HTMLInputElement>(`#board-main .pane[data-id="${b.id}"] .free`)?.focus();
     return;
   }
+  sent.add(b.id);
   try {
     await call('boards.raise', { id: b.id, text, images: u.pics.map(({ mediaType, data }) => ({ mediaType, data })) });
     u.own = '';
@@ -1734,9 +1798,10 @@ async function raise(b: Board): Promise<void> {
     cardNodes.delete(b.id); // the box is emptied by drawing the card again
     u.result = `${b.stage ?? '이 단계'}에 머뭅니다. 맡은 세션이 적은 말을 더해 다시 내는 중입니다.`;
   } catch (e) {
-    toast('판', errText(e), 'red');
+    notSent(b, e);
   }
   await refresh(b.id);
+  sent.delete(b.id);
 }
 
 function askFor(id: number, what: CardUi['ask']): void {

@@ -1177,6 +1177,76 @@ function createWindow(): void {
           await click(`${place} [data-act="again"]`);
           const blankBack = await until(`!!document.querySelector('${P(bs)} .foot [data-act="call"]')`, 5_000);
           console.log(`smoke: a card whose board does not come says why in its place, the others stay, and 다시 열기 opens it once it can=${blankUp && !!blank.title && /^까닭: ./.test(blank.why) && blank.beside && blank.seen === '1' && blankBack}: ${JSON.stringify(blank)}`);
+          // A wait for the person's own step (J-141, 12-27 user: "Pr 머지를 기다리는데 말을
+          // 안해줘서 내가 알 수 없었어"): the board comes to them with one sound, blue on
+          // the list, says what they are to do and that it goes on by itself, its watch
+          // under it and its buttons live; done, it goes on, and reports with a sound.
+          await wait(4200);
+          await run('(() => { window.__notes = 0; document.hasFocus = () => false; return true; })()');
+          const bh = ((await core.call('boards.open', { task: 'BOARD BGWATCH 9 FOR-PERSON WITH-RUN' })) as { id: number }).id;
+          const handUp = await until(`/^할 일 기다림/.test(document.querySelector('${P(bh)} .lbl')?.textContent ?? '') && /지금: \\d+번째 확인/.test(document.querySelector('${P(bh)} .cs.hand .bglast')?.textContent ?? '')`, 15_000);
+          await run(`document.querySelector('${P(bh)}').scrollIntoView({ inline: 'nearest', block: 'nearest' }); true`);
+          await wait(600);
+          const handCard = JSON.parse(String(await run(`(() => { const c = document.querySelector('${P(bh)}'); const r = document.getElementById('board-${bh}'); return JSON.stringify({ what: c.querySelector('.cs.hand .handwhat').textContent, says: c.querySelector('.cs.hand .muted').textContent, line: c.querySelector('.cs.hand .bgwork').firstChild.textContent, list: r?.closest('#boards-side') ? r.querySelector('.m').textContent + ' ' + !!r.querySelector('.dot.d-blue') : '', head: document.querySelector('#boards-side .gl[data-key="mine"] .cnt')?.textContent ?? '', run: c.querySelector('.runcmd')?.textContent ?? '', live: ['call', 'raise', 'check', 'fold', 'stop'].every((a) => !c.querySelector('[data-act="' + a + '"]').disabled), notes: window.__notes }); })()`))) as { what: string; says: string; line: string; list: string; head: string; run: string; live: boolean; notes: number };
+          await shot('board-hand');
+          // Small, its bar is the person's too, blue.
+          await click(`${P(bh)} [data-act="min"]`);
+          const handBar = await until(`document.querySelector('${P(bh)}').dataset.min === 'ask' && /내 차례/.test(document.querySelector('${P(bh)} .mstrip').textContent)`, 3_000);
+          await run(`document.querySelector('${P(bh)} .mstrip').click(); true`);
+          // The person writes as the watch ends: the box stays under them, and what
+          // they type goes into it (a digit on the page would press a button).
+          await until(`!!document.querySelector('${P(bh)} .free')?.getClientRects().length`, 3_000);
+          await run(`document.querySelector('${P(bh)} .free').focus(); true`);
+          const write = async (text: string): Promise<void> => {
+            for (const ch of text) {
+              if (/^[a-z0-9]$/.test(ch)) win?.webContents.sendInputEvent({ type: 'keyDown', keyCode: ch });
+              win?.webContents.sendInputEvent({ type: 'char', keyCode: ch });
+              if (/^[a-z0-9]$/.test(ch)) win?.webContents.sendInputEvent({ type: 'keyUp', keyCode: ch });
+              await wait(40);
+            }
+          };
+          const box = async (): Promise<string> => String(await run(`(() => { const f = document.querySelector('${P(bh)} .free'); return JSON.stringify([f?.value ?? null, !!f && document.activeElement === f, document.querySelector('${P(bh)} input[value="1"]')?.checked ?? null, /다음 내 차례에 보낼 수 있습니다/.test(document.querySelector('${P(bh)}').textContent)]); })()`));
+          await write('배포는 ');
+          const wroteWatched = await box();
+          await until(`/^진행 중/.test(document.querySelector('${P(bh)} .lbl')?.textContent ?? '')`, 15_000);
+          await write('1시 n');
+          await run(`document.querySelector('${P(bh)} .free')?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })); true`);
+          const wroteGoing = await box();
+          const handGone = await until(`/^결정 기다림/.test(document.querySelector('${P(bh)} .lbl')?.textContent ?? '') && !document.querySelector('${P(bh)} .cs.hand')`, 25_000);
+          await wait(500);
+          const handNotes = Number(await run('window.__notes'));
+          const wroteAfter = await box();
+          const wroteOk = wroteWatched === '["배포는 ",true,false,false]' && wroteGoing === '["배포는 1시 n",true,null,true]' && wroteAfter === '["배포는 1시 n",true,true,false]' && String(await run(`document.activeElement?.closest('.pane')?.dataset.id`)) === String(bh);
+          console.log(`smoke: a board that goes on by itself while the person writes leaves them their box, every key in it and nothing sent, and gives it back with the recommended option chosen=${wroteOk}: ${JSON.stringify({ wroteWatched, wroteGoing, wroteAfter })}`);
+          await run(`(() => { const f = document.querySelector('${P(bh)} .free'); f.value = ''; f.dispatchEvent(new Event('input')); f.blur(); return true; })()`);
+          const handWords = ((await core.call('boards.view', { id: bh })) as { words: string }).words;
+          const handOk = handUp && handCard.what === 'PR 1 머지' && /스스로 이어 갑니다/.test(handCard.says) && /^지켜보는 중: PR이 머지되면 끝/.test(handCard.line) && /^할 일 기다림.* true$/.test(handCard.list) && /사람 차례/.test(handCard.head) && handCard.run === 'gh pr merge 1 --squash' && handCard.live && handCard.notes === 2 && handBar && handGone && handNotes === 4 && handWords.includes('OWN-AFTER-WATCH');
+          console.log(`smoke: a board that waits for the person's own step comes to them with one sound, blue, saying what to do and that it goes on by itself, its watch and live buttons with it; done, it goes on and reports with a sound=${handOk}: ${JSON.stringify({ ...handCard, handBar, handGone, handNotes })}`);
+          // At Showdown a Call ends the board: with nothing watching, the card says to
+          // tell it with a Raise. 멈춤 stops the watch and leaves the step to do.
+          const bd = ((await core.call('boards.open', { task: 'BOARD BGWATCH 60 FOR-PERSON AT-SHOWDOWN' })) as { id: number }).id;
+          await until(`/스스로 이어 갑니다/.test(document.querySelector('${P(bd)} .cs.hand .muted')?.textContent ?? '')`, 15_000);
+          const downTitle = String(await run(`document.querySelector('${P(bd)} [data-act="stop"]')?.title ?? ''`));
+          await click(`${P(bd)} [data-act="stop"]`);
+          const downSays = await until(`/^지금은 지켜보지 않습니다. 하신 뒤 Raise로 .* Call은 판을 끝냅니다.$/.test(document.querySelector('${P(bd)} .cs.hand .muted')?.textContent ?? '')`, 5_000);
+          await run(`document.querySelector('${P(bd)}').scrollIntoView({ inline: 'nearest', block: 'nearest' }); true`);
+          await wait(600);
+          const downCard = JSON.parse(String(await run(`(() => { const c = document.querySelector('${P(bd)}'); return JSON.stringify({ label: c.querySelector('.lbl').textContent, what: c.querySelector('.cs.hand .handwhat').textContent, call: c.querySelector('[data-act="call"] span').textContent, stop: !!c.querySelector('[data-act="stop"]') }); })()`))) as { label: string; what: string; call: string; stop: boolean };
+          await shot('board-hand-alone');
+          console.log(`smoke: 멈춤 on a board that waits for the person's step at Showdown stops the watch, keeps the step, and says to tell it with a Raise, as Call ends it there=${/^지켜보기를 멈춥니다.*Raise로/.test(downTitle) && downSays && /^할 일 기다림/.test(downCard.label) && downCard.what === 'PR 1 머지' && downCard.call === '끝내기' && !downCard.stop}: ${JSON.stringify({ downTitle, ...downCard })}`);
+          // A watch that dies with its session's process: the person was told that the
+          // board goes on by itself, so they are told once that it does not.
+          const bk = ((await core.call('boards.open', { task: 'BOARD BGWATCH 61 FOR-PERSON' })) as { id: number }).id;
+          await until(`/스스로 이어 갑니다/.test(document.querySelector('${P(bk)} .cs.hand .muted')?.textContent ?? '')`, 15_000);
+          await wait(4200);
+          const before = Number(await run('window.__notes'));
+          const said = fs.readFileSync(path.join(os.homedir(), '..', 'rec', 'said'), 'utf8').trim().split('\n').map((l) => JSON.parse(l) as { pid: number; text: string });
+          process.kill(said.findLast((x) => x.text.includes('BGWATCH 61'))!.pid, 'SIGKILL');
+          const deadSays = await until(`document.querySelector('${P(bk)} .cs.hand .muted')?.textContent === '지금은 지켜보지 않습니다. 하신 뒤 Call을 누르세요.'`, 5_000);
+          await wait(400);
+          const deadNotes = Number(await run('window.__notes')) - before;
+          console.log(`smoke: a watch that dies before the person's step is done calls them once, and the card says that nothing watches=${deadSays && deadNotes === 2}: ${JSON.stringify({ deadSays, deadNotes })}`);
+          for (const id of [bd, bk]) await core.call('boards.press', { id, button: 'fold' });
           // A long board goes on in a new session (J-120, user 12-24 16:42: "백그라운드에서
           // 알아서 새롭게 열어주는걸로"): the card stays as it is, one line says so, a word
           // sent while the note is written is taken, and 앞 세션으로 goes back.
