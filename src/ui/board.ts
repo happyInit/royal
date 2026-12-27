@@ -1313,7 +1313,7 @@ function optionsEl(b: Board, u: CardUi, working = false): HTMLElement {
   free.rows = 1;
   free.value = u.own;
   free.placeholder = '직접 입력: 생각 · 질문 · 다른 안 · 사진';
-  free.title = 'Enter = Raise, Shift+Enter = 줄바꿈. 빈 칸에서 2 · 3 · 4는 Raise · Check · Fold(1은 글자). 사진은 붙여 넣기 · 끌어 놓기 · +';
+  free.title = 'Enter = Raise, Shift+Enter = 줄바꿈. 사진은 붙여 넣기 · 끌어 놓기 · +';
   free.spellcheck = false;
   const addPics = (files: File[]): void =>
     readPictures(files, u.pics.length, (why) => toast(calledBy(b), why, 'red'), (p) => {
@@ -1383,21 +1383,14 @@ function optionsEl(b: Board, u: CardUi, working = false): HTMLElement {
     }
   };
   // Writing in the box means a Raise (12-22 user: "빈 칸을 쓴다는건 raise를 하겠다는거니까"):
-  // Enter sends the words as a Raise, never as a Call. In the empty box (no
-  // words, no picture) 2 · 3 · 4 press Raise · Check · Fold as anywhere on the
-  // card, and 1 goes in as a digit: a Call starts work that is hard to take back.
+  // Enter sends the words as a Raise, never as a Call. With the caret in the box
+  // a digit is a letter, the box empty or not (J-145, 12-27 user: "그 대화창에
+  // 포커싱 가있으면 숫자는 그냥 눌리게 해줘야할듯"): the number keys press the
+  // buttons from outside it only (cardKey).
   free.onkeydown = (e) => {
-    if (e.isComposing || e.metaKey || e.ctrlKey || e.altKey) return;
-    if (e.key === 'Enter' && !e.shiftKey) {
-      e.preventDefault();
-      if (!working) void raise(b);
-      return;
-    }
-    const act = working ? undefined : EMPTY_BOX_ACT[e.key];
-    if (act && !free.value.trim() && !u.pics.length) {
-      e.preventDefault();
-      pressOn(b.id, act);
-    }
+    if (e.key !== 'Enter' || e.shiftKey || e.isComposing || e.metaKey || e.ctrlKey || e.altKey) return;
+    e.preventDefault();
+    if (!working) void raise(b);
   };
   s.append(own);
   if (working) s.append(el('div', 'muted', '판이 스스로 이어서 일하는 중이라 지금은 보내지 않습니다. 쓰신 글은 그대로 있고, 다음 내 차례에 보낼 수 있습니다.'));
@@ -1653,8 +1646,6 @@ function renderPanes(): void {
 // the number keys do not pick them). Only the chosen card when several are
 // open; app.ts leaves out typing, the terminal, menus and the greeting.
 const KEY_ACT: Record<string, string> = { '1': 'call', '2': 'raise', '3': 'check', '4': 'fold' };
-// In the empty own-words box: all but 1, which goes in as a digit.
-const EMPTY_BOX_ACT: Record<string, string> = { '2': 'raise', '3': 'check', '4': 'fold' };
 
 // Presses a button on a board's card, as its key would.
 function pressOn(id: number, act: string): boolean {

@@ -356,24 +356,40 @@ function createWindow(): void {
           keyIn('Escape');
           const foldGone = await until(`!document.getElementById('ask-1')`, 3_000);
           console.log(`smoke: 보류 and the keys on the buttons=${String(words)}, 더 보기 opens the agent's own words=${orig} and folds back=${folded}, arrows go through the options=${s1 === s0 + 1 && s2 === s0}, 4 opens Fold's reason with nothing typed=${foldBox}, Esc closes it=${foldGone}: ${JSON.stringify([s0, s1, s2])}`);
-          // The own-words box (12-22 user): empty, 1 goes in as a digit (no Call) and
-          // 3 opens Check's box (no digit typed); a Call button holding the keys is
-          // never pressed by Enter or Space. Real keys; the option picked goes back to 1.
-          await run(`document.querySelector('${P(1)} .free').focus(); true`);
-          keyIn('1', true);
-          const oneTyped = await until(`document.querySelector('${P(1)} .free')?.value === '1'`, 3_000);
-          await run(`(() => { const f = document.querySelector('${P(1)} .free'); f.value = ''; f.dispatchEvent(new Event('input')); f.focus(); return true; })()`);
+          // The own-words box (J-145, 12-27 user: "그 대화창에 포커싱 가있으면 숫자는 그냥
+          // 눌리게 해줘야할듯"): with the caret in it a digit is a letter. Each of the
+          // four goes into an empty box, the case that pressed a button before. From
+          // outside it 3 opens Check's reason with nothing typed, and 2 with no words
+          // yet puts the caret in the box, where the next digit is a letter too. A Call
+          // button holding the keys is never pressed by Enter or Space. Real keys; the
+          // option picked goes back to 1.
+          const own1 = `document.querySelector('${P(1)} .free')`;
+          const emptied = (then: 'focus' | 'blur'): Promise<unknown> => run(`(() => { const f = ${own1}; f.value = ''; f.dispatchEvent(new Event('input')); f.${then}(); return true; })()`);
+          const asLetter = (k: string): Promise<boolean> => until(`${own1}?.value === '${k}' && document.activeElement === ${own1} && !document.getElementById('ask-1')`, 3_000);
+          let letters = '';
+          for (const k of ['1', '2', '3', '4']) {
+            await emptied('focus');
+            keyIn(k, true);
+            if (await asLetter(k)) letters += k;
+          }
+          await emptied('blur');
           keyIn('3', true);
-          const checkBox = await until(`document.activeElement?.id === 'ask-1' && document.activeElement.value === '' && document.querySelector('${P(1)} .free')?.value === ''`, 3_000);
+          const checkBox = await until(`document.activeElement?.id === 'ask-1' && document.activeElement.value === '' && ${own1}?.value === ''`, 3_000);
           keyIn('Escape');
           await until(`!document.getElementById('ask-1')`, 3_000);
+          await run(`document.activeElement?.blur(); true`);
+          keyIn('2', true);
+          const caretIn = await until(`document.activeElement === ${own1} && ${own1}.value === ''`, 3_000);
+          keyIn('3', true);
+          const after2 = await asLetter('3');
+          await emptied('blur');
           await run(`document.querySelector('${P(1)} .opt input[value="1"]').click(); document.querySelector('${P(1)} [data-act="call"]').focus(); true`);
           keyIn('Enter');
           keyIn('Space', true);
           await wait(700);
           const held = (await core.call('boards.view', { id: 1 })) as { state: string; stage: string | null };
           await run(`document.activeElement?.blur(); true`);
-          console.log(`smoke: the empty box takes 1 as a digit=${oneTyped}, 3 there opens Check's box=${checkBox}, Enter and Space never press the Call button=${held.state === 'mine' && held.stage === 'Preflop'}`);
+          console.log(`smoke: a digit is a letter in the own-words box, empty too=${letters === '1234'}, from outside it 3 opens Check's reason=${checkBox} and 2 puts the caret in it, the next digit a letter=${caretIn && after2}, Enter and Space never press the Call button=${held.state === 'mine' && held.stage === 'Preflop'}: ${JSON.stringify(letters)}`);
           // A command the person runs: on the card whole (not folded, not cut), and its copy
           // button copies it whole. The page's clipboard is stood in for, so the person's own is untouched.
           const cmd = ((await core.call('boards.view', { id: 1 })) as { card?: { run?: [string, string][] } }).card?.run?.[0]?.[1] ?? '';
@@ -590,8 +606,13 @@ function createWindow(): void {
           await run(`(() => { [...document.querySelectorAll('${P(2)} .imopt')].find((b) => b.textContent.startsWith('Blue')).click(); [...document.querySelectorAll('${P(2)} button')].find((b) => b.textContent === '답하기').click(); })()`);
           const answered = await until(`/Blue/.test(document.querySelector('${P(2)}')?.textContent ?? '') && !document.querySelector('${P(2)} .imask')`, 15_000);
           console.log(`smoke: the answer came back=${answered}`);
+          // Enter in the own-words box sends what is in it as a Raise, never as a Call (12-22 user).
+          await until(`!!document.querySelector('${P(2)} .free') && !document.querySelector('${P(2)} [data-act="raise"]')?.disabled`, 10_000);
+          await run(`(() => { const i = document.querySelector('${P(2)} .free'); i.value = 'SLOW'; i.dispatchEvent(new Event('input')); i.focus(); return true; })()`);
+          keyIn('Enter');
+          const byEnter = await until(`/Raise: SLOW/.test(document.querySelector('${P(2)} .prompt.raised')?.textContent ?? '')`, 10_000);
+          console.log(`smoke: Enter in the own-words box sends its words as a Raise=${byEnter}`);
           // A long think shows itself on the card: what the session says it is doing, and the seconds.
-          await raise('SLOW');
           const thinking = await until(`/생각 중 · \\d+초/.test(document.querySelector('${P(2)} .imwork')?.textContent ?? '')`, 10_000);
           console.log(`smoke: a quiet think shows its seconds=${thinking}: ${String(await run(`document.querySelector('${P(2)} .imwork')?.textContent ?? ''`))}`);
           await shot('board-6-thinking');
