@@ -4,8 +4,8 @@ import * as fsSync from 'node:fs';
 import { promises as fs } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import * as readline from 'node:readline';
 import { userEnv } from '../env';
+import { eachLine, jsonLine } from '../lines';
 import type { AgentPlugin, AuthStatus, BgTask, ChatControl, ChatEvent, ChatMessage, ChatOptions, ChatTools, Command, FoundTool, ModelMenu, ModelOption, ModelPick, PlanUsage, ReadOptions, SessionOptions, TrialOptions, TrialResult, UsageRow, WorkOptions, WorkResult } from '../types';
 import { CliAgent, compareVersions, installScript, run, usualPlaces, VERSION_RE, type Candidate } from './common';
 
@@ -278,7 +278,7 @@ function askModels(file: string, env: Record<string, string>): Promise<CliModel[
     p.on('error', () => finish(null));
     p.on('exit', () => finish(null));
     p.stdin!.on('error', () => undefined);
-    readline.createInterface({ input: p.stdout! }).on('line', (line) => {
+    eachLine(p.stdout!, (line) => {
       let o: { type?: string; response?: { request_id?: string; subtype?: string; response?: { models?: unknown } } };
       try {
         o = JSON.parse(line);
@@ -289,7 +289,7 @@ function askModels(file: string, env: Record<string, string>): Promise<CliModel[
       const models = o.response.subtype === 'success' && Array.isArray(o.response.response?.models) ? (o.response.response.models as CliModel[]) : null;
       finish(models);
     });
-    p.stdin!.write(`${JSON.stringify({ type: 'control_request', request_id: MODELS_REQUEST, request: { subtype: 'initialize' } })}\n`);
+    p.stdin!.write(jsonLine({ type: 'control_request', request_id: MODELS_REQUEST, request: { subtype: 'initialize' } }));
   });
 }
 const MODELS_REQUEST = 'royal-models';
@@ -631,7 +631,7 @@ export class ClaudePlugin extends CliAgent implements AgentPlugin {
   // server's settings, which can hold keys: readChat keeps names and states
   // only (McpServerStatus in code.claude.com/docs/en/agent-sdk/typescript).
   chatToolsRequest(): string {
-    return `${JSON.stringify({ type: 'control_request', request_id: TOOLS_REQUEST, request: { subtype: 'mcp_status' } })}\n`;
+    return jsonLine({ type: 'control_request', request_id: TOOLS_REQUEST, request: { subtype: 'mcp_status' } });
   }
 
   // Changes to a running conversation, on stdin: the control requests behind
@@ -656,7 +656,7 @@ export class ClaudePlugin extends CliAgent implements AgentPlugin {
           : change.kind === 'model'
             ? { subtype: 'set_model', model: change.model ?? 'default' }
             : { subtype: 'apply_flag_settings', settings: { effortLevel: change.effort } };
-    return `${JSON.stringify({ type: 'control_request', request_id: `${CONTROL_ID}${id}`, request })}\n`;
+    return jsonLine({ type: 'control_request', request_id: `${CONTROL_ID}${id}`, request });
   }
 
   // What a watch the session left in the background has written last (12-24).
@@ -668,7 +668,7 @@ export class ClaudePlugin extends CliAgent implements AgentPlugin {
     const content: unknown[] = [];
     if (msg.text) content.push({ type: 'text', text: msg.text });
     for (const im of msg.images) content.push({ type: 'image', source: { type: 'base64', media_type: im.mediaType, data: im.data } });
-    return `${JSON.stringify({ type: 'user', message: { role: 'user', content } })}\n`;
+    return jsonLine({ type: 'user', message: { role: 'user', content } });
   }
 
   readChat(line: string): ChatEvent[] {

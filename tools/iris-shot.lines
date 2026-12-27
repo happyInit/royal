@@ -124,6 +124,10 @@ shot royal-board-bgwork-stopped.png
 멈춤 on a card with background work: the person's turn at once, the work gone, no report from the session's own turn after it
 shot royal-board-bgwatch.png
 a watch on the card says what ends it, since when and how long, and what it saw last; a press shows its last lines; when it ends the board goes on
+shot royal-board-stale.png
+a card drawn already whose newest does not come stays with the box the person writes in, says so in a line, and is itself again once it comes
+shot royal-board-blank.png
+a card whose board does not come says why in its place, the others stay, and 다시 열기 opens it once it can
 shot royal-board-over-writing.png
 shot royal-board-over.png
 a long board handed to a new session: the card says the note is being written with its buttons live, a word sent meanwhile is taken, then one line says a session took over with the rest of the card as it was, and 앞 세션으로 goes back

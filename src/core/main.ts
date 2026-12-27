@@ -3,9 +3,9 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import * as readline from 'node:readline';
 import { Describer, type DescribeState } from './ai/describe';
 import { openDb } from './db';
+import { eachLine, jsonLine, lineId } from './lines';
 import { Boards } from './boards/boards';
 import { loadFlow } from './boards/flow';
 import { IrisChat } from './iris/chat';
@@ -35,7 +35,7 @@ import type { AgentPlugin, Command, PluginInfo, TerminalOpenParams, WorkKind } f
 import { Usage } from './usage';
 
 const send = (msg: unknown): void => {
-  process.stdout.write(JSON.stringify(msg) + '\n');
+  process.stdout.write(jsonLine(msg));
 };
 // stdout carries the protocol only.
 console.log = (...args: unknown[]) => console.error(...args);
@@ -676,11 +676,13 @@ const handlers: Record<string, (p: Params) => unknown> = {
   'terminal.busy': (p) => terminals.busy(p.id === undefined ? undefined : text(p.id, 'id')),
 };
 
-readline.createInterface({ input: process.stdin }).on('line', async (line) => {
+eachLine(process.stdin, async (line) => {
   let msg: { id?: number; method?: string; params?: Params };
   try {
     msg = JSON.parse(line);
   } catch {
+    const id = lineId(line);
+    if (id !== null) send({ id, error: { message: '앱 안에서 온 말을 읽지 못했습니다' } });
     return;
   }
   try {

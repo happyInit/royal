@@ -25,6 +25,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { runWith } from '../ai/describe';
 import { loadFlow } from '../boards/flow';
 import { mapToolsNoting } from '../iris/maptools';
+import { eachLine, jsonLine } from '../lines';
 import type { MapReader } from '../map/agent';
 import { MapWork, TEXT_MS } from '../map/map';
 import { WorkModels } from '../models';
@@ -151,15 +152,11 @@ async function mapServer(tools: Record<string, (a: Record<string, unknown>) => P
   fs.rmSync(socket, { force: true });
   const token = randomBytes(16).toString('hex');
   const server = net.createServer((c) => {
-    let buf = '';
     c.on('error', () => undefined);
-    c.on('data', (d) => {
-      buf += d.toString('utf8');
-      const nl = buf.indexOf('\n');
-      if (nl === -1) return;
+    eachLine(c, (line) => {
       let m: { token?: string; call?: { name?: string; arguments?: Record<string, unknown> } };
       try {
-        m = JSON.parse(buf.slice(0, nl)) as typeof m;
+        m = JSON.parse(line) as typeof m;
       } catch {
         return void c.destroy();
       }
@@ -171,7 +168,7 @@ async function mapServer(tools: Record<string, (a: Record<string, unknown>) => P
           (text) => ({ text }),
           (e: unknown) => ({ error: (e as Error).message }),
         )
-        .then((r) => c.end(`${JSON.stringify(r)}\n`));
+        .then((r) => c.end(jsonLine(r)));
     });
   });
   await new Promise<void>((resolve, reject) => {

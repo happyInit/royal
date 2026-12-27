@@ -119,8 +119,10 @@ export function runWith(cmd: Command, input: string, ms: number): Promise<{ code
       p.kill('SIGTERM');
       reject(new Error('timed out'));
     }, ms);
-    p.stdout.on('data', (c: Buffer) => {
-      if (out.length < 8 << 20) out += c.toString('utf8');
+    // Read as text, so that a character whose bytes come in two pieces stays whole.
+    p.stdout.setEncoding('utf8');
+    p.stdout.on('data', (c: string) => {
+      if (out.length < 8 << 20) out += c;
     });
     p.on('error', (e) => {
       clearTimeout(timer);

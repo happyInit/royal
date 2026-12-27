@@ -73,6 +73,11 @@ const mini = new Set<number>();
 let heldMini: number[] = [];
 // Each open board's record, and what its conversation has drawn in this run of the app.
 const open = new Map<number, { view: BoardView; items: Item[] }>();
+// Why an open card's board has not come, said in the card's place (blankFor),
+// or on the card as it was drawn last (staleEl). 12-27: one that did not come
+// left its place empty with no word, and a press on its row looked like a
+// press that did nothing.
+const missed = new Map<number, string>();
 const uis = new Map<number, CardUi>();
 const unfolded = new Set<string>();
 let termId: number | null = null;
@@ -232,8 +237,19 @@ async function openBoard(id: number, add: boolean): Promise<void> {
     previewId = id;
   } else placeAt(id, null, 'end');
   keep();
+  // Asked for again: why it did not come before is over.
+  if (!open.has(id)) missed.delete(id);
+  // Drawn once it has come, in a few ms as a rule; one that takes longer shows
+  // its place meanwhile, so that the press is seen (blankFor).
+  const slow = setTimeout(() => slideTo(id), 300);
   await loadView(id);
+  clearTimeout(slow);
   await loadList();
+  slideTo(id);
+}
+
+// Draws the cards and slides them to one.
+function slideTo(id: number): void {
   drawn = '';
   changed();
   const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -249,6 +265,7 @@ function hasEnded(id: number): boolean {
 // A card taken over in its place (the preview): what was kept for it goes.
 function forget(id: number): void {
   open.delete(id);
+  missed.delete(id);
   cardNodes.delete(id);
   if (termId === id) termId = null;
 }
@@ -258,6 +275,7 @@ function closeCard(id: number): void {
   if (focusId === id) focusId = openIds()[0] ?? null;
   if (termId === id) termId = null;
   open.delete(id);
+  missed.delete(id);
   cardNodes.delete(id);
   keep();
   drawn = '';
@@ -313,17 +331,41 @@ function turns(): void {
   waitedBefore = now;
 }
 
+// How long a card waits for its board before it says so (it comes in a few ms
+// as a rule). One that comes later is drawn all the same.
+const SLOW_MS = 8000;
+
 async function loadView(id: number): Promise<void> {
+  const came = call<BoardView>('boards.view', { id }).then((view) => took(id, view));
+  let slow: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, no) => (slow = setTimeout(() => no(new Error('앱 안에서 답이 오지 않습니다')), SLOW_MS)));
   try {
-    const view = await call<BoardView>('boards.view', { id });
-    const had = open.get(id);
-    // The conversation drawn so far stays when the core's copy is not newer.
-    const items = view.log.length ? itemsFromLog(view.log) : had && had.items.length ? had.items : fromRecords(view);
-    open.set(id, { view, items });
-  } catch {
-    removeId(id);
-    open.delete(id);
+    await Promise.race([came, late]);
+  } catch (e) {
+    // A board that is gone takes its card with it (one just opened may not be
+    // on the list yet). Any other says why: in its place, or on the card as it
+    // was drawn last, which stays (the person may be writing in it). Not for a
+    // card closed meanwhile.
+    if (!boards.some((b) => b.id === id)) await loadList();
+    if (!boards.some((b) => b.id === id)) {
+      removeId(id);
+      open.delete(id);
+    } else if (isOpen(id)) {
+      missed.set(id, errText(e));
+      came.then(changed, () => undefined);
+    }
   }
+  clearTimeout(slow);
+}
+
+// A card's board has come (not when the card was closed meanwhile).
+function took(id: number, view: BoardView): void {
+  if (!isOpen(id)) return;
+  const had = open.get(id);
+  // The conversation drawn so far stays when the core's copy is not newer.
+  const items = view.log.length ? itemsFromLog(view.log) : had && had.items.length ? had.items : fromRecords(view);
+  open.set(id, { view, items });
+  missed.delete(id);
 }
 
 // After a restart the conversation is gone (it stays on this computer only
@@ -1021,6 +1063,8 @@ function cardEl(b: Board, items: Item[]): HTMLElement {
   dh.append(left, hb, w);
   head.append(dh, stepsEl(b));
   pane.append(head);
+  const stale = staleEl(b.id);
+  if (stale) pane.append(stale);
 
   // The person's prompt (and their last Raise), two lines until opened.
   const prompt = el('div', `prompt${u.prompt ? ' open' : ''}`, `${clock(b.createdAt)} · 사용자: ${b.task}`);
@@ -1378,7 +1422,7 @@ function footEl(b: Board, u: CardUi, going: boolean): HTMLElement {
 // draws the card again under the caret (12-21).
 function baseKey(id: number, o: { view: BoardView; items: Item[] }): string {
   const last = o.items[o.items.length - 1];
-  return JSON.stringify([o.view, pickLabel(o.view.pick), o.items.length, last && last.kind === 'text' ? last.text.length : 0, termId === id]);
+  return JSON.stringify([o.view, pickLabel(o.view.pick), o.items.length, last && last.kind === 'text' ? last.text.length : 0, termId === id, missed.get(id) ?? null]);
 }
 const uiKey = (u: CardUi): string => JSON.stringify([u.pick, u.ask, u.archive, u.more, u.prompt, u.result, u.pics.length]);
 // A card's own screen state: its UI, and the background lines opened to their last lines (bgEl).
@@ -1389,7 +1433,7 @@ const cardUi = (id: number): string => uiKey(uiOf(id)) + JSON.stringify([...tail
 // in its place would break the syllable off.
 function cardFor(id: number): HTMLElement | null {
   const o = open.get(id);
-  if (!o) return null;
+  if (!o) return blankFor(id);
   const base = baseKey(id, o);
   const ui = cardUi(id);
   const had = cardNodes.get(id);
@@ -1401,6 +1445,66 @@ function cardFor(id: number): HTMLElement | null {
   const node = cardEl(o.view, o.items);
   cardNodes.set(id, { base, ui, node });
   return node;
+}
+
+// On a card whose newest did not come (loadView): what is drawn is the last
+// that did, and why, with a press to ask again.
+function staleEl(id: number): HTMLElement | null {
+  const why = missed.get(id);
+  if (!why) return null;
+  const s = el('div', 'cs stale');
+  const again = el('button', 'x', '다시');
+  again.dataset.act = 'again';
+  again.onclick = () => {
+    missed.delete(id);
+    void refresh(id);
+  };
+  s.append(el('span', undefined, `지금 모습을 가져오지 못해 앞서 가져온 것을 보여 줍니다. 까닭: ${why}`), again);
+  return s;
+}
+
+// A card in its place while its board has not come: on its way (shown only once
+// it takes a while, style.css), or why it did not, with a press to ask again.
+function blankFor(id: number): HTMLElement | null {
+  const b = boards.find((x) => x.id === id);
+  if (!b) return null;
+  const why = missed.get(id);
+  const base = `blank ${why ?? ''} ${JSON.stringify([label(b), calledBy(b)])}`;
+  const had = cardNodes.get(id);
+  if (had?.base === base) return had.node;
+  const pane = el('div', `pane blank${why ? '' : ' coming'}`);
+  pane.dataset.id = String(id);
+  pane.dataset.min = minKind(b);
+  pane.addEventListener('mousedown', () => setFocus(id));
+  const head = el('div', 'cs head');
+  const dh = el('div', 'dh');
+  const left = el('div', 'dt');
+  left.append(el('div', 'title', calledBy(b)));
+  const hb = el('div', 'hbtn');
+  const x = el('button', 'x ic');
+  x.append(icon('close'));
+  x.dataset.act = 'close';
+  named(x, '카드 닫기', '판은 그대로 남습니다');
+  x.onclick = (e) => {
+    e.stopPropagation();
+    closeCard(id);
+  };
+  hb.append(x);
+  dh.append(left, hb);
+  head.append(dh);
+  const body = section('why', why ? '이 판을 열지 못했습니다' : '여는 중');
+  if (why) {
+    const again = el('button', 'sb pri', '다시 열기');
+    again.dataset.act = 'again';
+    again.onclick = () => {
+      missed.delete(id);
+      void openBoard(id, false);
+    };
+    body.append(el('div', undefined, `까닭: ${why}`), el('div', 'muted', '판과 그 기록은 그대로 있습니다. 다시 열어도 같으면 하던 답이 끝난 뒤 Royal을 껐다 켜 보세요.'), again);
+  } else body.append(el('div', 'muted', '판의 내용을 가져오고 있습니다.'));
+  pane.append(stripEl(b), head, body);
+  cardNodes.set(id, { base, ui: '', node: pane });
+  return pane;
 }
 
 // Where the person is in a card (a box, a button), to be given back at once
@@ -1886,9 +1990,11 @@ export function initBoards(hold = false): void {
     } else if (name === 'board.changed' || name === 'board.ask') {
       const p = params as { id: number };
       void (async () => {
-        if (open.has(p.id)) await loadView(p.id);
         await loadList();
         drawn = '';
+        changed();
+        if (!isOpen(p.id)) return;
+        await loadView(p.id);
         changed();
       })();
     }

@@ -162,8 +162,8 @@ async function runCleaner(dir: string, mark: FolderMark, list: string): Promise<
     const p = spawn(process.execPath, [path.join(__dirname, 'clean.js'), dir, '--mark', JSON.stringify(mark), list], { cwd: '/', env, stdio: ['pipe', 'pipe', 'pipe'] });
     let out = '';
     let err = '';
-    p.stdout.on('data', (d: Buffer) => (out += d));
-    p.stderr.on('data', (d: Buffer) => (err += d));
+    p.stdout.setEncoding('utf8').on('data', (d: string) => (out += d));
+    p.stderr.setEncoding('utf8').on('data', (d: string) => (err += d));
     p.stdin.on('error', () => undefined);
     p.on('error', reject);
     p.on('close', (code) => {

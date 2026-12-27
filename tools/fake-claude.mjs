@@ -56,6 +56,9 @@
 // the background, writing a line per check to the file its result names, then
 // a turn of the session's own (OWN-AFTER-WATCH); with ELSEWHERE, LINK or
 // OTHERSESSION the file is one Royal is not to read.
+// LINESEP (12-27): a tool whose result holds U+2028 and U+2029, as they are and
+// as escapes; the reply says again what it was asked. LONGWRITE <n>: asks to
+// write n Korean letters, and says whether they came back whole.
 // BGWAIT <seconds> (J-93): a reply that leaves an agent running in the
 // background, listed as Claude Code 2.1.353 lists it; when it ends, a turn of
 // the session's own (OWN-AFTER-WORK). stop_task ends it ('killed') and, as the
@@ -528,6 +531,19 @@ rl.createInterface({ input: process.stdin }).on('line', async (line) => {
     const q = { question: 'Color?', header: 'Color', options: [{ label: 'Red', description: '' }, { label: 'Blue', description: '' }], multiSelect: false };
     const r = await ask('AskUserQuestion', { questions: [q] });
     reply = r.behavior === 'allow' ? r.updatedInput.answers['Color?'] : 'no answer';
+  } else if (text.includes('LONGWRITE')) {
+    const content = '가나다라마바사아자차카타파하 '.repeat(Math.ceil(Number(/LONGWRITE (\\d+)/.exec(text)[1]) / 15));
+    const r = await ask('Write', { file_path: 'long.md', content });
+    const got = (r.updatedInput || {}).content || '';
+    reply = r.behavior !== 'allow' ? 'denied' : got === content ? 'came back whole ' + got.length : 'broken letters ' + (got.match(/\\uFFFD/g) || []).length;
+  } else if (text.includes('LINESEP')) {
+    const lines = 'one' + String.fromCharCode(0x2028) + 'two' + String.fromCharCode(0x2029) + 'three';
+    for (const id of ['ls1', 'ls2']) {
+      out({ type: 'assistant', message: { content: [{ type: 'tool_use', id, name: 'Bash', input: { command: 'cat doc.txt' } }] } });
+      const o = JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, is_error: false, content: lines }] } });
+      process.stdout.write((id === 'ls1' ? o : o.replace(/[\\u2028\\u2029]/g, (c) => '\\\\u' + c.charCodeAt(0).toString(16))) + '\\n');
+    }
+    reply = '[Preflop · High Card] ' + text;
   } else if (text.includes('BGWATCH')) {
     // A wait as a watch (12-24): a shell command in the background, as Claude
     // Code runs one, writing a line each time it checks to the file its result

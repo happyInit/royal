@@ -10,7 +10,7 @@
 // the boards and Iris the map's two read-only tools (J-108). The core answers
 // each call.
 import * as net from 'node:net';
-import * as readline from 'node:readline';
+import { eachLine, jsonLine } from '../lines';
 import { MAP_TOOLS } from '../map/tooldefs';
 
 const SOCKET = process.env.ROYAL_ASK_SOCKET ?? '';
@@ -18,7 +18,7 @@ const TOKEN = process.env.ROYAL_ASK_TOKEN ?? '';
 const EXTRA = (process.env.ROYAL_TOOLS ?? '').split(',').filter(Boolean);
 
 const send = (msg: unknown): void => {
-  process.stdout.write(`${JSON.stringify(msg)}\n`);
+  process.stdout.write(jsonLine(msg));
 };
 
 // Sends one line to the core and waits for its one-line answer (an approval
@@ -28,14 +28,10 @@ function talk(msg: Record<string, unknown>, failed: (why: string) => unknown): P
     const fail = (why: string): void => resolve(failed(why));
     if (!SOCKET) return fail('Royal is not reachable');
     const s = net.createConnection(SOCKET);
-    let buf = '';
-    s.on('connect', () => s.write(`${JSON.stringify({ token: TOKEN, ...msg })}\n`));
-    s.on('data', (c) => {
-      buf += c.toString('utf8');
-      const nl = buf.indexOf('\n');
-      if (nl === -1) return;
+    s.on('connect', () => s.write(jsonLine({ token: TOKEN, ...msg })));
+    eachLine(s, (line) => {
       try {
-        resolve(JSON.parse(buf.slice(0, nl)));
+        resolve(JSON.parse(line));
       } catch {
         fail('Royal gave no answer');
       }
@@ -151,7 +147,7 @@ const ROYAL_TOOLS = [
   ...MAP_TOOLS,
 ].filter((t) => EXTRA.includes(t.name));
 
-readline.createInterface({ input: process.stdin }).on('line', async (line) => {
+eachLine(process.stdin, async (line) => {
   let m: { id?: number | string; method?: string; params?: Record<string, unknown> };
   try {
     m = JSON.parse(line);

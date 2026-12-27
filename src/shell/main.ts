@@ -7,8 +7,8 @@ import * as fs from 'node:fs';
 import { mkdtemp, writeFile } from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import * as readline from 'node:readline';
 import { pathToFileURL } from 'node:url';
+import { eachLine, jsonLine, lineId } from '../core/lines';
 import { keychain, standIn, Vault } from './vault';
 
 const CORE_METHODS = new Set([
@@ -57,11 +57,17 @@ class CoreClient {
       env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', ROYAL_DATA_DIR: app.getPath('userData'), ...(aiWorkOff ? { ROYAL_AI_WORK: 'off' } : {}) },
       stdio: ['pipe', 'pipe', 'pipe'],
     });
-    readline.createInterface({ input: this.proc.stdout }).on('line', (line) => {
+    eachLine(this.proc.stdout, (line) => {
       let msg: { id?: number; result?: unknown; error?: { message: string }; event?: string; params?: unknown };
       try {
         msg = JSON.parse(line);
       } catch {
+        // Never thrown away in silence (12-27): whoever asked is told.
+        const id = lineId(line);
+        console.error(`[core] a line that cannot be read (${line.length} characters${id === null ? '' : `, the answer to ${id}`})`);
+        if (id === null) return;
+        this.pending.get(id)?.reject(new Error('앱 안에서 온 답을 읽지 못했습니다'));
+        this.pending.delete(id);
         return;
       }
       if (msg.event) return onEvent(msg.event, msg.params);
@@ -82,7 +88,7 @@ class CoreClient {
     const id = this.nextId++;
     return new Promise((resolve, reject) => {
       this.pending.set(id, { resolve, reject });
-      this.proc.stdin.write(JSON.stringify({ id, method, params }) + '\n');
+      this.proc.stdin.write(jsonLine({ id, method, params }));
     });
   }
 
@@ -309,7 +315,8 @@ function createWindow(): void {
           await shot('iris-4-usage');
           // A request for work told to Iris: Iris opens a board (판) for it, and its
           // card comes up with the board's Preflop analysis and options (the mockup v17).
-          const P = (id: number): string => `#board-main .pane[data-id="${id}"]`;
+          // A board's card once it is drawn: not its place while it comes (board.ts blankFor).
+          const P = (id: number): string => `#board-main .pane[data-id="${id}"]:not(.blank)`;
           await say('OPEN BOARD 디스크 경보 보기');
           const opened = await until(`!document.getElementById('board-main').hidden && document.getElementById('iris-main').hidden && document.querySelector('${P(1)} .st.cur')?.title === 'Preflop' && document.querySelectorAll('${P(1)} .opt').length === 3`, 15_000);
           console.log(`smoke: Iris opens a board as a card=${opened}: ${String(await run(`[...document.querySelectorAll('${P(1)} .title, ${P(1)} .lbl, ${P(1)} .rank, ${P(1)} dt')].map((e) => e.textContent).join(' | ')`))}`);
@@ -1136,6 +1143,40 @@ function createWindow(): void {
             if (!watchWords.includes('OWN-AFTER-WATCH')) await wait(250);
           }
           console.log(`smoke: a watch on the card says what ends it, since when and how long, and what it saw last; a press shows its last lines; when it ends the board goes on=${watchUp && /PR이 머지되면 끝 · 2시간 뒤 포기\(\d\d:\d\d부터 · \d+분째\)/.test(watchLine) && tailShown && watchGone && watchWords.includes('OWN-AFTER-WATCH')}: ${watchLine.slice(0, 200)}`);
+          // A card whose board does not come (12-27 user: "판이 열리질 않아"): its place
+          // says why at once, the cards beside it stay, and 다시 열기 opens it once it
+          // can come. A line of its record that cannot be read keeps it from coming here.
+          const { DatabaseSync } = await import('node:sqlite');
+          const odd = new DatabaseSync(path.join(app.getPath('userData'), 'royal.db'));
+          // Drawn already, a card keeps what it shows, and the box the person is writing in.
+          await run(`(() => { const f = document.querySelector('${P(bs)} .free'); f.focus(); f.value = '쓰는 중'; f.dispatchEvent(new Event('input')); return true; })()`);
+          odd.prepare("INSERT INTO board_log (board_id, at, kind, text) VALUES (?, ?, 'map', '{not json')").run(bs, new Date().toISOString());
+          win?.webContents.send('royal:event', 'board.changed', { id: bs });
+          const writing = `document.activeElement === document.querySelector('${P(bs)} .free') && document.activeElement.value === '쓰는 중'`;
+          const staleUp = await until(`/지금 모습을 가져오지 못해.*까닭: ./.test(document.querySelector('${P(bs)} .cs.stale')?.textContent ?? '')`, 5_000);
+          const staleKept = String(await run(`${writing} && !!document.querySelector('${P(bs)} .foot [data-act="call"]')`));
+          await run(`document.querySelector('${P(bs)}').scrollIntoView({ inline: 'nearest', block: 'nearest' }); true`);
+          await wait(300);
+          await shot('board-stale');
+          odd.prepare("DELETE FROM board_log WHERE board_id = ? AND kind = 'map' AND text = '{not json'").run(bs);
+          win?.webContents.send('royal:event', 'board.changed', { id: bs });
+          const staleGone = await until(`!document.querySelector('${P(bs)} .cs.stale') && ${writing}`, 5_000);
+          await run(`(() => { const f = document.querySelector('${P(bs)} .free'); f.value = ''; f.dispatchEvent(new Event('input')); f.blur(); return true; })()`);
+          console.log(`smoke: a card drawn already whose newest does not come stays with the box the person writes in, says so in a line, and is itself again once it comes=${staleUp && staleKept === 'true' && staleGone}: ${JSON.stringify({ staleUp, staleKept, staleGone })}`);
+          odd.prepare("INSERT INTO board_log (board_id, at, kind, text) VALUES (?, ?, 'map', '{not json')").run(bs, new Date().toISOString());
+          await click(`${P(bs)} [data-act="close"]`);
+          const place = `#board-main .pane.blank[data-id="${bs}"]`;
+          await click(`#board-${bs}`);
+          const blankUp = await until(`/이 판을 열지 못했습니다/.test(document.querySelector('${place} .cs.why')?.textContent ?? '')`, 5_000);
+          await run(`document.querySelector('${place}').scrollIntoView({ inline: 'nearest', block: 'nearest' }); true`);
+          await wait(600);
+          const blank = JSON.parse(String(await run(`(() => { const c = document.querySelector('${place}'); return JSON.stringify({ title: c.querySelector('.title').textContent, why: c.querySelector('.cs.why div:nth-child(2)').textContent, beside: !!document.querySelector('${P(bwatch)} .foot'), seen: getComputedStyle(c.querySelector('.cs.why')).opacity }); })()`))) as { title: string; why: string; beside: boolean; seen: string };
+          await shot('board-blank');
+          odd.prepare("DELETE FROM board_log WHERE board_id = ? AND kind = 'map' AND text = '{not json'").run(bs);
+          odd.close();
+          await click(`${place} [data-act="again"]`);
+          const blankBack = await until(`!!document.querySelector('${P(bs)} .foot [data-act="call"]')`, 5_000);
+          console.log(`smoke: a card whose board does not come says why in its place, the others stay, and 다시 열기 opens it once it can=${blankUp && !!blank.title && /^까닭: ./.test(blank.why) && blank.beside && blank.seen === '1' && blankBack}: ${JSON.stringify(blank)}`);
           // A long board goes on in a new session (J-120, user 12-24 16:42: "백그라운드에서
           // 알아서 새롭게 열어주는걸로"): the card stays as it is, one line says so, a word
           // sent while the note is written is taken, and 앞 세션으로 goes back.

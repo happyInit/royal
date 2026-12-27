@@ -638,6 +638,15 @@ button.ssot-total:hover { border-color: var(--muted); }
 .bpanes textarea.free { flex: 1; min-width: 0; resize: none; overflow-y: auto; font: inherit; line-height: 1.45; field-sizing: content; max-height: 220px; }
 .bpanes .pplus { flex: 0 0 auto; font-size: 15px; line-height: 1; padding: 4px 8px; border: 1px solid var(--line); }
 .bpanes .opt .imatt { margin: 0 0 6px; }
+/* A card in its place while its board has not come (blankFor): said only once
+   it takes a while, or why it did not come. */
+.bpanes .pane.blank.coming > .cs { animation: comein .15s .4s both; }
+@keyframes comein { from { opacity: 0; } }
+.bpanes .cs.why { display: grid; gap: 8px; justify-items: start; line-height: 1.5; }
+.bpanes .cs.why .sl { margin-bottom: 0; }
+/* A drawn card whose newest did not come (staleEl): one line, the rest as it was. */
+.bpanes .cs.stale { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; font-size: 12px; color: var(--amber); }
+.bpanes .cs.stale span { flex: 1 1 240px; min-width: 0; overflow-wrap: anywhere; }
 /* The commands the person runs: whole, wrapped, never folded; a copy button each. */
 .bpanes .run .runrow { margin-top: 6px; }
 .bpanes .run .runh { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; color: var(--muted); }

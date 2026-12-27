@@ -18,8 +18,8 @@ import * as fs from 'node:fs';
 import * as net from 'node:net';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import * as readline from 'node:readline';
 import type { DatabaseSync } from 'node:sqlite';
+import { eachLine, jsonLine } from '../lines';
 import type { ChatPick, WorkModels } from '../models';
 import type { AgentPlugin, BgTask, ChatControl, ChatEvent, ChatFrom, ChatMessage, FoundTool, ModelPick } from '../types';
 
@@ -624,7 +624,7 @@ export class AgentChat {
       const first = c.toString('utf8').split('\n')[0]?.slice(0, 120);
       if (first) console.error(`[${this.who.tag}] agent: ${first}`);
     });
-    readline.createInterface({ input: p.stdout! }).on('line', (line) => {
+    eachLine(p.stdout!, (line) => {
       for (const ev of agent.readChat!(line).map((e) => this.shown(e))) {
         if (ev.type === 'tools') {
           this.onTools(folder, ev.tools);
@@ -1077,14 +1077,10 @@ export class AgentChat {
   // ---- Approvals and questions
 
   private onAsk(c: net.Socket): void {
-    let buf = '';
-    c.on('data', (d) => {
-      buf += d.toString('utf8');
-      const nl = buf.indexOf('\n');
-      if (nl === -1) return;
+    eachLine(c, (line) => {
       let msg: { token?: string; request?: Record<string, unknown>; call?: { name?: unknown; arguments?: unknown } };
       try {
-        msg = JSON.parse(buf.slice(0, nl));
+        msg = JSON.parse(line);
       } catch {
         return void c.destroy();
       }
@@ -1094,14 +1090,14 @@ export class AgentChat {
       const req = msg.request;
       const tool = String(req.tool_name ?? '');
       // A turn of Royal's own (aside) never asks the person.
-      if (this.asideDone) return void c.end(`${JSON.stringify({ behavior: 'deny', message: 'This turn is for the note Royal asked for only: nothing else runs in it.' })}\n`);
+      if (this.asideDone) return void c.end(jsonLine({ behavior: 'deny', message: 'This turn is for the note Royal asked for only: nothing else runs in it.' }));
       const input = (req.input ?? {}) as Record<string, unknown>;
       const id = this.nextAsk++;
       const ask: Ask =
         tool === 'AskUserQuestion' && Array.isArray(input.questions)
           ? { id, kind: 'question', tool, summary: '', questions: input.questions as Ask['questions'] }
           : { id, kind: 'permission', tool, summary: askSummary(tool, input) };
-      this.asks.set(id, { ask, request: input, reply: (a) => c.end(`${JSON.stringify(a)}\n`) });
+      this.asks.set(id, { ask, request: input, reply: (a) => c.end(jsonLine(a)) });
       c.on('close', () => {
         if (this.asks.delete(id)) this.changed();
       });
@@ -1115,12 +1111,12 @@ export class AgentChat {
   private onCall(c: net.Socket, call: { name?: unknown; arguments?: unknown }): void {
     const run = typeof call.name === 'string' ? this.who.tools?.[call.name] : undefined;
     const args = call.arguments && typeof call.arguments === 'object' ? (call.arguments as Record<string, unknown>) : {};
-    if (!run) return void c.end(`${JSON.stringify({ error: 'no such tool' })}\n`);
+    if (!run) return void c.end(jsonLine({ error: 'no such tool' }));
     Promise.resolve()
       .then(() => run(args))
       .then(
-        (text) => c.end(`${JSON.stringify({ text })}\n`),
-        (e: unknown) => c.end(`${JSON.stringify({ error: (e as Error).message })}\n`),
+        (text) => c.end(jsonLine({ text })),
+        (e: unknown) => c.end(jsonLine({ error: (e as Error).message })),
       );
   }
 
