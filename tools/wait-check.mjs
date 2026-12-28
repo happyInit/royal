@@ -247,6 +247,20 @@ const helper = (ms) => ['bg', 'x1', 'local_agent', '독립 검토', ms];
 const scenes = [];
 const scene = (name, run) => scenes.push({ name, run });
 
+// The block a card is drawn from may hold pieces with fences of their own.
+scene('a piece with a fence in it', async (r, h) => {
+  const file = '# 제목\n```yaml\nreplicas: 3\n```\n끝';
+  const id = await h.open({ do: [report('Turn', { run: [['README.md에 넣을 글', file]] })] });
+  const v = await h.view(id);
+  r('the card is whole, and so is the piece', JSON.stringify([v.card?.options.length, v.card?.run, v.words]), JSON.stringify([1, [['README.md에 넣을 글', file]], 'words']));
+  const two = await h.open({ do: [['say', '[Turn · High Card] 앞\n```royal\n{"options":[["옛것","a"]]}\n```\n가운데\n```royal\n{"options":[["새것","a"]]}\n```']] });
+  const w = await h.view(two);
+  r('of two blocks the last counts', `${w.card?.options[0]?.[0]} ${w.words.includes('옛것')} ${w.words.includes('새것')}`, '새것 true false');
+  const broken = await h.open({ do: [['say', '[Turn · High Card] 앞\n```royal\n{"options":[["옛것","a"]]}\n```\n```royal\n{"options":[["깨짐"\n```']] });
+  const b = await h.view(broken);
+  r('a last block that does not read is no card, and its words are shown', `${b.card} ${b.words.includes('깨짐')}`, 'null true');
+});
+
 // ---- The step is done, and other work of the session's goes on.
 for (const [name, kind] of [['an agent', 'local_agent'], ['another command', 'local_bash']])
   scene(`done while ${name} of the session's runs`, async (r, h) => {

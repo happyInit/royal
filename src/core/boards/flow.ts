@@ -2,6 +2,7 @@
 // Showdown; the importance levels and what each means come from the bundles
 // (flow.json, a later bundle replacing the list), so a team names its own.
 import * as fs from 'node:fs';
+import { cardBlock } from './block';
 import type { BoardFolder } from './folders';
 import { PROGRESS, PROGRESS_STEPS } from './takeover';
 import { type HeaderStep, readList } from './worksteps';
@@ -191,17 +192,9 @@ export interface Report {
 }
 
 export function readCard(text: string): Report {
-  const fence = /```royal[^\n]*\n([\s\S]*?)```/g;
-  let last: RegExpExecArray | null = null;
-  for (let m = fence.exec(text); m; m = fence.exec(text)) last = m;
-  const words = (last ? text.slice(0, last.index) + text.slice(last.index + last[0].length) : text).replace(/^\s*\[[^\]\n]{3,120}\]\s*/, '').trim();
-  if (!last) return { card: null, words, fixed: null, undone: null };
-  let d: unknown;
-  try {
-    d = JSON.parse(last[1]!);
-  } catch {
-    return { card: null, words: text.replace(/^\s*\[[^\]\n]{3,120}\]\s*/, '').trim(), fixed: null, undone: null };
-  }
+  const block = cardBlock(text);
+  const words = (block ? text.slice(0, block.from) + text.slice(block.to) : text).replace(/^\s*\[[^\]\n]{3,120}\]\s*/, '').trim();
+  if (!block) return { card: null, words, fixed: null, undone: null };
   const pairs = (v: unknown): [string, string][] =>
     Array.isArray(v)
       ? v
@@ -218,7 +211,7 @@ export function readCard(text: string): Report {
           .map(([what, cmd]): [string, string] => [what, cmd.replace(/^\s*\n|\s+$/g, '')])
           .slice(0, 10)
       : [];
-  const o = (d ?? {}) as { analysis?: unknown; options?: unknown; steps?: unknown; lines?: unknown; run?: unknown; waits?: unknown; fixed?: unknown; undone?: unknown };
+  const o = (block.data ?? {}) as { analysis?: unknown; options?: unknown; steps?: unknown; lines?: unknown; run?: unknown; waits?: unknown; fixed?: unknown; undone?: unknown };
   const line = (v: unknown): string | null => (typeof v === 'string' && v.trim() ? v.trim().split('\n')[0]!.slice(0, 200) : null);
   const opts = Array.isArray(o.options) ? o.options.filter((x): x is unknown[] => Array.isArray(x) && typeof x[0] === 'string' && !!x[0].trim()).slice(0, 5) : [];
   const stageOf = (v: unknown): Stage | null => (typeof v === 'string' ? (STAGES.find((s) => s.toLowerCase() === v.trim().toLowerCase()) ?? null) : null);

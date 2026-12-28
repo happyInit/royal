@@ -12,6 +12,7 @@ import type { Cleaned } from '../core/boards/clean-said';
 import type { ChatEvent } from '../core/types';
 import { call, onEvent } from './bridge';
 import { applyEvent, askEl, copyText, type Item, itemEl, itemsFromLog, markdown, PICTURE_TYPES, type Picture, readPictures, thumbsEl, workingEl } from './chatview';
+import { withoutBlock } from '../core/boards/block';
 import { aboutBy, calledBy, nameWhyOf } from '../core/boards/names';
 import { channelLabel } from '../core/slackwords';
 import { $, clock, el, errText, load, patch, save } from './dom';
@@ -1235,7 +1236,7 @@ function cardEl(b: Board, items: Item[]): HTMLElement {
     const now = items.slice(lastMe + 1).filter((i): i is Extract<Item, { kind: 'text' }> => i.kind === 'text').at(-1);
     const waitingOnly = b.bg.length > 0 && !b.replying;
     // Its card block is for Royal (the analysis below shows it), not words to read here.
-    const said = now ? now.text.replace(/```royal[\s\S]*?(?:```|$)/g, '').trim() : '';
+    const said = now ? withoutBlock(now.text) : '';
     // Its session writes the note for a new one (J-120): the last words on the log are of the report before.
     const body = b.takeover.now === 'writing' ? [el('div', 'muted', '판이 길어져 새 세션에 넘기는 중입니다. 보통 1분 안팎이고, 끝나면 새 세션이 이어서 답합니다.')] : said ? [markdown(said)] : [el('div', 'muted', waitingOnly ? '맡은 세션이 뒤에서 하는 일이 끝나기를 기다립니다.' : '맡은 세션이 일하는 중입니다.')];
     pane.append(section('ana', `지금 · ${who(b)}`, ...body, ...bgEl(b), ...(waitingOnly ? [] : [workingEl()])));
