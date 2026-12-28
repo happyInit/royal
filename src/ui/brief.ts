@@ -226,12 +226,14 @@ export function morningOpen(): boolean {
 }
 
 // Shown once the first-run steps are done; how the person starts the day goes to start().
-export function showMorning(start: (how: Start, picks: number[]) => void): void {
-  if (morning || !morningDue()) return;
+// Whether it came up just now.
+export function showMorning(start: (how: Start, picks: number[]) => void): boolean {
+  if (morning || !morningDue()) return false;
   morning = start;
   $('scrim').hidden = false;
   void loadNews(true);
   renderMorning();
+  return true;
 }
 
 export function renderMorning(): void {

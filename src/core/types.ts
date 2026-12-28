@@ -108,6 +108,9 @@ export interface AgentPlugin {
   //    agent already has for a folder, so a hand can pick which ones to load.
   toolArgs?(tools: RoyalTools): string[];
   listMcp?(cwd: string): Promise<FoundTool[]>;
+  // Which of these servers a tool it used belongs to, by the agent's own name
+  // for the tool (J-148); null: none of them.
+  serverOf?(tool: string, servers: string[]): string | null;
   // 5. Offer its models and effort levels (the model window), and turn a pick
   //    into launch arguments. A pick is given at launch only: nothing is
   //    changed inside a running session.
@@ -268,6 +271,11 @@ export type ChatEvent =
   // bg: a command the call left running in the background, and the file the
   // agent writes its output to (12-24: the card shows its last line).
   | { type: 'toolResult'; id: string; error: boolean; text: string; bg?: { task: string; file: string } }
+  // A subagent's call (its messages are left out otherwise): its tool as it
+  // starts, whether it failed as it ends (J-148). For the core only; the
+  // window never gets it.
+  | { type: 'subCall'; id: string; name: string }
+  | { type: 'subResult'; id: string; error: boolean }
   | { type: 'done'; ok: boolean; costUsd: number | null; error?: string }
   // The work the session has running in the background now, the whole list
   // each time. For the core only; the window never gets it.
@@ -368,9 +376,11 @@ export interface PluginInfo {
 
 // 'aws-login' is the aws tool's own sign-in for one IAM Identity Center
 // session (named in `login`), 'gh-login' the gh tool's own sign-in for one
-// host (named in `login`); 'shell' is the person's own login shell (K-84), in
-// the folder given or else the work folder; the others belong to an agent plugin.
-export type TerminalKind = 'session' | 'login' | 'install' | 'aws-login' | 'gh-login' | 'shell';
+// host (named in `login`), 'tool-login' the sign-in command the person wrote
+// for a tool (named in `login`, never the command itself); 'shell' is the
+// person's own login shell (K-84), in the folder given or else the work
+// folder; the others belong to an agent plugin.
+export type TerminalKind = 'session' | 'login' | 'install' | 'aws-login' | 'gh-login' | 'tool-login' | 'shell';
 
 // A sign-in of something the person chose on the first-run screen, for the
 // login list (12-21, the person: the list shows the state, and a signed-out
@@ -381,9 +391,13 @@ export interface LoginRow {
   name: string;
   state: 'ok' | 'out' | 'unknown';
   note?: string;
-  // How to sign in again from Royal: the gh or aws tool's own sign-in, or the
-  // agent's own screen in the work folder (its MCP menu signs a tool in).
-  login?: { kind: 'gh-login' | 'aws-login' | 'session'; arg: string };
+  // How to sign in again from Royal: the gh or aws tool's own sign-in, the
+  // command the person wrote for the tool, or the agent's own screen in the
+  // work folder (its MCP menu signs a tool in).
+  login?: { kind: 'gh-login' | 'aws-login' | 'tool-login' | 'session'; arg: string };
+  // The person's own two commands for this tool (toolsignins.ts), empty when
+  // none; left out where there can be none.
+  commands?: { check: string; login: string };
 }
 
 export interface TerminalOpenParams {

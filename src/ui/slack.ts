@@ -8,7 +8,7 @@
 import type { SlackState, SlackStatus } from '../core/slack';
 import { channelLabel, SLACK_SCOPES, unreadWhy } from '../core/slackwords';
 import { call, onEvent } from './bridge';
-import { $, el, errText } from './dom';
+import { $, el, errText, labelled, textInput } from './dom';
 
 let st: SlackState | null = null;
 const listeners: (() => void)[] = [];
@@ -69,25 +69,6 @@ function said(e: unknown): string {
   return t;
 }
 
-function input(id: string, type: string, placeholder: string, value = ''): HTMLInputElement {
-  const i = el('input') as HTMLInputElement;
-  i.id = id;
-  i.type = type;
-  i.placeholder = placeholder;
-  i.value = value;
-  i.autocomplete = 'off';
-  i.spellcheck = false;
-  return i;
-}
-
-function field(label: string, ...inputs: HTMLElement[]): HTMLElement {
-  const f = el('label', 'skf');
-  const box = el('span', 'skin');
-  box.append(...inputs);
-  f.append(el('span', undefined, label), box);
-  return f;
-}
-
 export function openSlackSetup(): void {
   $('slack-scrim').hidden = false;
   renderSetup();
@@ -111,10 +92,10 @@ let note = '';
 function renderSetup(): void {
   const s = st;
   const keep = (id: string, fallback: string): string => document.getElementById(id) instanceof HTMLInputElement ? (document.getElementById(id) as HTMLInputElement).value : fallback;
-  const app = input('sk-app', 'password', s?.tokens ? '저장됨 · 바꿀 때만 적기' : 'xapp-…', keep('sk-app', ''));
-  const bot = input('sk-bot', 'password', s?.tokens ? '저장됨 · 바꿀 때만 적기' : 'xoxb-…', keep('sk-bot', ''));
-  const user = input('sk-user', 'text', 'U…', keep('sk-user', s?.setup.user ?? ''));
-  const on = input('sk-on', 'checkbox', '');
+  const app = textInput('sk-app', 'password', s?.tokens ? '저장됨 · 바꿀 때만 적기' : 'xapp-…', keep('sk-app', ''));
+  const bot = textInput('sk-bot', 'password', s?.tokens ? '저장됨 · 바꿀 때만 적기' : 'xoxb-…', keep('sk-bot', ''));
+  const user = textInput('sk-user', 'text', 'U…', keep('sk-user', s?.setup.user ?? ''));
+  const on = textInput('sk-on', 'checkbox', '');
   on.checked = document.getElementById('sk-on') instanceof HTMLInputElement ? (document.getElementById('sk-on') as HTMLInputElement).checked : (s?.setup.on ?? true);
 
   const look = LOOK[s?.status ?? 'unset'];
@@ -168,10 +149,10 @@ function renderSetup(): void {
 
   $('slack-modal').replaceChildren(
     head,
-    field('앱 수준 토큰', app),
-    field('봇 토큰', bot),
-    field('내 멤버 ID', user),
-    field('태그 받기', on),
+    labelled('앱 수준 토큰', app),
+    labelled('봇 토큰', bot),
+    labelled('내 멤버 ID', user),
+    labelled('태그 받기', on),
     el('div', 'sknote', '채널은 따로 적지 않습니다. 슬랙 채널에서 @iris를 부르고 초대하면, 그 채널에서 내가 단 태그를 받습니다.'),
     ...lacking(s),
     ...(note ? [el('div', 'sknote', note)] : []),

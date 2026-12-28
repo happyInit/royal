@@ -94,6 +94,20 @@ export function shellCommand(cwd: string): Command {
   return { file: loginShell(), args: ['-l'], cwd, env: utf8Lang(terminalEnv(freshEnv())) };
 }
 
+// One line (the person's own, or a maker's install line), run by the system's
+// shell in the login environment read once (env.ts), so no profile file runs
+// again for it. In a terminal tab the line is printed first, so the person sees
+// exactly what runs; a tool's check (J-148) runs with no terminal.
+const LINE_SHELL = '/bin/bash';
+
+export function shownLine(line: string, cwd: string, env: Env): Command {
+  return { file: LINE_SHELL, args: ['-c', `set -o pipefail; printf '\\033[2m$ %s\\033[0m\\n' "$1"; eval "$1"`, 'line', line], cwd, env };
+}
+
+export function quietLine(line: string): { file: string; args: string[] } {
+  return { file: LINE_SHELL, args: ['-c', line] };
+}
+
 // A command runs in a shell tab when the program in front of its terminal (its
 // foreground process, read by node-pty) is not the shell itself. Jobs left
 // behind with & do not count: a prompt's own helpers run that way too, and the

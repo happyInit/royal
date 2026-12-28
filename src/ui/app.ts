@@ -1,5 +1,5 @@
 import type { LoginRow } from '../core/types';
-import { call } from './bridge';
+import { call, onEvent } from './bridge';
 import { $, el, patch } from './dom';
 import { anyOpen, cardKey, initBoards, openNewBoard, renderBoards, startDay } from './board';
 import { closeDayEnd, dayEndOpen, initDayEnd, renderDayEnd } from './dayend';
@@ -21,6 +21,7 @@ import { initSsot, loadSsot, renderSsot, ssotShown } from './ssot';
 import { initPlace, placeRows } from './place';
 import { busy, down, loadPlugins, onChange, plugins, refreshAll, registered, setRegistered, statusOf, usable, type PluginView } from './state';
 import { initTerminals, openTab, setDock, toggleDock } from './terminals';
+import { closeToolLogin, initToolLogin, LOGIN_LOOK, openToolLogin, toolLoginOpen } from './toollogin';
 import { initBell, renderBellList, toast } from './toasts';
 
 type Pop = 'loginlist' | 'belllist' | 'refreshlist' | null;
@@ -36,34 +37,72 @@ let pop: Pop = null;
 // agent's MCP tools), next to the agents' own in the login list.
 let loginRows: LoginRow[] = [];
 let loginRowsBusy = false;
+// Asked for while the rows were being read, which may not hold it yet (a
+// sign-in that ended meanwhile, 다시 확인): read once more after.
+let loginsNext: { again: boolean } | null = null;
+// Readings are numbered as they are asked for. A tool's row read by itself
+// (J-148) stands until a reading of all of them that was asked for later.
+let loginsAsked = 0;
+const toolRead = new Map<string, { n: number; row: LoginRow }>();
+// The first reading of everything has been asked for (init).
+let started = false;
 const toolsDown = (): LoginRow[] => loginRows.filter((r) => r.state === 'out');
 // Signed out, agents and chosen tools together: the top button is green with none, red with any.
 // A Slack connection that is set up and down counts too (J-112).
 const signedOut = (): number => down().length + toolsDown().length + slackDown();
 
-async function refreshLogins(): Promise<void> {
-  if (loginRowsBusy) return;
+// look: the list was only opened; a reading under way answers it too.
+// since: something has happened that one under way may not hold.
+// again: the tools' own checks are asked anew as well.
+async function refreshLogins(why: 'look' | 'since' | 'again'): Promise<void> {
+  if (loginRowsBusy) {
+    if (why !== 'look') loginsNext = { again: why === 'again' || !!loginsNext?.again };
+    return;
+  }
   loginRowsBusy = true;
   render();
+  const n = ++loginsAsked;
   try {
-    loginRows = await call<LoginRow[]>('logins.state');
+    const rows = await call<LoginRow[]>('logins.state', { again: why === 'again' });
+    loginRows = rows.map((r) => {
+      const own = toolRead.get(r.id);
+      return own && own.n > n ? own.row : r;
+    });
   } catch {
     // The last rows stay.
   } finally {
     loginRowsBusy = false;
+    const next = loginsNext;
+    loginsNext = null;
     render();
+    if (next) void refreshLogins(next.again ? 'again' : 'since');
   }
 }
 
-// A sign-in again: the gh or aws tool's own, or the agent's screen in the work
-// folder for an MCP tool (its MCP menu signs the tool in). Read again after.
+// One tool's row by itself (J-148): its sign-in ended, its commands were kept,
+// or a board's call to it failed. A slow check of another does not hold it.
+async function readTool(method: 'logins.tool' | 'logins.setCommands', params: { name: string; again?: boolean; check?: string; login?: string }): Promise<LoginRow | null> {
+  const n = ++loginsAsked;
+  const row = await call<LoginRow | null>(method, params);
+  if (row && (toolRead.get(row.id)?.n ?? 0) < n) {
+    toolRead.set(row.id, { n, row });
+    loginRows = loginRows.map((r) => (r.id === row.id ? row : r));
+    render();
+  }
+  return row;
+}
+
+// A sign-in again: the gh or aws tool's own, the command the person wrote for
+// the tool (J-148), or the agent's screen in the work folder for an MCP tool
+// (its MCP menu signs the tool in). Read again after.
 async function loginTo(r: LoginRow): Promise<void> {
   const l = r.login;
   if (!l) return;
   setPop(null);
   if (l.kind === 'session') await openTab('session', 'claude', `Claude · ${baseName(l.arg)}`, l.arg);
-  else await openTab(l.kind, '', l.kind === 'gh-login' ? 'GitHub 로그인' : 'AWS 로그인', '', l.arg);
-  void refreshLogins();
+  else await openTab(l.kind, '', l.kind === 'gh-login' ? 'GitHub 로그인' : l.kind === 'aws-login' ? 'AWS 로그인' : `${r.name} 로그인`, '', l.arg);
+  if (l.kind === 'tool-login') await readTool('logins.tool', { name: l.arg, again: true }).catch(() => undefined);
+  else void refreshLogins('since');
 }
 
 const short = (p: string): string => (home && p.startsWith(home) ? '~' + p.slice(home.length) : p);
@@ -113,7 +152,7 @@ function renderLoginList(): void {
   again.disabled = busy() || loginRowsBusy || registered().length === 0;
   again.onclick = () => {
     void refreshAll();
-    void refreshLogins();
+    void refreshLogins('again');
   };
   const all = el('button', 'sb pri', '모두 로그인');
   const tools = toolsDown().filter((r) => r.login && r.login.kind !== 'session');
@@ -153,9 +192,10 @@ function renderLoginList(): void {
     const name = el('div');
     name.append(el('b', undefined, r.name));
     if (r.note) name.append(el('div', 'sc', r.note));
-    const st = r.state === 'ok' ? { cls: 'ok', text: '로그인됨' } : r.state === 'out' ? { cls: 'bad', text: '로그아웃' } : { cls: 'wait', text: '모름' };
+    const st = LOGIN_LOOK[r.state];
     const acts = el('span', 'la');
-    if (r.state !== 'ok' && r.login) acts.append(button(`lt-${r.id}`, '로그인', 'sb', () => void loginTo(r)));
+    if (r.login) acts.append(button(`lt-${r.id}`, '로그인', 'sb', () => void loginTo(r)));
+    if (r.commands) acts.append(button(`ls-${r.id}`, '설정', 'x', () => void openToolLogin(r)));
     row.append(name, el('span', st.cls, st.text), acts);
     box.append(row);
   }
@@ -184,7 +224,7 @@ function setPop(p: Pop): void {
     renderLoginList();
     placePop('loginlist', 'loginbtn');
     // Opening the list reads the state again.
-    void refreshLogins();
+    void refreshLogins('look');
   }
   if (p === 'belllist') {
     renderBellList();
@@ -277,7 +317,11 @@ function render(): void {
   renderMorning();
   renderDayEnd();
   // Today's greeting, once a day, when the first-run steps are done.
-  if (!setup) showMorning((how, picks) => void beginDay(how, picks));
+  // With the app left open since the day before, every sign-in is asked anew (J-148).
+  if (!setup && showMorning((how, picks) => void beginDay(how, picks)) && started) {
+    void refreshAll();
+    void refreshLogins('again');
+  }
 }
 
 // How the day starts, from the greeting: the boards Iris picked, or the cards of last time.
@@ -387,6 +431,11 @@ async function init(): Promise<void> {
   initSlack();
   onSlack(render);
   initPlace(render);
+  initToolLogin((name, c) => readTool('logins.setCommands', { name, ...c }));
+  // A tool a board called turned out signed in or out (J-148).
+  onEvent((event, p) => {
+    if (event === 'logins.changed') void readTool('logins.tool', { name: (p as { name: string }).name }).catch(() => undefined);
+  });
   onChange(render);
 
   // 최신화: a press starts it (or goes on where it stopped); while it runs, its steps and 멈춤.
@@ -421,7 +470,7 @@ async function init(): Promise<void> {
 
   document.addEventListener('mousedown', (e) => {
     const t = e.target as HTMLElement;
-    if (pop && !t.closest('#loginlist, #belllist, #refreshlist, #loginbtn, #bellbtn, #refreshbtn')) setPop(null);
+    if (pop && !t.closest('#loginlist, #belllist, #refreshlist, #loginbtn, #bellbtn, #refreshbtn, #tool-scrim')) setPop(null);
   });
   document.addEventListener('keydown', (e) => {
     const t = e.target as HTMLElement;
@@ -433,6 +482,7 @@ async function init(): Promise<void> {
     if (e.key === 'Escape') {
       if (e.defaultPrevented) return;
       if (pickerOpen()) closePicker();
+      else if (toolLoginOpen()) closeToolLogin();
       else if (pop) setPop(null);
       else if (slackModalOpen()) closeSlackModals();
       else if (dayEndOpen()) closeDayEnd();
@@ -467,7 +517,8 @@ async function init(): Promise<void> {
   await loadPlugins();
   await Promise.all([refreshAll(), loadSsot()]);
   greet();
-  void refreshLogins();
+  started = true;
+  void refreshLogins('look');
 }
 
 void init();

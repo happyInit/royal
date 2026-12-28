@@ -323,6 +323,8 @@ export class Boards {
     private readonly materials?: Materials,
     // A side task a board handed on, for Iris to ask the person (12-24).
     private readonly handTo: (h: Handoff) => void = () => undefined,
+    // A call to a tool the person chose ended in an error: it may be signed out (J-148).
+    private readonly toolFailed: (server: string) => void = () => undefined,
   ) {
     // A board that was working when the app closed waits for the person: the
     // stage stays as it was, and the next button goes on with the same conversation.
@@ -1318,6 +1320,7 @@ export class Boards {
       compactAt: () => (this.handsOn(this.takeover(id)) ? COMPACT_AT : COMPACT_STAYS),
       finish: (size) => this.finish(id, size),
       settled: () => this.afterReport(id),
+      failed: this.toolFailed,
       read: (tokens) => this.tally.read(id, tokens),
       tools: {
         // The map's tools, each question kept as one line of the board's record

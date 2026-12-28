@@ -32,6 +32,35 @@ const cctmp = join(root, 'cctmp');
 mkdirSync(cctmp, { recursive: true });
 writeFileSync(join(home, '.zshrc'), `export PATH="${bin}:$PATH"\nexport CLAUDE_CODE_TMPDIR="${cctmp}"\n`);
 writeFakeClaude(bin, rec);
+// A stand-in tool with a sign-in of its own (J-148): who is in by a file. It
+// reads that first and then takes a moment; beta's sign-in takes longer, so of
+// two started together one ends while the list is being read for the other.
+const signed = join(root, 'signed');
+mkdirSync(signed);
+writeFileSync(
+  join(bin, 'signer'),
+  `#!/bin/bash
+case "$1" in
+  whoami) [ -f '${signed}/'"$2" ]; said=$?; sleep 0.6; exit $said ;;
+  login) echo "signing $2 in"; [ "$2" = beta ] && sleep 0.5; sleep 0.5; touch '${signed}/'"$2" ;;
+esac
+`,
+  { mode: 0o755 },
+);
+// A stand-in gh for one scene of it (gh-on): its answer takes longer than its
+// sign-in, which so ends while the list is being read.
+writeFileSync(
+  join(bin, 'gh'),
+  `#!/bin/bash
+[ -f '${signed}/gh-on' ] || exit 1
+case "$1 $2" in
+  "auth status") [ -f '${signed}/gh' ]; said=$?; sleep 2
+    if [ $said = 0 ]; then echo '  ✓ Logged in to github.com account octo (keyring)'; else echo '  X Failed to log in to github.com account octo (keyring)'; exit 1; fi ;;
+  "auth login") sleep 1.2; touch '${signed}/gh' ;;
+esac
+`,
+  { mode: 0o755 },
+);
 // The stand-in Slack: made-up tokens (of pieces, so the leak scan finds none
 // here) and a made-up thread; one tag a moment after the first connection.
 const slackApp = ['xa', `pp-1-A0SHOT-${Date.now()}-notarealtoken`].join('');
@@ -59,7 +88,7 @@ const slackApi = await slack.start();
 // ROYAL_APP=<a packaged app's executable>: the same check on a release candidate
 // (tools/release-mac.sh) instead of the work tree.
 const shot = `--smoke-shot=${join(out, 'royal.png')}`;
-const p = spawn(process.env.ROYAL_APP || electron, process.env.ROYAL_APP ? [shot] : ['.', shot], { env: { ...process.env, HOME: home, ROYAL_TAIL_MS: '500', ROYAL_CLEAN_AFTER_MS: '500', ROYAL_SMOKE_DATA: data, ROYAL_SMOKE_IRIS: work, ROYAL_SLACK_API: slackApi, ROYAL_SMOKE_SLACK: JSON.stringify({ app: slackApp, bot: slackBot, user: 'UME0001', channel: 'CHELP01' }) }, stdio: ['ignore', 'pipe', 'inherit'] });
+const p = spawn(process.env.ROYAL_APP || electron, process.env.ROYAL_APP ? [shot] : ['.', shot], { env: { ...process.env, HOME: home, ROYAL_TAIL_MS: '500', ROYAL_CLEAN_AFTER_MS: '500', ROYAL_SMOKE_DATA: data, ROYAL_SMOKE_IRIS: work, ROYAL_SMOKE_TOOL: signed, ROYAL_SLACK_API: slackApi, ROYAL_SMOKE_SLACK: JSON.stringify({ app: slackApp, bot: slackBot, user: 'UME0001', channel: 'CHELP01' }) }, stdio: ['ignore', 'pipe', 'inherit'] });
 // Whole lines only: a line the pipe hands over in two pieces is kept until
 // its end comes.
 const printed = [];

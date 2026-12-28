@@ -142,6 +142,15 @@ a board's card says its own folder, whole, 폴더 열기 opens that folder, and 
 shot royal-board-clean-before.png
 shot royal-board-cleaned.png
 a board at Showdown says what its end deletes in its folder, and once over what went and what stayed
+a tool with no command of its own stands as the board's session said, its 설정 beside it
+shot royal-login-1-tool.png
+a tool's 설정 takes its two commands and says at once what the check said, a wrong command and a key refused included, Esc goes back to the list, and opened again it shows them
+shot royal-login-2-out.png
+a tool that is out counts on the top button, its sign-in to press beside it
+a list read from before a save does not put the tool's row back
+shot royal-login-3-all.png
+모두 로그인 opens every tool's own sign-in, and each is in once its tab ends, also of two that end close together
+a sign-in that ends while the list is being read shows once it is read again
 shot royal-slack-0-login.png
 the login list has the Slack row
 shot royal-place-login.png
@@ -168,9 +177,12 @@ shot royal-day-1-end.png
 하루 마무리 lists the boards at Showdown, the rest and seven days of numbers, with nothing chosen for the person
 shot royal-day-2-done.png
 the chosen board ended, the other stays, and the cards are put away
+shot royal-login-4-morning.png
+the next day's greeting reads the sign-ins again, and says which ran out
 the next day's greeting comes with the app left open and opens the boards left, in their places
 shot royal-day-3-numbers.png
 the briefing says today's numbers in a line, 7일 보기 opens the week alone, and Esc closes it
+a board's call to a tool that is out shows on the top button, the list closed
 a second start on the same data folder ends at once and the window comes forward
 quitting while a shell tab runs a command asks first, 그대로 두기 keeps the app
 no command left running after the app quit

@@ -5,6 +5,7 @@ import { promises as fs, constants as fsc } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { userEnv } from '../env';
+import { shownLine } from '../loginshell';
 import type { Command, Detection, Install } from '../types';
 
 type Env = Record<string, string>;
@@ -60,15 +61,9 @@ export function usualPlaces(bin: string, env: Env): Candidate[] {
   return list;
 }
 
-// Runs a maker's install script in a terminal. The command line is printed
-// first, so the user sees exactly what runs.
+// Runs a maker's install script in a terminal, its line shown first.
 export async function installScript(line: string): Promise<Command> {
-  return {
-    file: '/bin/bash',
-    args: ['-c', `set -o pipefail; printf '\\033[2m$ %s\\033[0m\\n' "$1"; eval "$1"`, 'install', line],
-    cwd: os.homedir(),
-    env: await userEnv(),
-  };
+  return shownLine(line, os.homedir(), await userEnv());
 }
 
 // An agent that is one command-line program.

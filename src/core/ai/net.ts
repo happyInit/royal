@@ -14,7 +14,10 @@ export const MASK = '‹가림›';
 // A name that means a secret, as a key in YAML, JSON, .ini or shell text.
 const SECRET_NAME = String.raw`[\w.-]*(?:pass(?:word|wd)?|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret|credentials?|auth[_-]?key)[\w.-]*`;
 
-const RULES: [RegExp, (m: string, ...g: string[]) => string][] = [
+type Rule = [RegExp, (m: string, ...g: string[]) => string];
+
+// Keys and tokens known by their shape alone, wherever they stand.
+const SHAPES: Rule[] = [
   [/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/g, () => MASK],
   [/\b(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,})/g, () => MASK],
   [/\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/g, () => MASK],
@@ -29,6 +32,9 @@ const RULES: [RegExp, (m: string, ...g: string[]) => string][] = [
     new RegExp(String.raw`([?&](?:${SECRET_NAME}|[\w.-]*signature|service[_-]?key|key|sig)=)([^\s&#"'\x60<>()\\]+)`, 'gi'),
     (m, head, value) => (isReference(value) || /^[{:]/.test(value) ? m : `${head}${MASK}`),
   ],
+];
+const RULES: Rule[] = [
+  ...SHAPES,
   // name: value · name = value · "name": "value" (a reference such as ${{ secrets.X }} or $VAR is no value).
   [
     new RegExp(String.raw`((?:^|[\s{,;"'])${SECRET_NAME}["']?\s*[:=]\s*)(["']?)([^\s"',;#}]+)\2`, 'gim'),
@@ -42,10 +48,15 @@ function isReference(v: string): boolean {
   return /^\$\{?\{?|^<.*>$|^%\(|^\{\{/.test(v) || v === MASK || /^(true|false|null|none|yes|no|required|optional)$/i.test(v) || v.length < 4;
 }
 
-export function net(text: string): { text: string; masked: number } {
+// Whether a line holds a key or a token known by its shape (a command the
+// person writes, toolsignins.ts: the rules by a name nearby or by a long run of
+// letters would take ordinary commands for one).
+export const keyIn = (line: string): boolean => net(line, SHAPES).masked > 0;
+
+export function net(text: string, rules = RULES): { text: string; masked: number } {
   let masked = 0;
   let out = text;
-  for (const [re, to] of RULES) {
+  for (const [re, to] of rules) {
     out = out.replace(re, (...a: unknown[]) => {
       const m = a[0] as string;
       const r = to(m, ...(a.slice(1, -2) as string[]));

@@ -199,6 +199,17 @@ Scripts, results and repositories with work not pushed stay where they are, and 
 node dist/core/clean.js ~/.royal/boards/b1 --dry
 ```
 
+#### Tools that sign in with their own command (optional)
+
+The login list shows each MCP tool you chose as the agent reports it. A tool started as a local program can look connected while it is signed out, because it signs in with its own command, not through MCP. Press 설정 beside such a tool and give it its commands:
+
+- 확인 명령 (check): exits with 0 when the tool is signed in, for example `mytool whoami`. The list then says whether it is, and a tool that is signed out counts on the Login button.
+- 로그인 명령 (sign in): opens in a terminal tab, for example `mytool login`. With both commands, 모두 로그인 signs the tool in with the others. With this one alone Royal cannot tell whether the tool is signed in, so its 로그인 button is always there.
+
+The check runs in your work folder when you save it, when Royal starts, when the day's greeting comes, when you open the list (within a minute, only for a tool that was signed out) or press 다시 확인, after a sign-in, and when a board's call to the tool fails; never on a timer. Royal reads its exit code and drops what it prints. The commands stay in the app's data on this computer, and one with a key or a token written in it is refused.
+
+A check that also fails when the network or the tool's server is down shows the tool as signed out then. To tell the two apart, let it look for the tool's own words: `! mytool whoami 2>&1 | grep -q 'not signed in'`.
+
 #### Calling Iris from Slack (optional)
 
 Tag `@iris` in a Slack thread, and Royal reads the thread and hands it to Iris, who opens a board. The words that come with the tag are the request; the rest of the thread goes along marked as material other people wrote. Royal writes nothing to Slack.

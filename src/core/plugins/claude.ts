@@ -678,12 +678,18 @@ export class ClaudePlugin extends CliAgent implements AgentPlugin {
     } catch {
       return [];
     }
-    // Messages of subagents are left out of the window (their result comes back as a tool result).
-    if (typeof o.parent_tool_use_id === 'string') return [];
     const blocks = (m: unknown): Record<string, unknown>[] => {
       const c = (m as { content?: unknown } | undefined)?.content;
       return Array.isArray(c) ? (c as Record<string, unknown>[]) : [];
     };
+    // Messages of subagents are left out of the window (their result comes back
+    // as a tool result); the core hears only of their calls and how those ended.
+    if (typeof o.parent_tool_use_id === 'string')
+      return blocks(o.message).flatMap((b): ChatEvent[] => {
+        if (o.type === 'assistant' && b.type === 'tool_use') return [{ type: 'subCall', id: String(b.id ?? ''), name: String(b.name ?? '') }];
+        if (o.type === 'user' && b.type === 'tool_result') return [{ type: 'subResult', id: String(b.tool_use_id ?? ''), error: b.is_error === true }];
+        return [];
+      });
     switch (o.type) {
       case 'system':
         if (o.subtype === 'init') return [{ type: 'started', session: String(o.session_id ?? ''), model: typeof o.model === 'string' ? o.model : null, commands: Array.isArray(o.slash_commands) ? (o.slash_commands as unknown[]).filter((x): x is string => typeof x === 'string') : [] }];
@@ -761,6 +767,10 @@ export class ClaudePlugin extends CliAgent implements AgentPlugin {
       if (week && typeof week.percent === 'number') return { weekPercent: week.percent, resetsAt: typeof week.resets_at === 'string' ? week.resets_at : null };
     }
     return { weekPercent: null, resetsAt: null };
+  }
+
+  serverOf(tool: string, servers: string[]): string | null {
+    return servers.find((n) => tool.startsWith(`mcp__${toolServer(n)}__`)) ?? null;
   }
 
   // `claude mcp list` checks each server, then prints one line per server:

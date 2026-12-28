@@ -12,10 +12,10 @@ import { IrisChat } from './iris/chat';
 import { MapWork, type MapState } from './map/map';
 import { handoffMessage, IRIS_INSTRUCTIONS, irisTools, slackMessage } from './iris/front';
 import { mapToolsNoting, type MapAsked } from './iris/maptools';
-import { chosenLogins } from './logins';
+import { chosenLogins, type LoginSources } from './logins';
 import { materialId, Materials } from './materials';
 import { resetUserEnv, userEnv } from './env';
-import { shellCommand } from './loginshell';
+import { shellCommand, shownLine } from './loginshell';
 import { Slack, slackSetup } from './slack';
 import { WorkModels, WORKS } from './models';
 import { ClaudePlugin } from './plugins/claude';
@@ -31,7 +31,8 @@ import { Refresh, type StepEnd, type StepRun } from './refresh';
 import { Scanner, type ScanPlan, type ScanProgress, type ScanTarget } from './ssot/scan';
 import { Store } from './store';
 import { Terminals } from './terminals';
-import type { AgentPlugin, Command, PluginInfo, TerminalOpenParams, WorkKind } from './types';
+import { ToolSignIns } from './toolsignins';
+import type { AgentPlugin, Command, LoginRow, PluginInfo, TerminalOpenParams, WorkKind } from './types';
 import { Usage } from './usage';
 
 const send = (msg: unknown): void => {
@@ -316,7 +317,14 @@ const boards = new Boards(
   materials,
   // A side task a board hands on goes to Iris, who asks the person (12-24).
   (h) => iris.receive(handoffMessage(h)),
+  // A tool whose call failed is asked whether it is signed out (J-148).
+  (name) => void tools.failed(name),
 );
+// The sign-ins of the tools the person chose, by the commands they wrote (J-148).
+const tools = new ToolSignIns(db, userEnv, () => workFolder(), () => catalog.chosen('mcp'), (name) => send({ event: 'logins.changed', params: { name } }));
+const loginSources = (again: unknown): LoginSources => ({ chosen: (kind) => catalog.chosen(kind), env: userEnv, workFolder: () => iris.state().folder, seenTools: () => boards.seenTools(), tools, again: again === true });
+// One tool's row by itself: a slow one of the others does not hold it.
+const loginOf = async (name: string, again: unknown): Promise<LoginRow | undefined> => (await chosenLogins({ ...loginSources(again), chosen: (kind) => catalog.chosen(kind).filter((n) => kind === 'mcp' && n === name) }))[0];
 // Slack (J-112): the person's tag in a Slack thread goes to Iris, as a request
 // typed in its window would; the thread goes with it as material. The tokens
 // come from the shell's vault and stay in memory here.
@@ -610,14 +618,19 @@ const handlers: Record<string, (p: Params) => unknown> = {
     if (!m) throw new Error('no such material');
     return { id: m.id, source: m.source, at: m.at, meta: m.meta, text: m.text, board: m.board, boardName: m.board ? boards.label(m.board) : null };
   },
-  // The sign-ins of what was chosen on the first-run screen, for the login list.
-  'logins.state': () =>
-    chosenLogins({
-      chosen: (kind) => catalog.chosen(kind),
-      env: userEnv,
-      workFolder: () => iris.state().folder,
-      seenTools: () => boards.seenTools(),
-    }),
+  // The sign-ins of what was chosen on the first-run screen, for the login
+  // list, or one tool's. again: the tools' own checks (J-148) are asked anew.
+  'logins.state': (p) => chosenLogins(loginSources(p.again)),
+  'logins.tool': (p) => loginOf(text(p.name, 'name'), p.again),
+  // The person's own two commands for a tool (J-148), from its window in the
+  // login list only: no board and not Iris has a way to write them. Its row
+  // comes back with the check asked at once, so what it does shows right there.
+  'logins.commands': (p) => tools.commands(text(p.name, 'name')),
+  'logins.setCommands': (p) => {
+    const name = text(p.name, 'name');
+    tools.set(name, { check: p.check, login: p.login });
+    return loginOf(name, true);
+  },
   // The model window: the agent, model and effort level each kind of work runs
   // with, and the launch arguments that come from it.
   'models.window': () => models.window(),
@@ -647,6 +660,12 @@ const handlers: Record<string, (p: Params) => unknown> = {
       const host = text(p.login, 'login');
       if (!/^[A-Za-z0-9.-]+$/.test(host)) throw new Error('bad host');
       cmd = { file: 'gh', args: ['auth', 'login', '--hostname', host, '--web'], cwd: os.homedir(), env: await userEnv() };
+    } else if (p.kind === 'tool-login') {
+      // The sign-in the person wrote for a tool (J-148). The screen names the
+      // tool; the command is the one kept here.
+      const line = tools.commands(text(p.login, 'login')).login;
+      if (!line) throw new Error('이 도구에는 로그인 명령이 없습니다');
+      cmd = shownLine(line, workFolder(), await userEnv());
     } else if (p.kind === 'shell') {
       // The person's own shell (K-84): no agent in it, and Royal reads nothing
       // typed there. In the folder given, else where the sessions run.
@@ -698,6 +717,7 @@ process.stdin.on('end', () => {
   slack.shutdown();
   iris.shutdown();
   boards.shutdown();
+  tools.shutdown();
   terminals.closeAll();
   process.exit(0);
 });

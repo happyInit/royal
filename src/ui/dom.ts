@@ -59,6 +59,27 @@ export function avatar(src: string, size: number): HTMLImageElement {
   return i;
 }
 
+// A box to write in, in a settings window (Slack's, a tool's sign-in).
+export function textInput(id: string, type: string, placeholder: string, value = ''): HTMLInputElement {
+  const i = el('input');
+  i.id = id;
+  i.type = type;
+  i.placeholder = placeholder;
+  i.value = value;
+  i.autocomplete = 'off';
+  i.spellcheck = false;
+  return i;
+}
+
+// A row of such a window: its name, then its boxes.
+export function labelled(label: string, ...inputs: HTMLElement[]): HTMLElement {
+  const f = el('label', 'skf');
+  const box = el('span', 'skin');
+  box.append(...inputs);
+  f.append(el('span', undefined, label), box);
+  return f;
+}
+
 export const hm = (d = new Date()): string => d.toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit', hour12: false });
 export const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 

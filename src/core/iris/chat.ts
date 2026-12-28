@@ -134,6 +134,8 @@ export interface ChatWho {
   finish?: (size: { tokens: number; window: number | null }) => string | null;
   // A reply that was told so has ended by itself, and nothing of the message is left.
   settled?: () => void;
+  // Told of a chosen server whose tool's call ended in an error (J-148).
+  failed?: (server: string) => void;
   // A place of its own for what the work makes (a board's folder, J-119):
   // asked as the conversation's process starts, before its instructions.
   // null: none.
@@ -229,6 +231,9 @@ export class AgentChat {
   // That reply is over: a turn that starts now of itself is of the message it
   // did not read (settle). tell: it ended by itself, so who.settled is told.
   private settling: { timer: NodeJS.Timeout; tell: boolean } | null = null;
+  // The calls under way to the servers the person chose, a subagent's too, by
+  // the call's id (who.failed).
+  private calls = new Map<string, string>();
   // Lines of Royal's instructions the running process's conversation has not
   // been told (newsFor), and all of them once they went to it with a message:
   // kept as told when that turn ends (settings, <key>.told).
@@ -702,6 +707,16 @@ export class AgentChat {
           if (unread) this.settleDone();
           continue;
         }
+        if ((ev.type === 'tool' || ev.type === 'subCall') && this.proc === p) {
+          const server = this.who.failed && this.agent?.serverOf?.(ev.name, this.chosenTools());
+          if (server) this.calls.set(ev.id, server);
+        }
+        if (ev.type === 'toolResult' || ev.type === 'subResult') {
+          const server = this.calls.get(ev.id);
+          this.calls.delete(ev.id);
+          if (server && ev.error) this.who.failed?.(server);
+        }
+        if (ev.type === 'subCall' || ev.type === 'subResult') continue;
         if (ev.type === 'tasks') {
           if (this.proc !== p) continue;
           if (this.tasks.some((t) => !ev.tasks.some((x) => x.id === t.id))) this.dueFrom = Date.now();
@@ -1094,6 +1109,7 @@ export class AgentChat {
     this.hushing = false;
     this.told = false;
     this.toolNow = null;
+    this.calls.clear();
     this.hadTasks = false;
     this.dueFrom = 0;
     this.own = false;

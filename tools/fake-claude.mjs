@@ -58,6 +58,7 @@
 // OTHERSESSION the file is one Royal is not to read. Whose step it waits for
 // (J-141) is in its card with FOR-PERSON or FOR-MACHINE, left out otherwise;
 // WITH-RUN gives the person something to do by hand; AT-SHOWDOWN heads it so.
+// CALLFAILS <tool> (J-148): a call to that tool of a server's ends in an error.
 // LINESEP (12-27): a tool whose result holds U+2028 and U+2029, as they are and
 // as escapes; the reply says again what it was asked. LONGWRITE <n>: asks to
 // write n Korean letters, and says whether they came back whole.
@@ -518,6 +519,10 @@ rl.createInterface({ input: process.stdin }).on('line', async (line) => {
     out({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 't7', name: 'Edit', input: { file_path: file, old_string: 'a', new_string: 'b' } }] } });
     out({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 't7', is_error: !!fail, content: fail ? 'String to replace not found in file.' : 'The file has been updated.' }] } });
     reply = fail ? 'edit failed' : 'edited';
+  } else if (text.includes('CALLFAILS ')) {
+    out({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'tf', name: text.split('CALLFAILS ')[1].split(' ')[0], input: {} }] } });
+    out({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'tf', is_error: true, content: 'You are not signed in.' }] } });
+    reply = '[Turn · High Card] 그 도구가 로그아웃되어 있습니다.';
   } else if (text.includes('IMPACT')) {
     // A change proposed with what may be affected (12-23): the map first, then the report's row.
     out({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 't6', name: 'mcp__royal__map_find', input: { query: 'payments' } }] } });

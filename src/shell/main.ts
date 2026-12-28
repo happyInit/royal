@@ -26,7 +26,9 @@ const CORE_METHODS = new Set([
   'boards.place', 'boards.setPlace',
   // The side tasks boards handed on (12-24): their lines in the Iris window, and its 열지 않기.
   'boards.handoffs', 'boards.declineHandoff',
-  'iris.state', 'iris.folder', 'iris.send', 'iris.stop', 'iris.reset', 'iris.answer', 'iris.pick', 'logins.state',
+  'iris.state', 'iris.folder', 'iris.send', 'iris.stop', 'iris.reset', 'iris.answer', 'iris.pick',
+  // The sign-ins; the person's own commands for a tool's (J-148) are written from the window only.
+  'logins.state', 'logins.tool', 'logins.commands', 'logins.setCommands',
   // The map in the SSOT window (src/ui/map.ts): its line, finding an item, an item's card.
   'map.state', 'map.find', 'map.item',
   // Slack (J-112): how it stands, the person's setup, and a material's text.
@@ -1321,6 +1323,90 @@ function createWindow(): void {
           await shot('board-cleaned');
           console.log(`smoke: a board at Showdown says what its end deletes in its folder, and once over what went and what stayed=${tidyBefore && tidyAfter && tidyFits && !fs.existsSync(path.join(tidyDir, 't', 'node_modules')) && fs.existsSync(path.join(tidyDir, 't', 'package.json')) && fs.existsSync(path.join(tidyDir, 'mine', 'note.md'))}: ${String(await run(tidyLine))}`);
           await run('delete document.hasFocus; true');
+          // A tool's own sign-in (J-148): tools/iris-shot.mjs has a stand-in tool,
+          // signer, that is in or out by a file (ROYAL_SMOKE_TOOL). The person
+          // writes its two commands in the window its row opens; one that is out
+          // counts on the top button, and 모두 로그인 signs it in with the others.
+          const signed = process.env.ROYAL_SMOKE_TOOL ?? '';
+          const byId = (id: string): string => `[id="${id}"]`;
+          const toolRow = (n: string): string => `(document.querySelector('${byId(`ls-mcp:${n}`)}')?.closest('.lrow')?.innerText ?? '').replace(/\\s+/g, ' ').trim()`;
+          const loginTop = `(document.getElementById('loginbtn').textContent + (document.getElementById('loginbtn').classList.contains('lg-ok') ? ' ok' : ''))`;
+          const chooseTools = async (on: boolean): Promise<void> => {
+            for (const name of ['alpha', 'beta']) await core.call('ssot.choose', { kind: 'mcp', name, on });
+          };
+          if (signed) {
+            await chooseTools(true);
+            await click('#loginbtn');
+            await until(`/설정$/.test(${toolRow('alpha')}) && /설정$/.test(${toolRow('beta')})`, 10_000);
+            const asReported = String(await run(`${toolRow('alpha')} + ' | ' + ${toolRow('beta')} + ' | ' + ${loginTop}`));
+            console.log(`smoke: a tool with no command of its own stands as the board's session said, its 설정 beside it=${asReported === 'alpha 로그인됨 설정 | beta 로그인 필요 로그아웃 로그인 설정 | 로그인 1'}: ${asReported}`);
+            const write = (check: string, login: string): Promise<unknown> =>
+              run(`(() => { for (const [id, x] of ${JSON.stringify([['tl-check', check], ['tl-login', login]])}) document.getElementById(id).value = x; document.getElementById('tl-login').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); return true; })()`);
+            const said = `(document.querySelector('#tool-modal .skh')?.lastChild?.textContent ?? '')`;
+            await click(byId('ls-mcp:alpha'));
+            const writes = await until(`document.activeElement?.id === 'tl-check'`, 5_000);
+            await write('signerr whoami alpha', 'signer login alpha');
+            const notFound = await until(`${said} === '모름 · 명령을 찾지 못함'`, 10_000);
+            await write('signer whoami alpha', 'signer login alpha');
+            await until(`${said} === '로그아웃'`, 10_000);
+            await write(`signer whoami --with ${['gh', 'p_', 'A1b2C3d4E5'.repeat(3)].join('')}`, '');
+            const noKey = await until(`/^키나 토큰은 적지 않습니다/.test(document.getElementById('tl-note').textContent) && ${said} === '로그아웃'`, 10_000);
+            await write('signer whoami alpha', 'signer login alpha');
+            const saysOut = await until(`${said} === '로그아웃' && document.getElementById('tl-note').textContent === ''`, 10_000);
+            await shot('login-1-tool');
+            await run(`(document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })), true)`);
+            const backToList = await until(`document.getElementById('tool-scrim').hidden && document.getElementById('loginlist').classList.contains('show')`, 3_000);
+            await click(byId('ls-mcp:alpha'));
+            const kept = await until(`document.getElementById('tl-check')?.value === 'signer whoami alpha' && document.getElementById('tl-login').value === 'signer login alpha' && ${said} === '로그아웃'`, 5_000);
+            await click('#tl-close');
+            console.log(`smoke: a tool's 설정 takes its two commands and says at once what the check said, a wrong command and a key refused included, Esc goes back to the list, and opened again it shows them=${writes && notFound && noKey && saysOut && backToList && kept}: ${JSON.stringify({ writes, notFound, noKey, saysOut, backToList, kept })}`);
+            await click(byId('ls-mcp:beta'));
+            await until(`document.activeElement?.id === 'tl-check'`, 5_000);
+            await write('signer whoami beta', 'signer login beta');
+            await until(`${said} === '로그아웃'`, 10_000);
+            await click('#tl-close');
+            const counted = await until(`${toolRow('alpha')} === 'alpha 로그아웃 로그인 설정' && ${toolRow('beta')} === 'beta 판에서 로그인 필요 로그아웃 로그인 설정' && ${loginTop} === '로그인 2'`, 10_000);
+            const fits = (await run(`(() => { const box = document.getElementById('loginlist').getBoundingClientRect(); return [...document.querySelectorAll('#loginlist .lrow button')].every((b) => { const r = b.getBoundingClientRect(); return r.right <= box.right && r.left >= box.left && r.height < 40; }); })()`)) === true;
+            await shot('login-2-out');
+            console.log(`smoke: a tool that is out counts on the top button, its sign-in to press beside it=${counted && fits}: ${String(await run(`${toolRow('alpha')} + ' | ' + ${toolRow('beta')} + ' | ' + ${loginTop}`))}`);
+            // Saved while the list is being read, which takes until the slowest tool
+            // has answered and holds what this one's old check said.
+            await click(byId('ls-mcp:alpha'));
+            await until(`document.activeElement?.id === 'tl-check'`, 5_000);
+            await click('#loginlist .lh .sb');
+            await write('true', 'signer login alpha');
+            const savedIn = await until(`${said} === '로그인됨'`, 5_000);
+            const reading = await run(`document.querySelector('#loginlist .lh .sb').disabled`);
+            await until(`!document.querySelector('#loginlist .lh .sb').disabled`, 5_000);
+            const stands = String(await run(toolRow('alpha')));
+            console.log(`smoke: a list read from before a save does not put the tool's row back=${savedIn && reading === true && stands === 'alpha 로그인됨 설정'}: ${JSON.stringify({ savedIn, reading, stands })}`);
+            await write('signer whoami alpha', 'signer login alpha');
+            await until(`${said} === '로그아웃'`, 5_000);
+            await click('#tl-close');
+            await click('#loginlist .lh .sb.pri');
+            const names = `[...document.querySelectorAll('#ttabs .ttab .t')].map((t) => t.textContent).filter((t) => / 로그인$/.test(t)).join()`;
+            const opened = await until(`${names} === 'alpha 로그인,beta 로그인' && ${screenText}.includes('$ signer login beta')`, 10_000);
+            await shot('login-3-all');
+            const allIn = await until(`${loginTop} === '로그인 ok'`, 15_000);
+            await click('#loginbtn');
+            const inNow = await until(`${toolRow('alpha')} === 'alpha 로그인됨 설정' && ${toolRow('beta')} === 'beta 판에서 로그인 필요 로그인됨 설정'`, 10_000);
+            await click('#loginbtn');
+            console.log(`smoke: 모두 로그인 opens every tool's own sign-in, and each is in once its tab ends, also of two that end close together=${opened && allIn && inNow}: ${JSON.stringify({ opened, allIn, inNow, top: await run(loginTop) })}`);
+            // GitHub's sign-in ends while the list, opened meanwhile, is being read.
+            fs.writeFileSync(path.join(signed, 'gh-on'), '');
+            await core.call('ssot.choose', { kind: 'github', name: 'octo', on: true });
+            await click('#loginbtn');
+            const ghOut = await until(`${loginTop} === '로그인 1'`, 10_000);
+            await click(byId('lt-gh:github.com/octo'));
+            await click('#loginbtn');
+            const ghIn = await until(`${loginTop} === '로그인 ok'`, 12_000);
+            console.log(`smoke: a sign-in that ends while the list is being read shows once it is read again=${ghOut && ghIn}: ${JSON.stringify({ ghOut, ghIn, top: await run(loginTop) })}`);
+            await click('#loginbtn');
+            await core.call('ssot.choose', { kind: 'github', name: 'octo', on: false });
+            fs.rmSync(path.join(signed, 'gh-on'));
+            await run(`([...document.querySelectorAll('#ttabs .ttab')].filter((t) => / 로그인$/.test(t.querySelector('.t').textContent)).forEach((t) => t.querySelector('.x').click()), true)`);
+            await chooseTools(false);
+          }
           // Slack (J-112): tools/iris-shot.mjs runs a stand-in Slack on this
           // computer (ROYAL_SLACK_API) that tags Iris once the app connects. The
           // person sets it up from the login list; the tag reaches Iris, Iris
@@ -1465,10 +1551,23 @@ function createWindow(): void {
           const stateOf = (id: number): string => after.find((b) => b.id === id)?.state ?? '';
           console.log(`smoke: the chosen board ended, the other stays, and the cards are put away=${dayDone && stateOf(endA) === 'done' && stateOf(endB) === 'mine'}: ${String(await run(`[...document.querySelectorAll('#day-modal .bl li')].map((l) => l.textContent).join(' | ')`)).slice(0, 300)}`);
           await click('#day-ok');
-          // The next day, with the app left open.
+          // The next day, with the app left open. A tool's sign-in ran out meanwhile (J-148).
+          if (signed) {
+            await chooseTools(true);
+            await click('#loginbtn');
+            await until(`${toolRow('alpha')} === 'alpha 로그인됨 설정'`, 10_000);
+            await click('#loginbtn');
+            fs.rmSync(path.join(signed, 'alpha'));
+          }
           await run(`(localStorage.setItem('royal.brief.day', '"2000-1-1"'), true)`);
           await core.call('boards.mark', { id: mk.id, kind: 'undone', on: false });
           const nextDay = await until(`!document.getElementById('scrim').hidden && !!document.getElementById('brief-last')`, 10_000);
+          if (signed) {
+            const greeting = `(document.querySelector('#brief-modal .lg')?.innerText ?? '').replace(/\\s+/g, ' ')`;
+            const ranOut = await until(`/^1\\. 로그인 1개 끊김 alpha 로그아웃 로그인/.test(${greeting})`, 10_000);
+            await shot('login-4-morning');
+            console.log(`smoke: the next day's greeting reads the sign-ins again, and says which ran out=${ranOut}: ${String(await run(greeting))}`);
+          }
           await click('#brief-last');
           const inPlace = await until(`!!document.querySelector('${card(endB)}') && !!document.querySelector('${card(mk.id)}') && !document.querySelector('${card(endA)}')`, 10_000);
           console.log(`smoke: the next day's greeting comes with the app left open and opens the boards left, in their places=${nextDay && inPlace}: ${String(await run(`JSON.stringify([...document.querySelectorAll('#board-main .pane')].map((p) => Number(p.dataset.id)))`))}, ended ${endA}`);
@@ -1485,6 +1584,19 @@ function createWindow(): void {
           console.log(`smoke: the briefing says today's numbers in a line, 7일 보기 opens the week alone, and Esc closes it=${alone && shut && /답 \d+번/.test(today)}: ${today}`);
           await click('#cw-brief');
           await click('#fab');
+          // A tool that is out when a board calls it: the call fails, and the top
+          // button says so with the list closed (J-148).
+          if (signed) {
+            fs.writeFileSync(path.join(signed, 'alpha'), '');
+            await wait(1_100); // an answer of this second is not asked for twice
+            await click('#loginbtn');
+            const inAgain = await until(`${loginTop} === '로그인 ok'`, 10_000);
+            await click('#loginbtn');
+            fs.rmSync(path.join(signed, 'alpha'));
+            await core.call('boards.raise', { id: mk.id, text: 'CALLFAILS mcp__alpha__read' });
+            const caught = await until(`${loginTop} === '로그인 1' && !document.getElementById('loginlist').classList.contains('show')`, 15_000);
+            console.log(`smoke: a board's call to a tool that is out shows on the top button, the list closed=${inAgain && caught}: ${JSON.stringify({ inAgain, caught, top: await run(loginTop), row: await run(toolRow('alpha')) })}`);
+          }
           // One app per data folder (12-23): a second start on this check's own
           // folder ends at once, and the window comes forward (made small
           // first, so coming forward shows).
