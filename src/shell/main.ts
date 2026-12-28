@@ -1625,6 +1625,55 @@ function createWindow(): void {
           await click('#brief-last');
           const inPlace = await until(`!!document.querySelector('${card(endB)}') && !!document.querySelector('${card(mk.id)}') && !document.querySelector('${card(endA)}')`, 10_000);
           console.log(`smoke: the next day's greeting comes with the app left open and opens the boards left, in their places=${nextDay && inPlace}: ${String(await run(`JSON.stringify([...document.querySelectorAll('#board-main .pane')].map((p) => Number(p.dataset.id)))`))}, ended ${endA}`);
+          // The night passes again with the app left open and 하루 마무리 not pressed
+          // (12-28: no greeting came then). It comes, and offers the cards on the
+          // screen as they are: 그대로 열기 moves none, 하루 시작 puts its picks
+          // first and closes none, and what was being written in a card stays.
+          const nightPasses = async (): Promise<boolean> => {
+            await run(`(localStorage.setItem('royal.brief.day', '"2000-1-1"'), true)`);
+            await core.call('boards.mark', { id: mk.id, kind: 'undone', on: false });
+            return until(`!document.getElementById('scrim').hidden`, 10_000);
+          };
+          const ownWords = `document.querySelector('${card(mk.id)} .free')`;
+          const written = '밤새 쓰다 만 글';
+          const cardsNow = `[...document.querySelectorAll('#board-main > .colx')].map((c) => [...c.querySelectorAll('.pane')].map((p) => p.dataset.id).join('+')).join(' ')`;
+          await run(`(() => { const f = ${ownWords}; f.value = '${written}'; f.dispatchEvent(new Event('input')); return true; })()`);
+          // The board that has waited longest is closed: 하루 시작 would open it first, 그대로 열기 leaves it closed.
+          const longest = Number(await run(`document.querySelector('#board-main .pane').dataset.id`));
+          await click(`${card(longest)} [data-act="close"]`);
+          await until(`!document.querySelector('${card(longest)}')`, 5_000);
+          const leftOpen = String(await run(cardsNow));
+          const openBefore = Number(await run(`document.querySelectorAll('#board-main .pane').length`));
+          const night1 = await nightPasses();
+          const asTheyAre = await until(`document.getElementById('brief-last')?.textContent === '지난번 열어 둔 판 ${openBefore}개 그대로 열기'`, 5_000);
+          await shot('day-4-left-open');
+          // It may be hours old when the person comes to it (a day starts at four):
+          // the first move over it asks the sign-ins anew, not every move.
+          let anew = 'no tool';
+          if (signed) {
+            const greeting = `(document.querySelector('#brief-modal .lg')?.innerText ?? '').replace(/\\s+/g, ' ')`;
+            const move = `(document.body.dispatchEvent(new MouseEvent('mousemove', { bubbles: true })), true)`;
+            const out0 = await until(`/alpha 로그아웃/.test(${greeting})`, 10_000);
+            fs.writeFileSync(path.join(signed, 'alpha'), '');
+            await wait(1_100);
+            await run(move);
+            await wait(1_500);
+            const still = await run(`/alpha 로그아웃/.test(${greeting})`);
+            await run(`((window.__now = Date.now), (Date.now = () => window.__now.call(Date) + 11 * 60_000), true)`);
+            await run(move);
+            const in1 = await until(`/alpha 로그인됨/.test(${greeting}) && !/로그아웃/.test(${greeting})`, 10_000);
+            await run(`((Date.now = window.__now), true)`);
+            anew = `${out0} ${still} ${in1}`;
+          }
+          await click('#brief-last');
+          await wait(1_500); // cards that moved are drawn once their boards are read
+          const lastMoves = !((await until(`document.getElementById('scrim').hidden`, 5_000)) && String(await run(cardsNow)) === leftOpen && (await run(`${ownWords}.value`)) === written);
+          const night2 = await nightPasses();
+          await click('#brief-start');
+          const startKeeps = await until(`document.getElementById('scrim').hidden && ${JSON.stringify(leftOpen.split(/[ +]/))}.every((id) => !!document.querySelector('#board-main .pane[data-id="' + id + '"]')) && document.querySelector('#board-main .pane').dataset.id === '${longest}' && ${ownWords}?.value === '${written}'`, 15_000);
+          const sameDay = !(await run(`!document.getElementById('scrim').hidden`));
+          await run(`(() => { const f = ${ownWords}; f.value = ''; f.dispatchEvent(new Event('input')); return true; })()`);
+          console.log(`smoke: a night with the app left open and no 하루 마무리 brings the greeting too: the cards stay as they are or behind its picks, nothing written is lost, and the sign-ins are asked anew when the person comes=${night1 && asTheyAre && !lastMoves && night2 && startKeeps && sameDay && (!signed || anew === 'true true true')}: ${JSON.stringify({ night1, asTheyAre, openBefore, lastMoves, night2, startKeeps, sameDay, anew })}`);
           if (await run(`document.getElementById('chatw').hidden`)) await click('#fab');
           await until(`!!document.getElementById('brief-fold')`, 5_000);
           if (await run(`!document.getElementById('day-numbers')`)) await click('#cw-brief');

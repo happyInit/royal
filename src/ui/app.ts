@@ -43,9 +43,12 @@ let loginsNext: { again: boolean } | null = null;
 // Readings are numbered as they are asked for. A tool's row read by itself
 // (J-148) stands until a reading of all of them that was asked for later.
 let loginsAsked = 0;
+let loginsAskedAt = 0;
 const toolRead = new Map<string, { n: number; row: LoginRow }>();
 // The first reading of everything has been asked for (init).
 let started = false;
+// What the greeting says of the sign-ins is asked anew when it is older than this.
+const GREETING_OLD = 10 * 60_000;
 const toolsDown = (): LoginRow[] => loginRows.filter((r) => r.state === 'out');
 // Signed out, agents and chosen tools together: the top button is green with none, red with any.
 // A Slack connection that is set up and down counts too (J-112).
@@ -60,6 +63,7 @@ async function refreshLogins(why: 'look' | 'since' | 'again'): Promise<void> {
     return;
   }
   loginRowsBusy = true;
+  loginsAskedAt = Date.now();
   render();
   const n = ++loginsAsked;
   try {
@@ -318,10 +322,13 @@ function render(): void {
   renderDayEnd();
   // Today's greeting, once a day, when the first-run steps are done.
   // With the app left open since the day before, every sign-in is asked anew (J-148).
-  if (!setup && showMorning((how, picks) => void beginDay(how, picks)) && started) {
-    void refreshAll();
-    void refreshLogins('again');
-  }
+  if (!setup && showMorning((how, picks) => void beginDay(how, picks)) && started) askSignIns();
+}
+
+// Every sign-in asked anew, for the greeting (J-148).
+function askSignIns(): void {
+  void refreshAll();
+  void refreshLogins('again');
 }
 
 // How the day starts, from the greeting: the boards Iris picked, or the cards of last time.
@@ -467,6 +474,13 @@ async function init(): Promise<void> {
     openIrisWindow(t);
   };
   $('newhand').onclick = () => openIrisWindow();
+
+  // A new day starts at four, so with the app left open the greeting is up hours
+  // before the person: it says how the sign-ins stand as they come to it (12-28).
+  const come = (): void => {
+    if (started && morningOpen() && Date.now() - loginsAskedAt > GREETING_OLD) askSignIns();
+  };
+  for (const e of ['mousemove', 'keydown', 'focus']) window.addEventListener(e, come);
 
   document.addEventListener('mousedown', (e) => {
     const t = e.target as HTMLElement;

@@ -118,13 +118,17 @@ let heldW: number[] = [];
 let heldFocus: number | null = null;
 let heldPreview: number | null = null;
 
-export const heldCount = (): number => (held ? held.flat().length : 0);
+// The cards of last time: those held for the greeting, or, with the app left
+// open over the night, those still on the screen (12-28).
+export const heldCount = (): number => (held ?? cols).flat().length;
 
 // The day starts with the boards Iris picked (each in a column, as many as
 // fit), or with the cards of last time in their places. A card opened while
 // the greeting was up stays, at the end.
 export async function startDay(how: 'start' | 'last', picks: number[]): Promise<number> {
   const extra = openIds();
+  // The app was left open: they are in their places already.
+  if (how === 'last' && !held) return extra.length;
   if (how === 'last' && held) {
     cols = held;
     colW = heldW.length === cols.length ? heldW : cols.map(() => COL_W);

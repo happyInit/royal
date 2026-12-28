@@ -246,13 +246,15 @@ export function finishMorning(how: Start): void {
   if ($('scrim').hidden) return;
   save(DAY, dayKey());
   $('scrim').hidden = true;
-  morning?.(how, waiting().map((b) => b.id));
+  // Today's is over: the next day's comes too with the app left open, 하루 마무리 pressed or not (12-28).
+  const start = morning;
+  morning = null;
+  start?.(how, waiting().map((b) => b.id));
 }
 
-// 하루 마무리 was pressed: the next day's greeting comes, also when the app stays open.
+// 하루 마무리 was pressed: no greeting comes for this day any more.
 export function dayEnded(): void {
   save(DAY, dayKey());
-  morning = null;
 }
 
 export function initBrief(opts: { logins: () => BriefLogin[] }): void {
