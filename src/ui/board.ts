@@ -11,15 +11,15 @@ import type { Board, BoardView } from '../core/boards/boards';
 import type { Cleaned } from '../core/boards/clean-said';
 import type { ChatEvent } from '../core/types';
 import { call, onEvent } from './bridge';
-import { applyEvent, askEl, copyText, type Item, itemEl, itemsFromLog, markdown, PICTURE_TYPES, type Picture, readPictures, thumbsEl, workingEl } from './chatview';
+import { applyEvent, askEl, copyText, type Item, itemsFromLog, markdown, PICTURE_TYPES, type Picture, putLines, readPictures, thumbsEl, workingEl } from './chatview';
 import { withoutBlock } from '../core/boards/block';
 import { aboutBy, calledBy, nameWhyOf } from '../core/boards/names';
 import { channelLabel } from '../core/slackwords';
-import { $, clock, el, errText, load, patch, save } from './dom';
+import { $, clock, el, errText, load, patch, place, save, timeEl } from './dom';
 import { icon, named } from './icons';
 import { modelWindow, openPicker, pickLabel } from './pickmodel';
 import { ding } from './sound';
-import { changed } from './state';
+import { changed, changedSoon } from './state';
 import { openShellFor } from './terminals';
 import { toast } from './toasts';
 import { W } from './words';
@@ -77,7 +77,16 @@ let previewId: number | null = null;
 const mini = new Set<number>();
 let heldMini: number[] = [];
 // Each open board's record, and what its conversation has drawn in this run of the app.
-const open = new Map<number, { view: BoardView; items: Item[] }>();
+interface Open {
+  view: BoardView;
+  items: Item[];
+  // The board's side as words, to see whether the next look differs, and a
+  // number that is another when it did: the card's key is made at every draw.
+  words: string;
+  rev: number;
+}
+const open = new Map<number, Open>();
+let revs = 0;
 // Why an open card's board has not come, said in the card's place (blankFor),
 // or on the card as it was drawn last (staleEl). 12-27: one that did not come
 // left its place empty with no word, and a press on its row looked like a
@@ -91,7 +100,7 @@ let termId: number | null = null;
 let drawn = '';
 // Each card as drawn, with what it was drawn from: the board's side and the
 // person's choices on it (base · ui, see cardFor).
-const cardNodes = new Map<number, { base: string; ui: string; node: HTMLElement }>();
+const cardNodes = new Map<number, { base: string; ui: string; now: string; node: HTMLElement }>();
 // A Korean syllable being put together (IME composition) in a box, and a
 // card that waits for it to be drawn again.
 let composing = false;
@@ -389,8 +398,42 @@ function took(id: number, view: BoardView): void {
   }
   // The conversation drawn so far stays when the core's copy is not newer.
   const items = view.log.length ? itemsFromLog(view.log) : had && had.items.length ? had.items : fromRecords(view);
-  open.set(id, { view, items });
+  // Words still coming are not in the core's copy (it keeps them once they are
+  // whole): the ones here stay, or news of the board meanwhile would cut off their start.
+  const coming = had?.items.at(-1);
+  if (coming?.kind === 'text' && coming.live && items !== had?.items && view.state === 'going') {
+    const last = items.at(-1);
+    if (!(last?.kind === 'text' && last.text.startsWith(coming.text))) items.push(coming);
+  }
+  // (The conversation's log is in the items; the card shows of it only what its session says now.)
+  const words = JSON.stringify({ ...view, log: null });
+  open.set(id, { view, items, words, rev: had?.words === words ? had.rev : ++revs });
   missed.delete(id);
+}
+
+// A board changed: the list and, with its card open, the board itself are asked
+// for again. One look at a time for each board: news that comes during one is
+// one more look after it, so a run of it never piles up whole boards on their
+// way here (a long board's conversation is a few MB).
+const looks = new Map<number, boolean>();
+async function look(id: number): Promise<void> {
+  if (looks.has(id)) {
+    looks.set(id, true);
+    return;
+  }
+  try {
+    do {
+      looks.set(id, false);
+      await loadList();
+      drawn = '';
+      changed();
+      if (!isOpen(id)) continue;
+      await loadView(id);
+      changed();
+    } while (looks.get(id));
+  } finally {
+    looks.delete(id);
+  }
 }
 
 // Whether the person is in a card's box for their own words.
@@ -406,14 +449,6 @@ function fromRecords(v: BoardView): Item[] {
 }
 
 // ---- Words
-
-export function ago(iso: string): string {
-  const m = Math.floor((Date.now() - new Date(iso).getTime()) / 60_000);
-  if (m < 1) return '방금';
-  if (m < 60) return `${m}분`;
-  const h = Math.floor(m / 60);
-  return h < 24 ? `${h}시간` : `${Math.floor(h / 24)}일`;
-}
 
 // The state as a label and its kind (the mockup's colours: amber waits for a decision, blue for the person's hand).
 export function label(b: Board): { text: string; cls: string; dot: string } {
@@ -470,7 +505,11 @@ function li(b: Board): HTMLElement {
   const l = label(b);
   const m = el('div', 'm');
   m.append(el('span', `dot ${l.dot || 'd-mut'}`), el('span', undefined, l.text));
-  if (waits(b)) m.append(el('span', undefined, `· ${ago(b.updatedAt)}`));
+  if (waits(b)) {
+    const long = el('span', undefined, '· ');
+    long.append(timeEl('ago', b.updatedAt));
+    m.append(long);
+  }
   // By its name (12-24), what it is about in the name's hover; one with no name yet by its title.
   const t = el('div', 't', calledBy(b));
   if (aboutBy(b)) t.title = aboutBy(b);
@@ -790,8 +829,12 @@ function bgEl(b: Board): HTMLElement[] {
   const box = el('div', 'bgwork');
   const watch = onlyWatch(b);
   box.title = watch ? '이 판이 뒤에서 지켜보고 있습니다. 하시면 알아채고 스스로 이어서 일합니다. 멈춤을 누르면 지켜보기를 멈춥니다.' : `이 일이 끝나면 판이 스스로 이어서 일합니다. ${b.hand ? '' : '그때까지는 내 차례가 아닙니다. '}멈춤을 누르면 이 일까지 모두 멈춥니다.`;
-  const minutes = (since: string): number => Math.max(0, Math.floor((Date.now() - Date.parse(since)) / 60_000));
-  box.append(`${watch ? '지켜보는 중' : '뒤에서 일하는 중'}: ${b.bg.map((t) => `${t.what || (t.kind === 'local_agent' ? '하위 에이전트' : '이름 없는 일')}${t.since ? `(${clock(t.since)}부터 · ${minutes(t.since)}분째)` : ''}`).join(' · ')}`);
+  const line = el('span', undefined, `${watch ? '지켜보는 중' : '뒤에서 일하는 중'}: `);
+  b.bg.forEach((t, i) => {
+    line.append(`${i ? ' · ' : ''}${t.what || (t.kind === 'local_agent' ? '하위 에이전트' : '이름 없는 일')}`);
+    if (t.since) line.append(`(${clock(t.since)}부터 · `, timeEl('nth', t.since), ')');
+  });
+  box.append(line);
   b.bg.forEach((t, i) => {
     if (!t.last) return;
     const key = `${b.id}:${i}:${t.what}`;
@@ -1058,6 +1101,32 @@ function setMini(id: number, on: boolean): void {
   changed();
 }
 
+const waitsOnWork = (b: Board): boolean => b.bg.length > 0 && !b.replying;
+
+// The last words of a session since the person's.
+function lastWords(items: Item[]): string {
+  for (let i = items.length - 1; i >= 0 && items[i]!.kind !== 'me'; i--) {
+    const it = items[i]!;
+    if (it.kind === 'text') return it.text;
+  }
+  return '';
+}
+
+// What a working board's session says now, in its section of the card.
+function nowEl(b: Board, items: Item[]): HTMLElement {
+  // Its card block is for Royal (the analysis below shows it), not words to read here.
+  const said = withoutBlock(lastWords(items));
+  const e =
+    // Its session writes the note for a new one (J-120): the last words on the log are of the report before.
+    b.takeover.now === 'writing'
+      ? el('div', 'muted', '판이 길어져 새 세션에 넘기는 중입니다. 보통 1분 안팎이고, 끝나면 새 세션이 이어서 답합니다.')
+      : said
+        ? markdown(said)
+        : el('div', 'muted', waitsOnWork(b) ? '맡은 세션이 뒤에서 하는 일이 끝나기를 기다립니다.' : '맡은 세션이 일하는 중입니다.');
+  e.dataset.now = '';
+  return e;
+}
+
 function cardEl(b: Board, items: Item[]): HTMLElement {
   const u = uiOf(b.id);
   const ended = b.state === 'done' || b.state === 'folded';
@@ -1104,7 +1173,8 @@ function cardEl(b: Board, items: Item[]): HTMLElement {
   const rank = el('span', 'rank', b.importance ?? '중요도 정하는 중');
   rank.title = b.meaning ? `중요도: ${b.meaning}` : '중요도';
   if (b.meaning) rank.append(el('span', 'rm', ` · ${short(b.meaning)}`));
-  const state = el('span', `lbl ${l.cls}`, `${l.text}${waits(b) ? ` · ${ago(b.updatedAt)}` : ''}`);
+  const state = el('span', `lbl ${l.cls}`, l.text);
+  if (waits(b)) state.append(' · ', timeEl('ago', b.updatedAt));
   // ■ before the word (J-94): it stops the work behind too, the costliest press
   // here. By the state it ends, so the title line keeps its buttons.
   // Not while the session only writes its note for a new one (J-120): nothing of the board's work runs.
@@ -1231,16 +1301,7 @@ function cardEl(b: Board, items: Item[]): HTMLElement {
   // While the session works: what it says it is doing now, and how long it has
   // been quiet; the work it has running in the background, and since when
   // (J-93). Waiting on that work only, it is not thinking: no clock for that.
-  if (going) {
-    const lastMe = items.map((i) => i.kind).lastIndexOf('me');
-    const now = items.slice(lastMe + 1).filter((i): i is Extract<Item, { kind: 'text' }> => i.kind === 'text').at(-1);
-    const waitingOnly = b.bg.length > 0 && !b.replying;
-    // Its card block is for Royal (the analysis below shows it), not words to read here.
-    const said = now ? withoutBlock(now.text) : '';
-    // Its session writes the note for a new one (J-120): the last words on the log are of the report before.
-    const body = b.takeover.now === 'writing' ? [el('div', 'muted', '판이 길어져 새 세션에 넘기는 중입니다. 보통 1분 안팎이고, 끝나면 새 세션이 이어서 답합니다.')] : said ? [markdown(said)] : [el('div', 'muted', waitingOnly ? '맡은 세션이 뒤에서 하는 일이 끝나기를 기다립니다.' : '맡은 세션이 일하는 중입니다.')];
-    pane.append(section('ana', `지금 · ${who(b)}`, ...body, ...bgEl(b), ...(waitingOnly ? [] : [workingEl()])));
-  }
+  if (going) pane.append(section('ana', `지금 · ${who(b)}`, nowEl(b, items), ...bgEl(b), ...(waitsOnWork(b) ? [] : [workingEl()])));
 
   // What the person is to do themselves, and that the board sees it done and
   // goes on by itself (J-141, 12-27 user: "Pr 머지를 기다리는데 말을 안해줘서 내가
@@ -1583,10 +1644,10 @@ function footEl(b: Board, u: CardUi, going: boolean): HTMLElement {
 // said, the model, the 터미널 button) and the person's choices on the card.
 // The words being typed are in neither: the boxes keep them, so typing never
 // draws the card again under the caret (12-21).
-function baseKey(id: number, o: { view: BoardView; items: Item[] }): string {
-  const last = o.items[o.items.length - 1];
-  return JSON.stringify([o.view, pickLabel(o.view.pick), o.items.length, last && last.kind === 'text' ? last.text.length : 0, termId === id, missed.get(id) ?? null]);
-}
+const baseKey = (id: number, o: Open): string => JSON.stringify([o.rev, pickLabel(o.view.pick), termId === id, missed.get(id) ?? null]);
+// What its session has said and done so far, which the card shows while it
+// works. (The words themselves: a log that is full keeps its length.)
+const nowKey = (o: Open): string => (o.view.state === 'going' ? `${o.items.length} ${o.items.at(-1)?.kind} ${lastWords(o.items)}` : '');
 const uiKey = (u: CardUi): string => JSON.stringify([u.pick, u.ask, u.archive, u.more, u.prompt, u.result, u.steps, u.pics.length, u.keep]);
 // A card's own screen state: its UI, and the background lines opened to their last lines (bgEl).
 const cardUi = (id: number): string => uiKey(uiOf(id)) + JSON.stringify([...tailOpen].filter((k) => k.startsWith(`${id}:`)));
@@ -1599,14 +1660,23 @@ function cardFor(id: number): HTMLElement | null {
   if (!o) return blankFor(id);
   const base = baseKey(id, o);
   const ui = cardUi(id);
+  const now = nowKey(o);
   const had = cardNodes.get(id);
-  if (had && had.base === base && had.ui === ui) return had.node;
+  if (had && had.base === base && had.ui === ui) {
+    // Words that come as it works go in their own place: the card stays, and the button under the mouse with it.
+    if (had.now !== now) {
+      had.now = now;
+      had.node.querySelector('[data-now]')?.replaceWith(nowEl(o.view, o.items));
+      had.node.querySelector('.imwork')?.replaceWith(workingEl());
+    }
+    return had.node;
+  }
   if (had && composing && had.node.contains(document.activeElement)) {
     late = true;
     return had.node;
   }
   const node = cardEl(o.view, o.items);
-  cardNodes.set(id, { base, ui, node });
+  cardNodes.set(id, { base, ui, now, node });
   return node;
 }
 
@@ -1666,7 +1736,7 @@ function blankFor(id: number): HTMLElement | null {
     body.append(el('div', undefined, `까닭: ${why}`), el('div', 'muted', '판과 그 기록은 그대로 있습니다. 다시 열어도 같으면 하던 답이 끝난 뒤 Royal을 껐다 켜 보세요.'), again);
   } else body.append(el('div', 'muted', '판의 내용을 가져오고 있습니다.'));
   pane.append(stripEl(b), head, body);
-  cardNodes.set(id, { base, ui: '', node: pane });
+  cardNodes.set(id, { base, ui: '', now: '', node: pane });
   return pane;
 }
 
@@ -1685,7 +1755,7 @@ function typingAt(main: HTMLElement): (() => void) | null {
         ? `input[name="${CSS.escape(a.name)}"][value="${CSS.escape(a.value)}"]`
         : null;
   const box = a instanceof HTMLInputElement || a instanceof HTMLTextAreaElement ? a : null;
-  const caret = box && box.selectionStart !== null ? { from: box.selectionStart, to: box.selectionEnd ?? box.selectionStart, dir: box.selectionDirection ?? 'none', left: box.scrollLeft } : null;
+  const caret = box && box.selectionStart !== null ? { from: box.selectionStart, to: box.selectionEnd ?? box.selectionStart, dir: box.selectionDirection ?? 'none', left: box instanceof HTMLInputElement ? box.scrollLeft : 0 } : null;
   return () => {
     if (document.activeElement === a) return;
     const to = a.isConnected ? a : id && sel ? main.querySelector<HTMLElement>(`.pane[data-id="${id}"] ${sel}`) : null;
@@ -1694,22 +1764,12 @@ function typingAt(main: HTMLElement): (() => void) | null {
     if (caret && (to instanceof HTMLInputElement || to instanceof HTMLTextAreaElement)) {
       try {
         to.setSelectionRange(caret.from, caret.to, caret.dir);
-        to.scrollLeft = caret.left;
+        if (to instanceof HTMLInputElement) to.scrollLeft = caret.left;
       } catch {
         // A kind of box without a caret.
       }
     }
   };
-}
-
-// Puts exactly these nodes in a box, in this order, moving only those out of place.
-function place(box: HTMLElement, kids: HTMLElement[]): void {
-  const want = new Set<Element>(kids);
-  for (const n of [...box.children]) if (!want.has(n)) n.remove();
-  kids.forEach((k, i) => {
-    const at = box.children[i] ?? null;
-    if (at !== k) box.insertBefore(k, at);
-  });
 }
 
 // The cards in their columns. What is in place stays in place: Chrome takes
@@ -1795,38 +1855,48 @@ export function cardKey(key: string): boolean {
   return true;
 }
 
-// The 기록 panel: what the chosen board's session did, its tools included.
-// Drawn again only when that changed; it follows the end only when it was at
-// the end (reading further up stays put).
-let termDrawn = '';
+// The 기록 panel: what the chosen board's session did, its tools included. It
+// follows the end only when it was at the end (reading further up stays put).
+let termHead = '';
+let termEnd = true;
 function renderTerm(): void {
   const t = $('bd-term');
   const o = termId !== null ? open.get(termId) : undefined;
   t.hidden = !o;
   if (!o) {
-    termDrawn = '';
+    termHead = '';
+    t.replaceChildren();
     return;
   }
-  const key = JSON.stringify([termId, o.view.name, o.view.title, who(o.view), o.items.length, o.items[o.items.length - 1] ?? null]);
-  if (key === termDrawn) return;
-  const old = t.querySelector<HTMLElement>('.tb');
-  const same = t.dataset.id === String(termId);
-  const atEnd = !old || !same || old.scrollTop + old.clientHeight >= old.scrollHeight - 30;
-  const top = old?.scrollTop ?? 0;
-  termDrawn = key;
-  t.dataset.id = String(termId);
-  const head = el('div', 'th');
-  const close = el('button', undefined, '✕');
-  close.onclick = () => {
-    termId = null;
-    drawn = '';
-    changed();
-  };
-  head.append(el('span', undefined, [calledBy(o.view), aboutBy(o.view), who(o.view)].filter(Boolean).join(' · ')), close);
-  const body = el('div', 'tb');
-  body.append(...(o.items.length ? o.items.map(itemEl) : [el('div', 'muted', '이 앱을 켠 뒤로 이 판 세션이 한 일이 아직 없습니다.')]));
-  t.replaceChildren(head, body);
-  body.scrollTop = atEnd ? body.scrollHeight : top;
+  const head = [calledBy(o.view), aboutBy(o.view), who(o.view)].filter(Boolean).join(' · ');
+  // Another board's lines start in a box of their own.
+  let body = t.dataset.id === String(termId) ? t.querySelector<HTMLElement>('.tb') : null;
+  const fresh = !body;
+  if (!body) {
+    body = el('div', 'tb');
+    const b = body;
+    const atEnd = (): void => {
+      termEnd = b.scrollTop + b.clientHeight >= b.scrollHeight - 30;
+    };
+    b.addEventListener('scroll', atEnd);
+    // A fold opened to read is where the person is, though nothing scrolled (toggle does not bubble).
+    b.addEventListener('toggle', atEnd, true);
+    termEnd = true;
+    t.dataset.id = String(termId);
+    t.replaceChildren(el('div', 'th'), body);
+  }
+  if (fresh || head !== termHead) {
+    termHead = head;
+    const close = el('button', undefined, '✕');
+    close.onclick = () => {
+      termId = null;
+      drawn = '';
+      changed();
+    };
+    t.querySelector('.th')!.replaceChildren(el('span', undefined, head), close);
+  }
+  const none = (): HTMLElement[] => (o.items.length ? [] : [el('div', 'muted', '이 앱을 켠 뒤로 이 판 세션이 한 일이 아직 없습니다.')]);
+  if (putLines(body, o.items, { again: fresh, before: none }) && termEnd) body.scrollTop = body.scrollHeight;
 }
 
 export function renderBoards(): void {
@@ -2153,7 +2223,7 @@ export function initBoards(hold = false): void {
       const o = open.get(p.id);
       if (o && p.ev.type !== 'tools') {
         applyEvent(o.items, p.ev);
-        changed();
+        changedSoon();
       }
     } else if (name === 'board.removed') {
       const id = (params as { id: number }).id;
@@ -2163,15 +2233,7 @@ export function initBoards(hold = false): void {
         changed();
       });
     } else if (name === 'board.changed' || name === 'board.ask') {
-      const p = params as { id: number };
-      void (async () => {
-        await loadList();
-        drawn = '';
-        changed();
-        if (!isOpen(p.id)) return;
-        await loadView(p.id);
-        changed();
-      })();
+      void look((params as { id: number }).id);
     }
   });
   void (async () => {

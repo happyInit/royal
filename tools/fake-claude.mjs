@@ -59,6 +59,7 @@
 // (J-141) is in its card with FOR-PERSON or FOR-MACHINE, left out otherwise;
 // WITH-RUN gives the person something to do by hand; AT-SHOWDOWN heads it so.
 // CALLFAILS <tool> (J-148): a call to that tool of a server's ends in an error.
+// PIECES <n> (12-28): a reply that comes in n pieces, a line each, ten at a time.
 // LINESEP (12-27): a tool whose result holds U+2028 and U+2029, as they are and
 // as escapes; the reply says again what it was asked. LONGWRITE <n>: asks to
 // write n Korean letters, and says whether they came back whole.
@@ -613,6 +614,7 @@ rl.createInterface({ input: process.stdin }).on('line', async (line) => {
   else if (text === 'Call' || text.startsWith('Call:')) reply = '[Showdown · High Card] 다 했습니다.\\n\\n\`\`\`royal\\n' + JSON.stringify({ analysis: [['결과', '다 했습니다'], ['받은 말', text]] }) + '\\n\`\`\`';
   else if (text.includes('MD')) reply = '**Iris** 시험 답입니다.\\n\\n- 첫째 줄\\n- 둘째 줄\\n\\n\`\`\`\\nls -la\\n\`\`\`';
   else if (img) reply = 'image ' + img.source.media_type + ' ' + Buffer.from(img.source.data, 'base64').length;
+  else if (/PIECES \\d+/.test(text)) reply = '[Turn · High Card] 조각 시험입니다.\\n' + Array.from({ length: Number(/PIECES (\\d+)/.exec(text)[1]) }, (_, i) => (i + 1) + '번째 조각입니다.').join('\\n');
   else reply = 'echo: ' + text;
   // What a word starts (a watch, BGWATCH) it starts all the same.
   if (!front) reply = written('next-reply') || reply;
@@ -624,7 +626,11 @@ rl.createInterface({ input: process.stdin }).on('line', async (line) => {
   const calls = /CALLS ([\\d,]+)/.exec(text);
   if (calls) for (const [i, n] of calls[1].split(',').entries()) for (const block of [{ type: 'thinking', thinking: 'hm' }, { type: 'text', text: '보는 중' }]) out({ type: 'assistant', message: { id: 'msg-' + process.pid + '-' + turns + '-' + i, model: 'test-model', usage: { input_tokens: 2, cache_creation_input_tokens: 8, cache_read_input_tokens: Number(n) - 10, output_tokens: 5 }, content: [block] } });
   turns++;
-  out({ type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: reply.slice(0, 2) } } });
+  let sent = 0;
+  for (const piece of /PIECES \\d+/.test(text) ? reply.match(/[^\\n]*\\n?/g).filter(Boolean) : [reply.slice(0, 2)]) {
+    out({ type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: piece } } });
+    if (++sent % 10 === 0) await new Promise((r) => setTimeout(r, 30));
+  }
   out({ type: 'assistant', message: { model: 'test-model', usage: usage(), content: [{ type: 'text', text: reply }] } });
   // It has said something and works on (rec/hang-after), until it is stopped.
   if (!front && fs.existsSync(rec + '/hang-after') && (await cancellable(30000))) {

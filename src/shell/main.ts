@@ -191,6 +191,19 @@ function createWindow(): void {
     // sign-in runs), a session in the terminal, the login list, and, with
     // ROYAL_FAKE_INSTALL=1, the install step of an agent this computer lacks.
     const prefix = smokeShot.replace(/\.png$/, '');
+    // Whatever a scene presses, the person's own clipboard stays as it is: the
+    // page's is stood in for at every load (12-28: a scene after a reload, which
+    // had taken the stand-in away, copied its words over what the person had there).
+    win.webContents.on('did-finish-load', () => {
+      void win?.webContents.executeJavaScript(`(() => {
+        window.__copied = null;
+        const take = (t) => { window.__copied = t; return Promise.resolve(); };
+        Object.defineProperty(navigator.clipboard, 'writeText', { configurable: true, value: take });
+        Object.defineProperty(navigator.clipboard, 'write', { configurable: true, value: take });
+        document.execCommand = () => false;
+        return true;
+      })()`);
+    });
     win.webContents.once('did-finish-load', () => {
       void (async () => {
         const wait = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
@@ -300,8 +313,8 @@ function createWindow(): void {
           const replied = await until(`!!document.querySelector('#im-msgs .imai pre')`, 15_000);
           console.log(`smoke: a reply drawn from Markdown=${replied}`);
           // Every code block copies whole (12-24, user 14:47 via planning: "전부 다 복사할
-          // 수 있는 형태로"). The page's clipboard is stood in for, so the person's own is untouched.
-          await run(`(() => { window.__copied = null; Object.defineProperty(navigator.clipboard, 'writeText', { configurable: true, value: (t) => { window.__copied = t; return Promise.resolve(); } }); return true; })()`);
+          // 수 있는 형태로").
+          await run('window.__copied = null; true');
           await click('#im-msgs .imai .codebox .copyb');
           const codeCopied = await until(`window.__copied === 'ls -la' && document.querySelector('#im-msgs .imai .codebox .copyb')?.textContent === '복사함'`, 3_000);
           console.log(`smoke: a code block in a reply has a copy button that copies it whole=${codeCopied}`);
@@ -393,9 +406,9 @@ function createWindow(): void {
           await run(`document.activeElement?.blur(); true`);
           console.log(`smoke: a digit is a letter in the own-words box, empty too=${letters === '1234'}, from outside it 3 opens Check's reason=${checkBox} and 2 puts the caret in it, the next digit a letter=${caretIn && after2}, Enter and Space never press the Call button=${held.state === 'mine' && held.stage === 'Preflop'}: ${JSON.stringify(letters)}`);
           // A command the person runs: on the card whole (not folded, not cut), and its copy
-          // button copies it whole. The page's clipboard is stood in for, so the person's own is untouched.
+          // button copies it whole.
           const cmd = ((await core.call('boards.view', { id: 1 })) as { card?: { run?: [string, string][] } }).card?.run?.[0]?.[1] ?? '';
-          await run(`(() => { window.__copied = null; Object.defineProperty(navigator.clipboard, 'writeText', { configurable: true, value: (t) => { window.__copied = t; return Promise.resolve(); } }); return true; })()`);
+          await run('window.__copied = null; true');
           const cmdShown = await run(`(() => { const p = document.querySelector('${P(1)} .run .runcmd'); return !!p && p.textContent === ${JSON.stringify(cmd)} && p.getClientRects().length > 0; })()`);
           await click(`${P(1)} [data-act="copy-0"]`);
           const copied = await until(`window.__copied === ${JSON.stringify(cmd)} && document.querySelector('${P(1)} [data-act="copy-0"]')?.textContent === '복사함'`, 3_000);
@@ -794,7 +807,79 @@ function createWindow(): void {
           const term = await until(`!document.getElementById('bd-term').hidden && /touch x/.test(document.getElementById('bd-term').textContent)`, 5_000);
           console.log(`smoke: tools not on the card=${String(noTools)}, in its 기록=${term}`);
           await shot('board-7-record');
+          // A reply comes in hundreds of pieces (12-28 user: "순간적으로 키가 아예 안먹히는
+          // 경우가 있네"): what is on the screen stays, a fold the person opened to read too,
+          // where it is; only the line being written is drawn again, once a frame at most.
+          interface Calm {
+            came: boolean;
+            kept: boolean;
+            fold: boolean;
+            still: boolean;
+            draws: number;
+            cards: number;
+          }
+          const pieces = async (box: string, send: () => Promise<unknown>, end: string): Promise<Calm> => {
+            // At the end of a low window, as one that follows what comes, with the fold the
+            // last line of it (those after it out of sight): opened, it pushes the end away.
+            await run(`(() => {
+              const box = document.querySelector('${box}');
+              const f = [...box.querySelectorAll('details')].at(-1);
+              for (let n = [...box.children].find((x) => x.contains(f)).nextElementSibling; n; n = n.nextElementSibling) n.style.display = 'none';
+              box.style.maxHeight = '140px';
+              box.scrollTop = box.scrollHeight;
+              return true;
+            })()`);
+            await wait(200);
+            await run(`(() => {
+              const box = document.querySelector('${box}');
+              const f = [...box.querySelectorAll('details')].at(-1);
+              const long = document.createElement('div');
+              long.style.height = '300px';
+              f.append(long);
+              f.open = true;
+              // (The briefing on top says the time, and that goes on.)
+              const w = (window.__pieces = { at: [...box.children].filter((n) => !n.classList.contains('imwork') && !n.classList.contains('bf')), fold: f, top: f.getBoundingClientRect().top, draws: 0, cards: 0 });
+              w.seen = new MutationObserver((l) => {
+                for (const m of l) for (const n of m.addedNodes) {
+                  if (n.classList?.contains('live')) w.draws++;
+                  if (n.classList?.contains('pane')) w.cards++;
+                }
+              });
+              w.seen.observe(document.body, { childList: true, subtree: true });
+              return true;
+            })()`);
+            await wait(200);
+            await send();
+            const came = await until(end, 15_000);
+            const w = (await run(`(() => { const w = window.__pieces; w.seen.disconnect(); const still = Math.abs(w.fold.getBoundingClientRect().top - w.top) < 2; document.querySelector('${box}').style.maxHeight = ''; for (const n of w.at) n.style.display = ''; return { still, kept: w.at.length > 0 && w.at.every((n) => n.isConnected), fold: w.fold.isConnected && w.fold.open, draws: w.draws, cards: w.cards }; })()`)) as Omit<Calm, 'came'>;
+            return { came, ...w };
+          };
+          const calm = (r: Calm): boolean => r.came && r.kept && r.fold && r.still && r.draws >= 5 && r.draws < 200 && r.cards * 2 < r.draws;
+          let nowSaid = '';
+          const inLog = await pieces(
+            '#bd-term .tb',
+            async () => {
+              await core.call('boards.raise', { id: 2, text: 'PIECES 400' });
+              // News of the board in the middle of it: the words so far stay whole on the card.
+              await wait(400);
+              win?.webContents.send('royal:event', 'board.changed', { id: 2 });
+              await wait(400);
+              nowSaid = String(await run(`document.querySelector('${P(2)} [data-now]')?.textContent ?? ''`));
+            },
+            `/400번째 조각입니다/.test(document.querySelector('#bd-term .tb')?.textContent ?? '') && !!document.querySelector('${P(2)} .foot [data-act="call"]')`,
+          );
+          const nowWhole = /조각 시험입니다/.test(nowSaid) && /\D1번째 조각입니다/.test(nowSaid) && /\D\d\d번째 조각입니다/.test(nowSaid);
+          console.log(`smoke: while a reply of 400 pieces comes, the lines of 기록 stay, a fold opened to read stays where it is, and neither the line being written nor the card is drawn once a piece=${calm(inLog)} (${JSON.stringify(inLog)}), and news of the board in the middle cuts nothing off the words so far=${nowWhole} (${nowSaid.length})`);
           await click(`${P(2)} [data-act="log"]`);
+          await click('#newhand');
+          await until(`!document.getElementById('iris-main').hidden`, 5_000);
+          const inWindow = await pieces('#im-msgs', () => core.call('iris.send', { text: 'PIECES 400' }), `/400번째 조각입니다/.test(document.getElementById('im-msgs').textContent) && document.getElementById('im-send').textContent.includes('보내기')`);
+          await click('#im-close');
+          await click('#fab');
+          await until(`!document.getElementById('chatw').hidden`, 5_000);
+          const inChatbot = await pieces('#msgs', () => core.call('iris.send', { text: 'PIECES 401' }), `/401번째 조각입니다/.test(document.getElementById('msgs').textContent) && document.getElementById('cw-stop').hidden`);
+          await click('#cw-close');
+          console.log(`smoke: so do the lines of Iris's window=${calm(inWindow)} (${JSON.stringify(inWindow)}), and of the chatbot=${calm(inChatbot)} (${JSON.stringify(inChatbot)})`);
           // K-84: a shell to type commands in. 터미널 on the top line, then ＋ 셸: the
           // person's login shell in the work folder, with nothing of the app's own
           // environment (this check runs inside an agent session, so CLAUDECODE is

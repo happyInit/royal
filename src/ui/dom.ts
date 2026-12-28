@@ -20,6 +20,17 @@ export function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, 
 // nodes given listeners with addEventListener are not to be drawn this way.
 const HANDLERS = ['onclick', 'ondblclick', 'onmousedown', 'onmouseup', 'onkeydown', 'onkeyup', 'oninput', 'onchange', 'ontoggle', 'onfocus', 'onblur', 'ondragstart'] as const;
 
+// Puts exactly these nodes in a box, in this order, moving only those out of place.
+export function place(box: Element, kids: Element[]): void {
+  const want = new Set(kids);
+  for (const n of [...box.children]) if (!want.has(n)) n.remove();
+  let at = box.firstElementChild;
+  for (const k of kids) {
+    if (k === at) at = at.nextElementSibling;
+    else box.insertBefore(k, at);
+  }
+}
+
 export function patch(box: Element, kids: Node[]): void {
   const old = [...box.childNodes];
   kids.forEach((k, i) => {
@@ -88,6 +99,28 @@ export function clock(iso: string): string {
   const today = d.toDateString() === new Date().toDateString();
   return `${today ? '' : `${p(d.getMonth() + 1)}-${p(d.getDate())} `}${p(d.getHours())}:${p(d.getMinutes())}`;
 }
+// How long ago something was, and the minutes something has run: kept right
+// while they are on the screen (below), whatever else is drawn again or not.
+export function ago(iso: string): string {
+  const m = Math.floor((Date.now() - new Date(iso).getTime()) / 60_000);
+  if (m < 1) return '방금';
+  if (m < 60) return `${m}분`;
+  const h = Math.floor(m / 60);
+  return h < 24 ? `${h}시간` : `${Math.floor(h / 24)}일`;
+}
+const TIMES = { ago, nth: (iso: string): string => `${Math.max(0, Math.floor((Date.now() - Date.parse(iso)) / 60_000))}분째` };
+export function timeEl(kind: keyof typeof TIMES, iso: string): HTMLElement {
+  const e = el('span', undefined, TIMES[kind](iso));
+  e.dataset[kind] = iso;
+  return e;
+}
+setInterval(() => {
+  for (const kind of ['ago', 'nth'] as const)
+    for (const e of document.querySelectorAll<HTMLElement>(`[data-${kind}]`)) {
+      const now = TIMES[kind](e.dataset[kind]!);
+      if (e.textContent !== now) e.textContent = now;
+    }
+}, 10_000);
 export const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
 export function load<T>(key: string, fallback: T): T {

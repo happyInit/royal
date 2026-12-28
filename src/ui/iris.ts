@@ -10,7 +10,7 @@
 // else of hers was on the screen, and as the app starts, the side tasks that
 // still wait for the person's answer.
 import { briefEl, loadNews } from './brief';
-import { askEl, handoffKey, type Item, itemEl, workingEl } from './chatview';
+import { askEl, type Item, putLines, workingEl } from './chatview';
 import { $, avatar, el, hm, load, onDrag, save } from './dom';
 import { icon } from './icons';
 import { irisAnswer, irisAsks, irisBusy, irisItems, irisMainSend, irisMainShown, irisMainStop, onIrisNews } from './irismain';
@@ -40,6 +40,10 @@ let unread = 0;
 let briefOpen = false;
 let drawn = '';
 let shown = 0;
+// What goes above the lines (the briefing, Iris's own lines) and below them
+// (her questions), each kept with what it was drawn from: a reply moves none of it.
+let above = { of: '', nodes: [] as HTMLElement[] };
+let asked = { of: '', nodes: [] as HTMLElement[] };
 const rects: Record<Sized, Rect | null> = {
   small: load<Rect | null>('royal.iris.small', null),
   big: load<Rect | null>('royal.iris.big', null),
@@ -156,24 +160,34 @@ export function renderChat(): void {
   const last = items[items.length - 1];
   const working = irisBusy() && !asks.length && !(last?.kind === 'text' && last.live);
   const brief = briefEl('side', briefOpen, toggleBrief);
-  const key = JSON.stringify([brief.textContent, lines, items, asks.map((a) => a.id), working, handoffKey()]);
-  if (key === drawn) return;
-  drawn = key;
+  const head = JSON.stringify([brief.textContent, lines]);
+  if (head !== above.of) above = { of: head, nodes: [brief, ...lines.map(lineEl)] };
+  const ids = JSON.stringify(asks.map((a) => a.id));
+  if (ids !== asked.of) asked = { of: ids, nodes: asks.map((a) => askEl(a, (id, allow, ans) => void irisAnswer(id, allow, ans), 'Iris가', 'cw')) };
+  const key = JSON.stringify([head, ids, working]);
+  const again = key !== drawn;
   const box = $('msgs');
-  const nearEnd = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
-  const top = box.scrollTop;
+  const count = lines.length + items.length + asks.length;
+  // Where the person is, looked at only when something is drawn (asking the page for it lays it out).
+  let follow = false;
+  let top = 0;
+  const before = (): HTMLElement[] => {
+    top = box.scrollTop;
+    follow = count > shown && box.scrollHeight - top - box.clientHeight < 40;
+    return above.nodes;
+  };
   // The seconds of a think go on across a redraw.
   const since = box.querySelector<HTMLElement>('.imwork')?.dataset.since;
-  const nodes: HTMLElement[] = [brief, ...lines.map(lineEl), ...items.map(itemEl)];
-  nodes.push(...asks.map((a) => askEl(a, (id, allow, ans) => void irisAnswer(id, allow, ans), 'Iris가', 'cw')));
-  if (working) {
+  const after = (): HTMLElement[] => {
+    if (!working) return asked.nodes;
     const w = workingEl();
     if (since) w.dataset.since = since;
-    nodes.push(w);
-  }
-  box.replaceChildren(...nodes);
-  const count = lines.length + items.length + asks.length;
-  box.scrollTop = count > shown && nearEnd ? box.scrollHeight : top;
+    return [...asked.nodes, w];
+  };
+  if (!putLines(box, items, { again, before, after })) return;
+  drawn = key;
+  if (follow) box.scrollTop = box.scrollHeight;
+  else if (again) box.scrollTop = top;
   shown = count;
 }
 

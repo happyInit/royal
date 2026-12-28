@@ -18,7 +18,19 @@ export function onChange(fn: () => void): void {
 }
 
 export function changed(): void {
+  if (frame) cancelAnimationFrame(frame);
+  frame = 0;
   for (const fn of listeners) fn();
+}
+
+// For what comes in pieces, many a second (a reply as it is written): the
+// screens are drawn once for all that came, as the page draws its next frame.
+// Drawn at each piece, the page fell behind the pieces and then drew every one
+// it had missed: what the person pressed meanwhile showed seconds later (12-28
+// user: "순간적으로 키가 아예 안먹히는 경우가 있네").
+let frame = 0;
+export function changedSoon(): void {
+  frame ||= requestAnimationFrame(changed);
 }
 
 // First run goes through the setup steps in order. The side list can open one

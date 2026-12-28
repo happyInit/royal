@@ -11,10 +11,10 @@ import type { Board, BoardNews } from '../core/boards/boards';
 import type { DiskSaid } from '../core/boards/disk';
 import { aboutBy, calledBy } from '../core/boards/names';
 import { DAY_STARTS } from '../core/boards/tally';
-import { ago, boardList, gb, heldCount, label, rankText, stageText, waits } from './board';
+import { boardList, gb, heldCount, label, rankText, stageText, waits } from './board';
 import { call, onEvent } from './bridge';
 import { openDayEnd, todayLine } from './dayend';
-import { $, avatar, clock, el, hm, load, patch, save } from './dom';
+import { $, ago, avatar, clock, el, hm, load, patch, save } from './dom';
 import { changed } from './state';
 
 export interface BriefLogin {

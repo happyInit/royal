@@ -13,11 +13,11 @@ import type { Ask, IrisState } from '../core/iris/chat';
 import type { ChatEvent } from '../core/types';
 import { call, onEvent } from './bridge';
 import type { Handoff } from '../core/boards/boards';
-import { applyEvent, askEl, fromItem, handoffKey, type Item, itemEl, itemsFromLog, type Picture, quietWork, setHandoffs, waitingHandoffs, workingEl } from './chatview';
+import { applyEvent, askEl, fromItem, type Item, itemsFromLog, type Picture, putLines, quietWork, setHandoffs, waitingHandoffs, workingEl } from './chatview';
 import { $, el, errText, load, onDrag, save } from './dom';
 import { icon } from './icons';
 import { modelWindow, openPicker, pickLabel } from './pickmodel';
-import { changed } from './state';
+import { changed, changedSoon } from './state';
 import { talkBox } from './talkbox';
 import { openTab } from './terminals';
 import { toast } from './toasts';
@@ -179,14 +179,15 @@ function fromLog(s: IrisState): void {
 export function renderIrisMain(): void {
   placeFloat();
   if ($('iris-main').hidden || !st) return;
-  const key = JSON.stringify([items, st.asks, st.busy, st.folder, pickLabel(st.pick), handoffKey()]);
-  if (key === drawn) return;
+  const key = JSON.stringify([st.asks, st.busy, st.folder, pickLabel(st.pick)]);
+  const again = key !== drawn;
+  const box = $('im-msgs');
+  const quiet = quietWork(items, st.busy, st.asks.length);
+  if (putLines(box, items, { again, before: () => (items.length ? [] : [hello()]), after: () => (quiet ? [workingEl()] : []) }) && stick) box.scrollTop = box.scrollHeight;
+  if (!again) return;
   drawn = key;
   $('im-folder').textContent = st.folder ? `폴더 ${short(st.folder)}` : '작업 폴더 고르기';
   $('im-model').textContent = pickLabel(st.pick);
-  const box = $('im-msgs');
-  box.replaceChildren(...(items.length ? items.map(itemEl) : [hello()]), ...(quietWork(items, st.busy, st.asks.length) ? [workingEl()] : []));
-  if (stick) box.scrollTop = box.scrollHeight;
   $('im-asks').replaceChildren(...st.asks.map((a) => askEl(a, (id, allow, ans) => void irisAnswer(id, allow, ans))));
   const send = $<HTMLButtonElement>('im-send');
   send.replaceChildren(...(st.busy ? [icon('stop'), '멈춤'] : ['보내기']));
@@ -346,9 +347,12 @@ export function initIrisMain(): Promise<number> {
   const msgs = $('im-msgs');
   // After the menu's keys above: an Enter that picked a command sends nothing.
   const send = talkBox({ win: $('iris-main'), input, plus: $('im-plus'), thumbs: $('im-att'), msgs }, irisBusy, irisMainSend);
-  msgs.addEventListener('scroll', () => {
+  const atEnd = (): void => {
     stick = msgs.scrollTop + msgs.clientHeight >= msgs.scrollHeight - 30;
-  });
+  };
+  msgs.addEventListener('scroll', atEnd);
+  // A fold opened to read is where the person is, though nothing scrolled (toggle does not bubble).
+  msgs.addEventListener('toggle', atEnd, true);
   $('im-slash').onclick = () => {
     if (!input.value.startsWith('/')) input.value = `/${input.value}`;
     input.focus();
@@ -375,7 +379,7 @@ export function initIrisMain(): Promise<number> {
     if (name === 'iris.event') {
       const ev = params as ChatEvent;
       apply(ev);
-      changed();
+      changedSoon();
       // A finished reply or a board's news: the chatbot counts it while it is out of sight.
       if (ev.type === 'text' || ev.type === 'board') news();
     } else if (name === 'iris.inbound') {

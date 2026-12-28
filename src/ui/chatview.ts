@@ -6,7 +6,7 @@ import type { Handoff } from '../core/boards/boards';
 import type { Ask, IrisState } from '../core/iris/chat';
 import type { BoardFrom, ChatEvent, SlackFrom, UsageRow } from '../core/types';
 import { aboutBy, calledBy } from '../core/boards/names';
-import { clock, el } from './dom';
+import { clock, el, place } from './dom';
 
 export type Item =
   | { kind: 'me'; text: string; images: number }
@@ -97,8 +97,6 @@ export function waitingHandoffs(list: Handoff[], items: Item[]): Item[] {
     .filter((h) => h.state === 'asking' && !here.has(h.id))
     .map((h) => fromItem(h.request, { kind: 'board', board: h.board, name: h.boardName, title: h.boardTitle, handoff: h.id, why: h.why }));
 }
-// What the hand-off lines show, for a window's key: it draws again when one changes.
-export const handoffKey = (): string => JSON.stringify([...handoffs.values()]);
 
 export function itemsFromLog(log: IrisState['log']): Item[] {
   const items: Item[] = [];
@@ -279,6 +277,68 @@ export function itemEl(it: Item): HTMLElement {
       return row;
     }
   }
+}
+
+// ---- A conversation's lines in their box
+
+// What a line is drawn from: it is made again when one of these differs.
+function drawnFrom(it: Item): unknown[] {
+  switch (it.kind) {
+    case 'me':
+      return [it.kind, it.text, it.images];
+    case 'slack':
+      return [it.kind, it.text, JSON.stringify(it.from)];
+    case 'handoff':
+      // (Its time gets a date once it is of another day.)
+      return [it.kind, it.text, JSON.stringify(it.from), JSON.stringify(handoffs.get(it.from.handoff)), new Date().toDateString()];
+    case 'text':
+      return [it.kind, it.text, !!it.live];
+    case 'thinking':
+    case 'notice':
+      return [it.kind, it.text];
+    case 'tool':
+      return [it.kind, it.name, it.summary, it.result?.error, it.result?.text];
+    case 'usage':
+      return [it.kind, it.text, JSON.stringify(it.rows)];
+    case 'board':
+      return [it.kind, it.id, it.name, it.title, it.text];
+  }
+}
+
+interface Line {
+  from: unknown[];
+  node: HTMLElement;
+}
+const linesIn = new WeakMap<Element, Line[]>();
+// How many lines of one draw are looked for further on when they are not next.
+const LOOKS = 40;
+
+// Puts a conversation's lines in their box, making only the new and the
+// changed ones. A reply comes in hundreds of pieces, and a log of a few hundred
+// lines made anew at each took longer than the pieces did to come (12-28: the
+// page was held 10 s past the end of an 8 s reply). A line that stays also
+// keeps what the person did in it: a fold opened, words selected. before and
+// after are what goes above and below the lines; they are asked for only when
+// something is drawn (again: draw though no line changed). Says whether it drew.
+export function putLines(box: Element, items: Item[], o: { again?: boolean; before?: () => HTMLElement[]; after?: () => HTMLElement[] } = {}): boolean {
+  const had = linesIn.get(box) ?? [];
+  let at = 0;
+  let looks = LOOKS;
+  const now = items.map((it): Line => {
+    const from = drawnFrom(it);
+    const same = (l: Line | undefined): boolean => !!l && l.from.length === from.length && l.from.every((x, i) => x === from[i]);
+    let i = at;
+    // Not the next one: lines before it may have gone (the oldest of a long log, a row that moved to the end).
+    if (i < had.length && !same(had[i])) i = looks-- > 0 ? had.findIndex((l, k) => k > at && same(l)) : -1;
+    const l = had[i];
+    if (!l) return { from, node: itemEl(it) };
+    at = i + 1;
+    return l;
+  });
+  if (!o.again && now.length === had.length && now.every((l, i) => l === had[i])) return false;
+  linesIn.set(box, now);
+  place(box, [...(o.before?.() ?? []), ...now.map((l) => l.node), ...(o.after?.() ?? [])]);
+  return true;
 }
 
 // While a reply is under way and nothing shows it (the agent thinks before its
