@@ -430,6 +430,94 @@ function createWindow(): void {
           const stopGone = await until(`document.getElementById('cw-stop').hidden && /멈췄습니다/.test(document.getElementById('msgs').textContent)`, 10_000);
           const irisIdle = !((await core.call('iris.state', {})) as { busy: boolean }).busy;
           console.log(`smoke: while Iris answers the chatbot has ■ 멈춤 (none before)=${noStop === true && stopShown}, it stops her and says so, then goes=${stopGone && irisIdle}`);
+          // 12-28 the person ("지금 그 챗봇모양의 iris를 누르면 사진첨부가 안돼. 새 창에서는
+          // 되는데"): both boxes to talk to Iris are one code (src/ui/talkbox.ts), so the same
+          // steps run on each: what one is missing reads false here.
+          interface TalkAt {
+            name: string;
+            win: string;
+            msgs: string;
+            input: string;
+            plus: string;
+            busy: string; // how it shows that Iris is answering
+          }
+          const CHATBOT: TalkAt = { name: 'the chatbot', win: '#chatw', msgs: '#msgs', input: '#irisin', plus: '#cw-plus', busy: `!document.getElementById('cw-stop').hidden` };
+          const WINDOW: TalkAt = { name: 'the Iris window', win: '#iris-main', msgs: '#im-msgs', input: '#im-in', plus: '#im-plus', busy: `document.getElementById('im-send').textContent.includes('멈춤')` };
+          // A picture as a person's clipboard or drag brings it, handed to `js` as dt.
+          const PNG = `new File([Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEUlEQVR42mOoibmGFTEMLQkA6q9rgb2x7X8AAAAASUVORK5CYII='), (c) => c.charCodeAt(0))], 'shot.png', { type: 'image/png' })`;
+          const holding = (file: string, js: string): Promise<unknown> => run(`(() => { const dt = new DataTransfer(); dt.items.add(${file}); ${js} })()`);
+          const picturesOn = async (b: TalkAt, other: TalkAt, press: () => unknown, picture: string): Promise<void> => {
+            const pasteOn = (at: TalkAt, file = PNG): Promise<unknown> => holding(file, `return document.querySelector('${at.input}').dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));`);
+            const count = (at: TalkAt): string => `document.querySelectorAll('${at.win} .imthumb').length`;
+            const caret = `document.activeElement === document.querySelector('${b.input}')`;
+            const away = (): Promise<unknown> => run(`document.activeElement?.blur(); true`);
+            const type = (text: string): Promise<unknown> => run(`(() => { const i = document.querySelector('${b.input}'); i.focus(); i.value = ${JSON.stringify(text)}; return true; })()`);
+            type Said = { me: boolean; text?: string; images?: number };
+            const irisNow = async (): Promise<{ busy: boolean; last: Said | undefined }> => {
+              const s = (await core.call('iris.state', {})) as { busy: boolean; log: Said[] };
+              return { busy: s.busy, last: s.log.filter((l) => l.me).at(-1) };
+            };
+            const idle = async (): Promise<void> => {
+              for (let i = 0; i < 40 && (await irisNow()).busy; i++) await wait(250);
+              await until(`!(${b.busy})`, 5_000);
+            };
+            // Pasted: shown, on this box alone. ✕ takes it off and the caret is in the box, so a
+            // digit typed next is a letter (on the page it presses a card's button).
+            await pasteOn(b);
+            const pasted = await until(`${count(b)} === 1 && ${count(other)} === 0 && [...document.querySelectorAll('${b.win} .imthumb img')].every((i) => i.complete && i.naturalWidth === 8)`, 3_000);
+            await away();
+            await run(`document.querySelector('${b.win} .imthumb .x')?.click(); true`);
+            const off = await until(`${count(b)} === 0 && ${caret}`, 2_000);
+            if (off) keyIn('1', true);
+            const letter = off && (await until(`document.querySelector('${b.input}').value === '1'`, 2_000));
+            await type('');
+            // Dropped on the conversation, not on the box itself.
+            await away();
+            const taken = await holding(PNG, `const at = document.querySelector('${b.msgs}'); return ['dragover', 'drop'].every((t) => !at.dispatchEvent(new DragEvent(t, { dataTransfer: dt, bubbles: true, cancelable: true })));`);
+            const dropped = taken === true && (await until(`${count(b)} === 1 && ${caret}`, 3_000));
+            // ＋ asks for files (the system's own panel is stood in for).
+            const asked = await holding(PNG, `const f = document.querySelector('${b.win} input[type="file"]'); if (!f) return false; let n = 0; f.click = () => { n++; }; document.querySelector('${b.plus}')?.click(); delete f.click; f.files = dt.files; f.dispatchEvent(new Event('change')); return n === 1;`);
+            const picked = asked === true && (await until(`${count(b)} === 2`, 3_000));
+            await type('사진 두 장');
+            await shot(picture);
+            // What is no picture is refused, in words.
+            await pasteOn(b, `new File(['a'], '${b.input.slice(1)}.txt', { type: 'text/plain' })`);
+            const refused = await until(`document.getElementById('toasts').textContent.includes('${b.input.slice(1)}.txt: 붙일 수 있는 것은') && ${count(b)} === 2`, 3_000);
+            console.log(`smoke: ${b.name} takes pictures, pasted=${pasted}, dropped on it=${dropped} and picked with ＋=${picked}; ✕ takes one off with the caret in the box=${off && letter}; a file that is no picture is refused=${refused}`);
+            // While she answers, the words and the pictures wait on the box, then go. A picture on
+            // the other box is not theirs to take.
+            await pasteOn(other);
+            await until(`${count(other)} === 1`, 3_000);
+            await core.call('iris.send', { text: 'SLOW 사진이 기다림' });
+            await until(b.busy, 5_000);
+            keyIn('Enter');
+            await wait(400);
+            const waits = (await run(`document.querySelector('${b.input}').value === '사진 두 장' && ${count(b)} === 2`)) === true && (await irisNow()).last?.text === 'SLOW 사진이 기다림';
+            await core.call('iris.stop', {});
+            await idle();
+            // Said from further up the conversation, it comes into view.
+            await run(`document.querySelector('${b.msgs}').scrollTop = 0; true`);
+            await wait(100);
+            await press();
+            const inView = `(() => { const m = document.querySelector('${b.msgs}').getBoundingClientRect(); const e = [...document.querySelectorAll('${b.msgs} .imme')].find((x) => x.querySelector('.imsub')?.textContent === '사진 2장')?.getBoundingClientRect(); return !!e && e.top >= m.top - 1 && e.bottom <= m.bottom + 1; })()`;
+            const shown = await until(`${count(b)} === 0 && document.querySelector('${b.input}').value === '' && ${inView}`, 5_000);
+            await idle();
+            const went = (await irisNow()).last;
+            const kept = Number(await run(count(other)));
+            console.log(`smoke: on ${b.name} words and pictures wait while Iris answers=${waits}, then go together=${shown && went?.text === '사진 두 장' && went.images === 2}, and the other box keeps its own picture=${kept === 1}: ${JSON.stringify([went?.text, went?.images, kept])}`);
+            await run(`document.querySelector('${other.win} .imthumb .x')?.click(); true`);
+            // A picture goes without words too.
+            await type('');
+            await pasteOn(b);
+            await until(`${count(b)} === 1`, 3_000);
+            await press();
+            await until(`${count(b)} === 0`, 5_000);
+            await idle();
+            const alone = (await irisNow()).last;
+            const noBubble = await run(`(() => { const e = [...document.querySelectorAll('${b.msgs} .imme')].at(-1); return e?.textContent === '사진 1장' && !e.querySelector('.imbub'); })()`);
+            console.log(`smoke: on ${b.name} a picture goes without words=${alone?.text === '' && alone.images === 1}, with no empty bubble=${noBubble === true}`);
+          };
+          await picturesOn(CHATBOT, WINDOW, () => keyIn('Enter'), 'board-3d-chatbot-pictures');
           // Moved by its head and sized by its corner, with the mouse.
           const c0 = await boxOf('#chatw');
           await drag(c0.x + 70, c0.y + 18, -240, -60);
@@ -447,6 +535,7 @@ function createWindow(): void {
           const over = await until(`!document.getElementById('iris-main').hidden && document.getElementById('iris-main').classList.contains('float') && !document.getElementById('board-main').hidden && document.activeElement?.id === 'im-in'`, 5_000);
           console.log(`smoke: 새 작업 opens the Iris window over the cards=${over}`);
           await shot('board-3c-new-task');
+          await picturesOn(WINDOW, CHATBOT, () => click('#im-send'), 'board-3d-window-pictures');
           const f0 = await boxOf('#iris-main');
           await drag(f0.x + 44, f0.y + 22, 180, 40);
           const f1 = await boxOf('#iris-main');
@@ -585,18 +674,22 @@ function createWindow(): void {
           // The card's box takes pictures like the Iris window's (12-21 user): pasted, shown small,
           // ✕ takes one off; they go with the Raise and the board's record says how many.
           await until(`!!document.querySelector('${P(2)} textarea.free')`, 10_000);
-          const paste = `(() => { const dt = new DataTransfer(); dt.items.add(new File([new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0, 0, 0, 144, 119])], 'shot.png', { type: 'image/png' })); document.querySelector('${P(2)} .free').dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true })); return true; })()`;
-          await run(paste);
-          const pic1 = await until(`document.querySelectorAll('${P(2)} .imthumb').length === 1`, 3_000);
-          await run(`document.querySelector('${P(2)} .imthumb .x').click()`);
-          const pic0 = await until(`document.querySelectorAll('${P(2)} .imthumb').length === 0`, 3_000);
-          await run(paste);
-          await until(`document.querySelectorAll('${P(2)} .imthumb').length === 1`, 3_000);
+          const pics2 = `document.querySelectorAll('${P(2)} .imthumb').length`;
+          const caret2 = `document.activeElement === document.querySelector('${P(2)} .free')`;
+          await holding(PNG, `return document.querySelector('${P(2)} .free').dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));`);
+          const pic1 = await until(`${pics2} === 1`, 3_000);
+          // ✕ and a drop leave the caret in the box: on the page, a digit typed next would
+          // press one of the card's buttons (12-28, as in Iris's boxes above).
+          await run(`document.activeElement?.blur(); document.querySelector('${P(2)} .imthumb .x').click()`);
+          const pic0 = await until(`${pics2} === 0 && ${caret2}`, 3_000);
+          await run(`document.activeElement?.blur(); true`);
+          await holding(PNG, `return document.querySelector('${P(2)} .opt').dispatchEvent(new DragEvent('drop', { dataTransfer: dt, bubbles: true, cancelable: true }));`);
+          const picDropped = await until(`${pics2} === 1 && ${caret2}`, 3_000);
           await raise('ASK');
           const question = await until(`!!document.querySelector('${P(2)} .imopt')`, 15_000);
           console.log(`smoke: a question on the card=${question}`);
           const picSaid = await until(`/Raise: ASK · 사진 1장/.test(document.querySelector('${P(2)} .prompt.raised')?.textContent ?? '') && !document.querySelector('${P(2)} .imthumb')`, 5_000);
-          console.log(`smoke: the card's box takes a picture (pasted, shown, ✕ takes it off)=${pic1 && pic0}, it goes with the Raise and the record says so=${picSaid}`);
+          console.log(`smoke: the card's box takes a picture (pasted, shown, ✕ takes it off)=${pic1 && pic0}, one dropped on it too, the caret in the box=${picDropped}, it goes with the Raise and the record says so=${picSaid}`);
           await shot('board-5-question');
           // 줄이기 (12-22 user, a trial): a question on a small card makes its strip 내 차례
           // in the blue of 사람 차례; it opens only when pressed.

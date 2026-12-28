@@ -5,14 +5,16 @@
 // small, big (a centred window) and full screen. At its top is today's
 // briefing, folded to a line; below it, the conversation with Iris (the same
 // one as the Iris window's, without its tool rows), her questions, and a line
-// to talk to her. A number on the circle counts what Iris said while the
-// window was closed and nothing else of hers was on the screen, and as the app
-// starts, the side tasks that still wait for the person's answer.
+// to talk to her (talkbox.ts, the same code as her window's box). A number on
+// the circle counts what Iris said while the window was closed and nothing
+// else of hers was on the screen, and as the app starts, the side tasks that
+// still wait for the person's answer.
 import { briefEl, loadNews } from './brief';
 import { askEl, handoffKey, type Item, itemEl, workingEl } from './chatview';
 import { $, avatar, el, hm, load, onDrag, save } from './dom';
 import { icon } from './icons';
 import { irisAnswer, irisAsks, irisBusy, irisItems, irisMainSend, irisMainShown, irisMainStop, onIrisNews } from './irismain';
+import { talkBox } from './talkbox';
 
 type Mode = 'small' | 'big' | 'full';
 type Sized = 'small' | 'big';
@@ -330,15 +332,7 @@ function initWindow(): void {
       },
     });
   }
-  const input = $<HTMLInputElement>('irisin');
-  input.addEventListener('keydown', (e) => {
-    if (e.key !== 'Enter' || e.isComposing) return;
-    const t = input.value.trim();
-    // While Iris answers, the words wait in the line (the Iris window does the same).
-    if (!t || irisBusy()) return;
-    input.value = '';
-    void irisMainSend(t);
-  });
+  talkBox({ win: w, input: $<HTMLInputElement>('irisin'), plus: $('cw-plus'), thumbs: $('cw-att'), msgs: $('msgs') }, irisBusy, irisMainSend);
   $('cw-brief').onclick = toggleBrief;
   // ■ before the word (J-94), as on the cards and in the Iris window.
   $('cw-stop').replaceChildren(icon('stop'), '멈춤');

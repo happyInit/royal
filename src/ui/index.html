@@ -84,7 +84,7 @@
         <div class="imasks" id="im-asks"></div>
         <div class="imbox">
           <div class="immenu" id="im-menu" hidden></div>
-          <div class="imatt" id="im-att" hidden></div>
+          <div id="im-att"></div>
           <textarea id="im-in" rows="1" spellcheck="false" placeholder="Iris에게 말하기 · / 로 커맨드 · 사진은 붙여넣기나 끌어다 놓기" aria-label="Iris에게 말하기"></textarea>
           <div class="imbar">
             <button class="imb" id="im-plus" title="사진 붙이기">＋</button>
@@ -93,7 +93,6 @@
             <span class="sp"></span>
             <button class="imsend" id="im-send">보내기</button>
           </div>
-          <input type="file" id="im-file" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden>
         </div>
       </div>
       <div class="emptyday" id="empty-ready" hidden>
@@ -124,7 +123,8 @@
   <div class="dhd" id="chat-hd" title="끌어서 옮기기"><b><img class="av" src="iris-icon.svg" width="22" height="22" alt="">Iris</b><span class="hb" id="chat-hb"></span></div>
   <div class="msgs" id="msgs"></div>
   <div class="dft">
-    <input id="irisin" autocomplete="off" spellcheck="false" placeholder="Iris에게 말하기 (Enter로 보내기)">
+    <div id="cw-att"></div>
+    <div class="cwline"><input id="irisin" autocomplete="off" spellcheck="false" placeholder="Iris에게 말하기 · 사진은 붙여넣기" title="Enter로 보내기. 사진은 붙여넣기 · 끌어다 놓기 · ＋"><button class="imb" id="cw-plus" title="사진 붙이기">＋</button></div>
     <div class="rowb"><button class="sb cwstop" id="cw-stop" hidden title="도는 답과 뒤에서 도는 일을 멈춥니다(대화는 그대로, 다음 말에서 이어 감)"></button><button class="sb" id="cw-brief">오늘 브리핑 펼치기</button><button class="sb" id="cw-end" title="끝낼 판을 골라 한 번에 끝내고, 나머지는 내일로 넘기고, 쉬는 세션을 닫습니다">하루 마무리</button></div>
   </div>
 </div>

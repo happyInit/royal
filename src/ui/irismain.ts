@@ -13,11 +13,12 @@ import type { Ask, IrisState } from '../core/iris/chat';
 import type { ChatEvent } from '../core/types';
 import { call, onEvent } from './bridge';
 import type { Handoff } from '../core/boards/boards';
-import { applyEvent, askEl, fromItem, handoffKey, type Item, itemEl, itemsFromLog, quietWork, readPictures, setHandoffs, waitingHandoffs, workingEl } from './chatview';
+import { applyEvent, askEl, fromItem, handoffKey, type Item, itemEl, itemsFromLog, type Picture, quietWork, setHandoffs, waitingHandoffs, workingEl } from './chatview';
 import { $, el, errText, load, onDrag, save } from './dom';
 import { icon } from './icons';
 import { modelWindow, openPicker, pickLabel } from './pickmodel';
 import { changed } from './state';
+import { talkBox } from './talkbox';
 import { openTab } from './terminals';
 import { toast } from './toasts';
 
@@ -36,7 +37,6 @@ const TOP = 47;
 const FLOAT = 'royal.irismain.float';
 let floating = false;
 let floatRect: Rect | null = load<Rect | null>(FLOAT, null);
-let attached: { mediaType: string; data: string; name: string }[] = [];
 let menuAt = 0;
 let stick = true;
 let drawn = '';
@@ -179,7 +179,7 @@ function fromLog(s: IrisState): void {
 export function renderIrisMain(): void {
   placeFloat();
   if ($('iris-main').hidden || !st) return;
-  const key = JSON.stringify([items, st.asks, st.busy, st.folder, pickLabel(st.pick), attached.length, handoffKey()]);
+  const key = JSON.stringify([items, st.asks, st.busy, st.folder, pickLabel(st.pick), handoffKey()]);
   if (key === drawn) return;
   drawn = key;
   $('im-folder').textContent = st.folder ? `폴더 ${short(st.folder)}` : '작업 폴더 고르기';
@@ -191,23 +191,6 @@ export function renderIrisMain(): void {
   const send = $<HTMLButtonElement>('im-send');
   send.replaceChildren(...(st.busy ? [icon('stop'), '멈춤'] : ['보내기']));
   send.classList.toggle('stop', st.busy);
-  const att = $('im-att');
-  att.replaceChildren(
-    ...attached.map((a, i) => {
-      const t = el('div', 'imthumb');
-      const img = document.createElement('img');
-      img.src = `data:${a.mediaType};base64,${a.data}`;
-      img.alt = a.name;
-      const x = el('button', 'x', '✕');
-      x.onclick = () => {
-        attached.splice(i, 1);
-        changed();
-      };
-      t.append(img, x);
-      return t;
-    }),
-  );
-  att.hidden = attached.length === 0;
 }
 
 function hello(): HTMLDivElement {
@@ -264,9 +247,11 @@ export async function irisMainStop(): Promise<void> {
   changed();
 }
 
-export async function irisMainSend(text: string, pictures = true): Promise<void> {
+// `take` gives the pictures put on the box the words came from, off it as the
+// message goes. A button's word (a side task's 새 판 열기) takes none: what
+// waits on the boxes stays there.
+export async function irisMainSend(text: string, take: () => Picture[] = () => []): Promise<void> {
   const t = text.trim();
-  if (!t && !(pictures && attached.length)) return;
   if (!st?.folder && !(await pickFolder())) return;
   const cmd = /^\/([\w:.-]+)/.exec(t)?.[1];
   if (cmd && TO_MODEL_WINDOW.includes(cmd)) {
@@ -278,10 +263,8 @@ export async function irisMainSend(text: string, pictures = true): Promise<void>
     toast('Iris', `/${cmd}는 이 창에서 쓰지 못하는 커맨드입니다. 터미널의 Claude에서 쓸 수 있습니다.`, 'blue', { label: '터미널에서 Claude 열기', run: () => void openTab('session', 'claude', `Claude · ${short(st!.folder!)}`, st!.folder!) });
     return;
   }
-  // A button's word (a side task's 새 판 열기) leaves the pictures put on the box where they are.
-  const images = pictures ? attached.map(({ mediaType, data }) => ({ mediaType, data })) : [];
+  const images = take().map(({ mediaType, data }) => ({ mediaType, data }));
   items.push({ kind: 'me', text: t, images: images.length });
-  if (pictures) attached = [];
   stick = true;
   changed();
   try {
@@ -291,13 +274,6 @@ export async function irisMainSend(text: string, pictures = true): Promise<void>
     items.push({ kind: 'notice', text: `보내지 못했습니다: ${errText(e)}` });
   }
   changed();
-}
-
-function addFiles(files: Iterable<File>): void {
-  readPictures(files, attached.length, (why) => toast('Iris', why, 'red'), (p) => {
-    attached.push(p);
-    changed();
-  });
 }
 
 // The command menu: what the agent's last conversation listed, filtered by what was typed after "/".
@@ -346,62 +322,33 @@ export function initIrisMain(): Promise<number> {
   });
   input.addEventListener('keydown', (e) => {
     const menu = $('im-menu');
-    if (!menu.hidden) {
-      const n = menu.querySelectorAll('.immi').length;
-      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-        e.preventDefault();
-        menuAt = (menuAt + (e.key === 'ArrowDown' ? 1 : n - 1)) % Math.max(1, n);
-        renderMenu(input);
-        return;
-      }
-      if ((e.key === 'Tab' || e.key === 'Enter') && n) {
-        e.preventDefault();
-        const pick = menu.querySelectorAll<HTMLButtonElement>('.immi')[menuAt];
-        input.value = `${pick?.textContent ?? input.value} `;
-        menu.hidden = true;
-        return;
-      }
-      if (e.key === 'Escape') {
-        // Only the menu closes, not the window under it.
-        e.preventDefault();
-        menu.hidden = true;
-        return;
-      }
-    }
-    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+    if (menu.hidden) return;
+    const n = menu.querySelectorAll('.immi').length;
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault();
-      if (st?.busy) return;
-      const t = input.value;
-      input.value = '';
-      void irisMainSend(t);
+      menuAt = (menuAt + (e.key === 'ArrowDown' ? 1 : n - 1)) % Math.max(1, n);
+      renderMenu(input);
+      return;
     }
-  });
-  input.addEventListener('paste', (e) => {
-    const files = [...(e.clipboardData?.files ?? [])];
-    if (files.length) {
+    if ((e.key === 'Tab' || e.key === 'Enter') && n) {
       e.preventDefault();
-      addFiles(files);
+      const pick = menu.querySelectorAll<HTMLButtonElement>('.immi')[menuAt];
+      input.value = `${pick?.textContent ?? input.value} `;
+      menu.hidden = true;
+      return;
     }
-  });
-  const main = $('iris-main');
-  main.addEventListener('dragover', (e) => {
-    if (e.dataTransfer?.types.includes('Files')) e.preventDefault();
-  });
-  main.addEventListener('drop', (e) => {
-    if (!e.dataTransfer?.files.length) return;
-    e.preventDefault();
-    addFiles([...e.dataTransfer.files]);
+    if (e.key === 'Escape') {
+      // Only the menu closes, not the window under it.
+      e.preventDefault();
+      menu.hidden = true;
+    }
   });
   const msgs = $('im-msgs');
+  // After the menu's keys above: an Enter that picked a command sends nothing.
+  const send = talkBox({ win: $('iris-main'), input, plus: $('im-plus'), thumbs: $('im-att'), msgs }, irisBusy, irisMainSend);
   msgs.addEventListener('scroll', () => {
     stick = msgs.scrollTop + msgs.clientHeight >= msgs.scrollHeight - 30;
   });
-  $('im-plus').onclick = () => $<HTMLInputElement>('im-file').click();
-  $<HTMLInputElement>('im-file').onchange = (e) => {
-    const f = (e.target as HTMLInputElement).files;
-    if (f) addFiles([...f]);
-    (e.target as HTMLInputElement).value = '';
-  };
   $('im-slash').onclick = () => {
     if (!input.value.startsWith('/')) input.value = `/${input.value}`;
     input.focus();
@@ -420,14 +367,9 @@ export function initIrisMain(): Promise<number> {
     }
     changed();
   };
-  $('im-send').onclick = async () => {
-    if (st?.busy) {
-      await irisMainStop();
-      return;
-    }
-    const t = input.value;
-    input.value = '';
-    void irisMainSend(t);
+  $('im-send').onclick = () => {
+    if (irisBusy()) void irisMainStop();
+    else send();
   };
   onEvent((name, params) => {
     if (name === 'iris.event') {
@@ -466,7 +408,7 @@ export function initIrisMain(): Promise<number> {
   window.addEventListener('royal:handoff', (ev) => {
     const d = (ev as CustomEvent<{ id: number; open: boolean }>).detail;
     if (d.open) {
-      void irisMainSend(`넘긴 곁가지(넘김 ${d.id})로 새 판을 열어 주세요`, false);
+      void irisMainSend(`넘긴 곁가지(넘김 ${d.id})로 새 판을 열어 주세요`);
       return;
     }
     void call('boards.declineHandoff', { id: d.id })

@@ -159,6 +159,8 @@ button:disabled { cursor: default; opacity: .55; }
 .dft { padding: 10px 12px; border-top: 1px solid var(--line); }
 .dft input { width: 100%; font: inherit; color: var(--fg); background: var(--panel); border: 1px solid var(--line); border-radius: 2px; padding: 6px 8px; outline: none; }
 .dft input:focus { border-color: var(--accent); }
+.cwline { display: flex; align-items: center; gap: 6px; }
+.cwline input { flex: 1; min-width: 0; }
 .rz { position: absolute; z-index: 3; touch-action: none; }
 .rz.n { top: 0; left: 12px; right: 12px; height: 6px; cursor: ns-resize; } .rz.s { bottom: 0; left: 12px; right: 12px; height: 6px; cursor: ns-resize; }
 .rz.e { right: 0; top: 12px; bottom: 12px; width: 6px; cursor: ew-resize; } .rz.w { left: 0; top: 12px; bottom: 12px; width: 6px; cursor: ew-resize; }

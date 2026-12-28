@@ -11,7 +11,7 @@ import type { Board, BoardView } from '../core/boards/boards';
 import type { Cleaned } from '../core/boards/clean-said';
 import type { ChatEvent } from '../core/types';
 import { call, onEvent } from './bridge';
-import { applyEvent, askEl, copyText, type Item, itemEl, itemsFromLog, markdown, type Picture, readPictures, thumbsEl, workingEl } from './chatview';
+import { applyEvent, askEl, copyText, type Item, itemEl, itemsFromLog, markdown, PICTURE_TYPES, type Picture, readPictures, thumbsEl, workingEl } from './chatview';
 import { aboutBy, calledBy, nameWhyOf } from '../core/boards/names';
 import { channelLabel } from '../core/slackwords';
 import { $, clock, el, errText, load, patch, save } from './dom';
@@ -1311,17 +1311,21 @@ function optionsEl(b: Board, u: CardUi, working = false): HTMLElement {
   free.placeholder = '직접 입력: 생각 · 질문 · 다른 안 · 사진';
   free.title = 'Enter = Raise, Shift+Enter = 줄바꿈. 사진은 붙여 넣기 · 끌어 놓기 · +';
   free.spellcheck = false;
-  const addPics = (files: File[]): void =>
+  // A picture put on or taken off leaves the caret in the box, as in Iris's
+  // boxes (talkbox.ts): on the page, the next digit typed would press a button.
+  const addPics = (files: File[]): void => {
     readPictures(files, u.pics.length, (why) => toast(calledBy(b), why, 'red'), (p) => {
       u.pics.push(p);
       changed();
     });
+    free.focus();
+  };
   const plus = el('button', 'x pplus', '+');
   plus.dataset.act = 'pics';
   plus.title = '사진 붙이기(붙여 넣기 · 끌어 놓기도 됨)';
   const file = el('input');
   file.type = 'file';
-  file.accept = 'image/png,image/jpeg,image/gif,image/webp';
+  file.accept = PICTURE_TYPES;
   file.multiple = true;
   file.hidden = true;
   file.onchange = () => {
@@ -1338,6 +1342,7 @@ function optionsEl(b: Board, u: CardUi, working = false): HTMLElement {
     fw.append(
       thumbsEl(u.pics, (i) => {
         u.pics.splice(i, 1);
+        free.focus();
         changed();
       }),
     );

@@ -195,7 +195,7 @@ export function itemEl(it: Item): HTMLElement {
   switch (it.kind) {
     case 'me': {
       const b = el('div', 'imme');
-      b.append(el('div', 'imbub', it.text || ''));
+      if (it.text || !it.images) b.append(el('div', 'imbub', it.text));
       if (it.images) b.append(el('div', 'imsub', `사진 ${it.images}장`));
       return b;
     }
@@ -300,6 +300,8 @@ export interface Picture {
   name: string;
 }
 const PICTURE_KINDS = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
+// What a file picker offers.
+export const PICTURE_TYPES = PICTURE_KINDS.join(',');
 const MAX_PICTURE = 5 << 20;
 export const MAX_PICTURES = 10;
 
