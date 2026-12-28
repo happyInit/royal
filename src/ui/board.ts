@@ -455,7 +455,7 @@ export function label(b: Board): { text: string; cls: string; dot: string } {
   if (b.asks.length) return { text: '사람 차례', cls: 'l-run', dot: 'd-blue' };
   switch (b.state) {
     case 'mine':
-      if (b.hand) return { text: '할 일 기다림', cls: 'l-run', dot: 'd-blue' };
+      if (b.hand) return { text: b.hand.words === null ? '할 일 기다림' : '남을 기다림', cls: 'l-run', dot: 'd-blue' };
       return { text: '결정 기다림', cls: 'l-decide', dot: 'd-amber' };
     case 'going':
       return { text: '진행 중', cls: 'l-other', dot: '' };
@@ -828,7 +828,7 @@ function bgEl(b: Board): HTMLElement[] {
   if (!b.bg.length) return [];
   const box = el('div', 'bgwork');
   const watch = onlyWatch(b);
-  box.title = watch ? '이 판이 뒤에서 지켜보고 있습니다. 하시면 알아채고 스스로 이어서 일합니다. 멈춤을 누르면 지켜보기를 멈춥니다.' : `이 일이 끝나면 판이 스스로 이어서 일합니다. ${b.hand ? '' : '그때까지는 내 차례가 아닙니다. '}멈춤을 누르면 이 일까지 모두 멈춥니다.`;
+  box.title = watch ? `이 판이 뒤에서 지켜보고 있습니다. ${b.hand?.words === null ? '하시면' : '그 일이 되면'} 알아채고 스스로 이어서 일합니다. 멈춤을 누르면 지켜보기를 멈춥니다.` : `이 일이 끝나면 판이 스스로 이어서 일합니다. ${b.hand ? '' : '그때까지는 내 차례가 아닙니다. '}멈춤을 누르면 이 일까지 모두 멈춥니다.`;
   const line = el('span', undefined, `${watch ? '지켜보는 중' : '뒤에서 일하는 중'}: `);
   b.bg.forEach((t, i) => {
     line.append(`${i ? ' · ' : ''}${t.what || (t.kind === 'local_agent' ? '하위 에이전트' : '이름 없는 일')}`);
@@ -1101,6 +1101,43 @@ function setMini(id: number, on: boolean): void {
   changed();
 }
 
+// A piece to copy, whole, under what it is, with its button.
+function copyRow(what: string, text: string, act: string): HTMLElement {
+  const row = el('div', 'runrow');
+  const head = el('div', 'runh');
+  const copy = el('button', 'x', '복사');
+  copy.dataset.act = act;
+  copy.title = '통째로 복사';
+  copy.onclick = () =>
+    void copyText(text).then((ok) => {
+      copy.textContent = ok ? '복사함' : '복사 못 함';
+      setTimeout(() => (copy.textContent = '복사'), 1500);
+    });
+  head.append(el('span', undefined, what), copy);
+  row.append(head, el('pre', 'runcmd', text));
+  return row;
+}
+
+// What the person sends someone else whose step a board waits for (J-161,
+// 12-28 user: "그 남이 반영해달라고 말을 해야 반영을 시키는데 내 차례인줄 몰라서 한참
+// 기다리다가 열어보고 알았음").
+function wordsEl(words: string | null): HTMLElement[] {
+  if (!words) return [];
+  const box = el('div', 'run words');
+  box.append(copyRow('보낼 말', words, 'copy-words'));
+  return [box];
+}
+
+// How a board goes on once the step it waits for is done. A Call at Showdown
+// ends the board: the session would not be told there.
+function handSays(b: Board, h: NonNullable<Board['hand']>, u: CardUi): string {
+  const mine = h.words === null;
+  if (h.watched) return mine ? '하시면 판이 알아채고 스스로 이어 갑니다. Call을 누르지 않아도 됩니다.' : `그 사람이 아직 모르면 ${h.words ? '이 말을 보내' : '알려'} 주세요. 그 일이 되면 판이 알아채고 스스로 이어 갑니다. 전했거나 이미 아는 일이면 보류해 두셔도 이어 갑니다.`;
+  const none = `지금은 지켜보지 않습니다. ${mine ? '하신 뒤' : '그 일이 되면'} `;
+  if (b.stage !== 'Showdown') return `${none}Call을 누르세요.`;
+  return `${none}Raise로 '${mine ? '했습니다' : '됐습니다'}'라고 알려 주세요.${callOn(b, u).ends ? ' 여기서 Call은 판을 끝냅니다.' : ''}`;
+}
+
 const waitsOnWork = (b: Board): boolean => b.bg.length > 0 && !b.replying;
 
 // The last words of a session since the person's.
@@ -1183,7 +1220,7 @@ function cardEl(b: Board, items: Item[]): HTMLElement {
   if (stop) {
     stop.append(icon('stop'), '멈춤');
     stop.dataset.act = 'stop';
-    stop.title = going ? '도는 답과 뒤에서 도는 일을 모두 멈춥니다(판은 그대로, 다음 단추에서 같은 대화를 이어 감)' : `${onlyWatch(b) ? '지켜보기를' : '뒤에서 도는 일을 모두'} 멈춥니다. 판은 그대로 있${b.hand ? `고, 하신 뒤에 ${b.stage === 'Showdown' ? 'Raise' : 'Call'}로 알려 주시면 이어 갑니다` : '습니다'}`;
+    stop.title = going ? '도는 답과 뒤에서 도는 일을 모두 멈춥니다(판은 그대로, 다음 단추에서 같은 대화를 이어 감)' : `${onlyWatch(b) ? '지켜보기를' : '뒤에서 도는 일을 모두'} 멈춥니다. 판은 그대로 있${b.hand ? `고, ${b.hand.words === null ? '하신 뒤에' : '그 일이 되면'} ${b.stage === 'Showdown' ? 'Raise' : 'Call'}로 알려 주시면 이어 갑니다` : '습니다'}`;
     stop.onclick = () => void stopBoard(b.id);
   }
   w.append(state, ...(stop ? [stop] : []), stageWord(b), rank, el('span', 'mono', who(b)), mc);
@@ -1310,10 +1347,10 @@ function cardEl(b: Board, items: Item[]): HTMLElement {
     pane.append(
       section(
         'hand',
-        `내가 할 일 · ${who(b)}`,
+        `${b.hand.words === null ? '내가' : '다른 사람이'} 할 일 · ${who(b)}`,
         el('div', 'handwhat', b.hand.what || (b.card?.run.length ? "아래 '손으로 할 것'에 있습니다" : '보고에 적혀 있습니다')),
-        // A Call at Showdown ends the board: the session would not be told there.
-        el('div', 'muted', b.hand.watched ? '하시면 판이 알아채고 스스로 이어 갑니다. Call을 누르지 않아도 됩니다.' : b.stage === 'Showdown' ? `지금은 지켜보지 않습니다. 하신 뒤 Raise로 '했습니다'라고 알려 주세요.${callOn(b, u).ends ? ' 여기서 Call은 판을 끝냅니다.' : ''}` : '지금은 지켜보지 않습니다. 하신 뒤 Call을 누르세요.'),
+        ...wordsEl(b.hand.words),
+        el('div', 'muted', handSays(b, b.hand, u)),
         ...bgEl(b),
       ),
     );
@@ -1367,25 +1404,7 @@ function cardEl(b: Board, items: Item[]): HTMLElement {
   // and never folded, each with a copy button (12-21 user: "내가 cli를 받아야하는데
   // 풀로 글이 다 안나오고 요약만 되니까 내가 cli를 받을 수 없는 현상이 나타나";
   // 12-24 user 14:47 via planning: "전부 다 복사할 수 있는 형태로").
-  if (b.card?.run.length) {
-    const s = section('run', `손으로 할 것 · ${who(b)}`);
-    b.card.run.forEach(([what, cmd], i) => {
-      const row = el('div', 'runrow');
-      const head = el('div', 'runh');
-      const copy = el('button', 'x', '복사');
-      copy.dataset.act = `copy-${i}`;
-      copy.title = '통째로 복사';
-      copy.onclick = () =>
-        void copyText(cmd).then((ok) => {
-          copy.textContent = ok ? '복사함' : '복사 못 함';
-          setTimeout(() => (copy.textContent = '복사'), 1500);
-        });
-      head.append(el('span', undefined, what || `할 것 ${i + 1}`), copy);
-      row.append(head, el('pre', 'runcmd', cmd));
-      s.append(row);
-    });
-    pane.append(s);
-  }
+  if (b.card?.run.length) pane.append(section('run', `손으로 할 것 · ${who(b)}`, ...b.card.run.map(([what, cmd], i) => copyRow(what || `할 것 ${i + 1}`, cmd, `copy-${i}`))));
   if (b.card?.lines.length) {
     const ul = el('ul', 'lines');
     for (const [k, v] of b.card.lines) {

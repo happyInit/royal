@@ -74,8 +74,9 @@ export interface Board {
   // runs. watched: that watch runs still, and the board goes on by itself once
   // it is done; not after 멈춤, a restart, or a watch that gave up or died.
   // Empty words: what the report's own list says (card.run). null: it waits
-  // for no such step.
-  hand: { what: string; watched: boolean } | null;
+  // for no such step. words: the step is someone else's (J-161), and this is
+  // what to send them (what says it when the session gave none); null: the person's own.
+  hand: { what: string; watched: boolean; words: string | null } | null;
   // Whether its session is replying now (a turn under way, the person's or its own).
   replying: boolean;
   // Whether it read text other people wrote that Royal handed it (a Slack
@@ -323,15 +324,17 @@ const standing = ({ list, at, started, fresh, about }: Standing): Standing => ({
 // for it (empty: its own list says it, card.run); step: what tells it from
 // another (those words, or that list); tasks: the watch for it in the
 // background, or all the commands it is among when the session did not say
-// which. None: nothing watches for it.
+// which. None: nothing watches for it. words: someone else's step (J-161), and
+// what the person sends them; null: the person's.
 interface Hand {
   what: string;
   step: string;
   tasks: string[];
+  words: string | null;
 }
 // The same words but for how they are written (the gaps stay: 'PR 1, 2' is not 'PR 12').
 const plain = (s: string): string => s.normalize('NFC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
-const watchEnded = (what: string): string => `지켜보기가 끝났습니다 · 하신 뒤 판에 알려 주세요${what ? ` · ${what}` : ''}`;
+const watchEnded = (h: Hand | null): string => `지켜보기가 끝났습니다 · ${h && h.words !== null ? '그 일이 되면' : '하신 뒤'} 판에 알려 주세요${h?.what ? ` · ${h.what}` : ''}`;
 
 export class Boards {
   private chats = new Map<number, AgentChat>();
@@ -1102,7 +1105,7 @@ export class Boards {
     const asks = b.asks;
     if (asks.some((a) => a.kind === 'permission')) return `waits for the person's approval (${asks.filter((a) => a.kind === 'permission').map((a) => a.tool).join(', ')})`;
     if (asks.length) return "waits for the person's answer to its question";
-    if (b.hand && b.state === 'mine') return `waits for the person to do a step themselves${b.hand.what ? `: ${b.hand.what}` : ''}${b.hand.watched ? ' (it watches for it, and goes on by itself once it is done)' : ''}`;
+    if (b.hand && b.state === 'mine') return `waits for ${b.hand.words === null ? 'the person to do a step themselves' : 'someone else to do a step, whom the person may have to tell'}${b.hand.what ? `: ${b.hand.what}` : ''}${b.hand.watched ? ' (it watches for it, and goes on by itself once it is done)' : ''}`;
     return { going: 'working', mine: "waits for the person's answer to its report", later: 'put off by the person (Check)', done: 'ended: done', folded: 'ended: folded' }[b.state];
   }
 
@@ -1740,7 +1743,7 @@ export class Boards {
   private handKept(id: number): Hand | null {
     try {
       const h = JSON.parse(this.setting(`board.${id}.hand`) ?? 'null') as Partial<Hand> | null;
-      return h && typeof h.what === 'string' && Array.isArray(h.tasks) ? { what: h.what, step: h.step ?? h.what, tasks: h.tasks } : null;
+      return h && typeof h.what === 'string' && Array.isArray(h.tasks) ? { what: h.what, step: h.step ?? h.what, tasks: h.tasks, words: h.words ?? null } : null;
     } catch {
       return null; // unreadable: as if none were kept
     }
@@ -1751,11 +1754,11 @@ export class Boards {
     else this.db.prepare('DELETE FROM settings WHERE key = ?').run(`board.${id}.hand`);
   }
 
-  // Nothing watches for the person's step any more; what it is.
-  private unwatched(id: number): string {
+  // Nothing watches for the person's step any more; the step.
+  private unwatched(id: number): Hand | null {
     const h = this.handKept(id);
     if (h?.tasks.length) this.keepHand(id, { ...h, tasks: [] });
-    return h?.what ?? '';
+    return h;
   }
 
   // Whether the watch for the person's step has ended, or may have (one of the
@@ -1776,10 +1779,13 @@ export class Boards {
     const list = card?.run.map(([, cmd]) => cmd).join('\n') ?? '';
     const w = card?.waits;
     const named = left.filter((t) => w?.watch?.includes(t.id)).map((t) => t.id);
+    // Words where the watch's id goes are the message, the id left out: a line
+    // or more of them, that name no command that runs.
+    const instead = w?.watch && !named.length && (w.watch.includes('\n') || (w.watch.length >= 30 && w.watch.includes(' '))) ? w.watch : '';
     const h: Hand | null =
-      w ? (w.who === 'person' ? { what: w.what, step: w.what || list, tasks: named.length ? named : commands } : null)
+      w ? (w.who === 'machine' ? null : { what: w.what, step: w.what || list, tasks: named.length ? named : commands, words: w.who === 'other' ? w.words || instead || w.what : null })
       : had?.tasks.length && !this.watchOver(id, left) ? had
-      : list && commands.length ? { what: '', step: list, tasks: commands }
+      : list && commands.length ? { what: '', step: list, tasks: commands, words: null }
       : null;
     this.keepHand(id, h);
     return h;
@@ -1788,7 +1794,7 @@ export class Boards {
   // The same for its card, now.
   private handNow(id: number): Board['hand'] {
     const h = this.handKept(id);
-    return h && { what: h.what, watched: h.tasks.length > 0 && (this.quiet.has(id) || !this.watchOver(id, this.chats.get(id)?.liveTasks() ?? [])) };
+    return h && { what: h.what, words: h.words, watched: h.tasks.length > 0 && (this.quiet.has(id) || !this.watchOver(id, this.chats.get(id)?.liveTasks() ?? [])) };
   }
 
   private calm(id: number): void {
@@ -1929,13 +1935,14 @@ export class Boards {
           const left = this.chats.get(id)?.liveTasks() ?? [];
           const had = this.handKept(id);
           const hand = this.handOf(id, text ?? '', left);
-          const same = !had || (!!hand && plain(hand.step) === plain(had.step));
+          // (The same step by its name, and as much the person's own as it was, J-161.)
+          const same = !had || (!!hand && plain(hand.step) === plain(had.step) && (hand.words === null) === (had.words === null));
           if (r.state === 'going' && off && same) {
             this.setState(id, 'later');
-            if (hand && !hand.tasks.length) this.say(id, watchEnded(hand.what));
+            if (hand && !hand.tasks.length) this.say(id, watchEnded(hand));
           } else if (r.state === 'going' && (hand || !left.length)) {
             this.setState(id, 'mine');
-            this.say(id, hand ? `할 일을 기다립니다${hand.what ? ` · ${hand.what}` : ''}` : `${this.stepAt(id)}${r.stage ? `${r.stage} 보고` : '보고'} · 답을 기다립니다`);
+            this.say(id, hand ? `${hand.words === null ? '할 일을' : '다른 사람이 할 일을'} 기다립니다${hand.what ? ` · ${hand.what}` : ''}` : `${this.stepAt(id)}${r.stage ? `${r.stage} 보고` : '보고'} · 답을 기다립니다`);
             this.afterReport(id);
           } else if (r.state === 'going') this.say(id, `뒤에서 일하는 중 · ${left.map((t) => t.what || '이름 없는 일').join(' · ')}`);
         }

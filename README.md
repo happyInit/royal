@@ -32,7 +32,7 @@ AI 에이전트 세션을 여러 개 띄워 일하다 보니 같은 불편이 �
 - 판(board): 일 하나에 에이전트 세션 하나, 단계와 버튼. 판마다 자기 폴더를 받습니다. 길어진 판은 하던 명령이나 고침 하나까지 끝내고 정리한 뒤 새 세션이 이어받고, 정한 것과 진행은 판 폴더의 파일에 쌓입니다.
 - 저마다 따로 넣는 조각이 여럿인 큰 일은 스텝으로 나눕니다. 판이 낸 스텝 목록을 Call로 정하면 스텝마다 단계를 한 번씩 지나고, 카드가 몇 번째 스텝인지 보여 줍니다.
 - 슬랙 글타래에서 Iris를 불러 판 열기(선택)
-- 머지나 승인처럼 내가 직접 할 일을 기다리는 판은 내 차례로 올라와 소리로 한 번 알립니다. 판은 뒤에서 지켜보다가, 그 일을 하면 스스로 이어 갑니다.
+- 머지나 승인처럼 내가 직접 할 일을 기다리는 판은 내 차례로 올라와 소리로 한 번 알립니다. 동료의 검토처럼 다른 사람이 할 일을 기다릴 때도 올라오고, 그 사람에게 보낼 말을 카드에서 복사할 수 있습니다. 판은 뒤에서 지켜보다가, 그 일이 되면 스스로 이어 갑니다.
 - 하루 마무리: Showdown에서 기다리는 판 가운데 고른 것을 한 번에 끝내고 쉬는 세션을 닫습니다. 다음 날 인사에서 열려 있던 판을 그 자리 그대로 엽니다.
 - 판이 끝나면 그 판의 폴더를 치웁니다. 시험하려고 만든 것이 모이는 리허설 자리는 통째로 지우고, 그 밖에서는 설치된 꾸러미와 원격에 다 있는 레포 복사본처럼 다시 받을 수 있는 것만 지우고, 확인이 안 되는 것은 남깁니다.
 
@@ -154,7 +154,7 @@ Handing work over
 - Boards: one agent session per piece of work, with stages and buttons. Each board gets a folder of its own, and a board that has grown long goes on in a new session.
 - Large work with several parts, each put in place on its own, goes in steps: a Call settles the list the board offers, each step goes through the stages once, and the card shows which one the board is in.
 - Calling Iris from a Slack thread to open a board (optional)
-- A board that waits for a step of your own (a merge, an approval) comes to you with one sound. It watches meanwhile, and goes on by itself once you have done it.
+- A board that waits for a step of your own (a merge, an approval) comes to you with one sound. So does one that waits for someone else's (a teammate's review), with the words to send them on its card, ready to copy. It watches meanwhile, and goes on by itself once the step is done.
 - The day's end: the boards waiting at Showdown that you pick end with one press, and idle sessions close. The next day's greeting opens the boards that were open, each in its place.
 - When a board ends, its folder is cleaned: the folder for trials goes whole, from the rest only what can be had again goes (installed packages, copies of repositories that are whole on their remote), and what Royal is not sure of stays.
 

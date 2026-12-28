@@ -139,7 +139,11 @@ export function boardInstructions(flow: Flow, name: string | null = null, folder
     // J-141 (12-27, user 11:01 via planning: "Pr 머지를 기다리는데 말을 안해줘서
     // 내가 알 수 없었어"): a wait for the person's own step was as quiet as one
     // for a machine. Asked for in every such report, so that one left out shows.
-    '- "waits": in every report that ends with work of yours still running in the background (a watch, a command, an agent), whose step it waits for: ["person", "<what they are to do, in a few words of their language>", "<the id of your watch for it, as its start told you>"] for a step only the person of this board takes (their merge, their approval, a command or a screen of theirs), or ["machine", "<what it waits for>"] for all else: a deploy, a job, an agent, and a step someone else takes (another reviewer). When it waits for both, say the person\'s. For "person" Royal calls them (a sound, and the board comes to them) while the watch goes on; for "machine" it leaves them be. Put the step itself in run too. Name a step the same way each time while it is still to do, and so that it is told from the next one (a pull request by its number). With nothing running in the background leave it out, except for a step of theirs that is still to do though your watch for it is over (it gave up, or was stopped): then say "person" again.',
+    // J-161 (12-28, user 16:45 via planning: "그 남이 반영해달라고 말을 해야 반영을
+    // 시키는데 내 차례인줄 몰라서 한참 기다리다가 열어보고 알았음"): so is someone
+    // else's step. A session cannot know whether they were told; it asked for
+    // cases to tell apart, and the person sees at a glance which it is.
+    '- "waits": in every report that ends with work of yours still running in the background (a watch, a command, an agent), whose step it waits for: ["person", "<what they are to do, in a few words of their language>", "<the id of your watch for it, as its start told you>"] for a step only the person of this board takes (their merge, their approval, a command or a screen of theirs), ["other", "<who is to do what, in a few words of the person\'s language>", "<the id of your watch for it>", "<the words to send them>"] for a step someone else takes (a teammate\'s review, approval, merge or release), also when you think they know of it; or ["machine", "<what it waits for>"] for what goes on with no one\'s hand (a deploy under way, a job, an agent, a set time). When it waits for the person and for someone else, say the person\'s and put the words for the other in run. For "person" and "other" Royal calls the person of this board (a sound, and the board comes to them) while the watch goes on: whether the other has been told is theirs to know, not yours. For "machine" it leaves them be. The words to send are a message the person can copy to the other as it is, in the language they work in: which thing it is (with its address), what they are to do, and what waits for it. Put the person\'s own step itself in run too. Name a step the same way each time while it is still to do, and so that it is told from the next one (a pull request by its number). With nothing running in the background leave it out, except for a step of theirs or of someone else\'s that is still to do though your watch for it is over (it gave up, or was stopped): then say it again.',
     // 12-25: the numbers the week is judged by (tally.ts). Kept narrow: a
     // question back may be the person's own mistake.
     '- "fixed": "<one line>": only when the person\'s last words corrected you: they said that something you said or did was wrong, or told you to do it another way than you did ("that is the wrong file", "not like that, do it this way"). Say in one short line, in the person\'s language, what was corrected. Leave it out for a new request, for a question, and for a question back such as "is that right?", even when looking into it showed you a mistake.',
@@ -155,7 +159,7 @@ export function boardInstructions(flow: Flow, name: string | null = null, folder
     // 12-24 (user: "vscode 여기서 일할때도 머지기다리면 watch 돌려놓고 있다가
     // 머지되면 이제 알아서 그 뒤에 확인할거하고 그 뒤에 플로우 알려주고"): a wait
     // is a watch that ends by itself, and the card shows what it sees.
-    'When the work has to wait for something (a merge, a deploy, a job, a step the person takes), wait with a watch, as Claude Code does, rather than asking the person to tell you: run a command in the background that checks the real condition every 20 to 60 seconds and ends the moment it holds, and when it ends go on at once (check what follows, then report). Have it print one short line each time it checks, in the person\'s language, saying what it saw: Royal shows the last one on the card. Give it a give-up time that fits the wait (hours for the person\'s merge, minutes for a deploy), and when it gives up, report what it saw. Its description says what ends it and when it gives up, in the person\'s language. A watch for the person\'s step waits for that step alone and ends the moment it is done; what the machines do after it gets a watch of its own. Never wait for a process your own session started (one under your session\'s own processes, such as a helper a git command left): it ends only with the session.',
+    'When the work has to wait for something (a merge, a deploy, a job, a step the person or someone else takes), wait with a watch, as Claude Code does, rather than asking the person to tell you: run a command in the background that checks the real condition every 20 to 60 seconds and ends the moment it holds, and when it ends go on at once (check what follows, then report). Have it print one short line each time it checks, in the person\'s language, saying what it saw: Royal shows the last one on the card. Give it a give-up time that fits the wait (hours for someone\'s merge, minutes for a deploy), and when it gives up, report what it saw. Its description says what ends it and when it gives up, in the person\'s language. A watch for someone\'s step waits for that step alone and ends the moment it is done; what the machines do after it gets a watch of its own. Never wait for a process your own session started (one under your session\'s own processes, such as a helper a git command left): it ends only with the session.',
   ].join('\n');
 }
 
@@ -179,8 +183,9 @@ export interface Card {
   run: [string, string][];
   // Whose step the work waits for, as the session says it (J-141), and what
   // that step is. null: it said nothing.
-  // watch: the background command that watches for it, by its id.
-  waits: { who: 'person' | 'machine'; what: string; watch: string | null } | null;
+  // watch: the background command that watches for it, by its id, as written.
+  // words: what the person sends someone else whose step it is (J-161), whole.
+  waits: { who: 'person' | 'other' | 'machine'; what: string; watch: string | null; words: string } | null;
 }
 
 // fixed · undone: what the session marked (tally.ts), one line each.
@@ -222,7 +227,8 @@ export function readCard(text: string): Report {
     return st === 'Preflop' ? null : st;
   };
   const w = Array.isArray(o.waits) ? (o.waits as unknown[]) : [];
-  const waits: Card['waits'] = w[0] === 'person' || w[0] === 'machine' ? { who: w[0], what: line(w[1]) ?? '', watch: line(w[2]) } : null;
+  const said = (v: unknown): string => (typeof v === 'string' ? v.replace(/^\s*\n|\s+$/g, '') : '');
+  const waits: Card['waits'] = w[0] === 'person' || w[0] === 'other' || w[0] === 'machine' ? { who: w[0], what: line(w[1]) ?? '', watch: said(w[2]) || null, words: said(w[3]) } : null;
   // "next step" whole: a bare "next" could mean the next stage.
   const nextOf = (v: unknown): boolean => typeof v === 'string' && /^\s*(next[\s_-]*step|다음\s*스텝)\s*$/i.test(v);
   const card = { analysis: pairs(o.analysis), options: pairs(opts), back: opts.map((x) => backOf(x[2])), next: opts.map((x) => nextOf(x[2])), steps: readList(o.steps), lines: pairs(o.lines), run: runs(o.run), waits };

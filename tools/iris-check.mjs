@@ -825,8 +825,33 @@ try {
   const pd = await waitsFor('30 FOR-PERSON AT-SHOWDOWN');
   const day = await call('boards.endDay', { call: [pd] });
   expect('the day’s end does not end it nor close its session', `${day.ended.length} ${day.failed.length} ${day.working.includes(pd)} ${stateOf(await viewOf(pd))}`, '0 1 true mine 1 PR 1 머지 watched');
+  // Someone else's step (J-161, 12-28 user: "그 남이 반영해달라고 말을 해야 반영을
+  // 시키는데 내 차례인줄 몰라서 한참 기다리다가 열어보고 알았음"): the person is called
+  // the same, with the words to send them, and the board goes on by itself once
+  // it is done, put off meanwhile or not.
+  const wordsOf = (v) => JSON.stringify(v.hand?.words ?? null);
+  const po = await call('boards.open', { task: 'BOARD BGWATCH 4 FOR-OTHER' });
+  const poSeen = course(po.id);
+  await until('the report that waits for someone else', () => reports(po.id) === 1);
+  await settle(200);
+  const pov = await viewOf(po.id);
+  expect('a wait for someone else’s step: the person’s turn, whose step and the words to send, the watch going on', `${stateOf(pov)} ${wordsOf(pov)}`, 'mine 1 동료: PR 1 리뷰 watched "안녕하세요. PR 1 리뷰를 부탁드립니다.\\nhttps://example.invalid/pr/1\\n승인되면 바로 반영합니다."');
+  await call('iris.send', { text: `DETAIL ${po.id}` });
+  await until('Iris told whose step it is', () => texts().at(-1)?.includes(`(board ${po.id})`));
+  expect('Iris is told that it is someone else’s', texts().at(-1).split('\n')[0].split(' · ').find((x) => x.startsWith('waits')), 'waits for someone else to do a step, whom the person may have to tell: 동료: PR 1 리뷰 (it watches for it, and goes on by itself once it is done)');
+  await call('boards.press', { id: po.id, button: 'check', note: '전했음' });
+  await until('the board’s own report once they have done it', () => reports(po.id) === 2, 15000);
+  await settle(200);
+  expect('told and put off, it goes on by itself once they have done it, and comes back', `${poSeen()} | ${stateOf(await viewOf(po.id))}`, 'going > mine+watch > later+watch > going > mine | mine 0 no step');
+  const pn = await waitsFor('30 FOR-OTHER NO-WORDS');
+  expect('a session that gives no words: whose step and what, to copy all the same', wordsOf(await viewOf(pn)), '"동료: PR 1 리뷰"');
+  await call('boards.stop', { id: pn });
+  await settle(1500);
+  expect('멈춤 leaves it theirs to tell, not watched', `${stateOf(await viewOf(pn))} ${wordsOf(await viewOf(pn))}`, 'mine 0 동료: PR 1 리뷰 not watched "동료: PR 1 리뷰"');
+  expect('the person’s own step has no words to send', `${wordsOf(await viewOf(pt))} ${wordsOf(await viewOf(pd))}`, 'null null');
+  for (const id of [po.id, pn]) await call('boards.press', { id, button: 'fold' });
   const pnote = starts().at(-1).args[starts().at(-1).args.indexOf('--append-system-prompt') + 1] ?? '';
-  expect('a board is told to say whose step it waits for, and to watch for it alone', `${pnote.includes('- "waits": in every report that ends with work of yours still running')} ${pnote.includes('waits for that step alone and ends the moment it is done')}`, 'true true');
+  expect('a board is told to say whose step it waits for, someone else’s with the words to send, and to watch for it alone', `${pnote.includes('- "waits": in every report that ends with work of yours still running')} ${/\["other", "<who is to do what[^\]]*"<the words to send them>"\]/.test(pnote)} ${pnote.includes('waits for that step alone and ends the moment it is done')}`, 'true true true');
   for (const id of [ps.id, pm.id, pr, pq, pw, pt, pc, pd]) await call('boards.press', { id, button: 'fold' });
 
   // A board's side task to Iris (12-24, user 12:24 via planning: "곁가지로

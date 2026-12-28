@@ -675,6 +675,9 @@ button.ssot-total:hover { border-color: var(--muted); }
 .bpanes .cs.stale span { flex: 1 1 240px; min-width: 0; overflow-wrap: anywhere; }
 /* The commands the person runs: whole, wrapped, never folded; a copy button each. */
 .bpanes .run .runrow { margin-top: 6px; }
+/* Words for a person, not a command: in the page's own letters. */
+.bpanes .run.words { margin-bottom: 8px; }
+.bpanes .run.words .runcmd { font-family: inherit; font-size: 13px; }
 .bpanes .run .runh { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; color: var(--muted); }
 .bpanes .run .runcmd { margin: 4px 0 0; padding: 8px 10px; background: var(--panel2); border: 1px solid var(--line); border-radius: 2px; font-family: ui-monospace, monospace; font-size: 12px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
 /* A long report shows its start until 더 보기 opens it. */

@@ -1447,7 +1447,23 @@ function createWindow(): void {
           await wait(400);
           const deadNotes = Number(await run('window.__notes')) - before;
           console.log(`smoke: a watch that dies before the person's step is done calls them once, and the card says that nothing watches=${deadSays && deadNotes === 2}: ${JSON.stringify({ deadSays, deadNotes })}`);
-          for (const id of [bd, bk]) await core.call('boards.press', { id, button: 'fold' });
+          // Someone else's step (J-161, 12-28 user: "그 남이 반영해달라고 말을 해야 반영을
+          // 시키는데 내 차례인줄 몰라서 한참 기다리다가 열어보고 알았음"): the person is called
+          // the same, sees whose step it is, and copies the words to send whole.
+          await wait(4200);
+          const otherBefore = Number(await run('window.__notes'));
+          const bo = ((await core.call('boards.open', { task: 'BOARD BGWATCH 60 FOR-OTHER' })) as { id: number }).id;
+          const otherUp = await until(`/^남을 기다림/.test(document.querySelector('${P(bo)} .lbl')?.textContent ?? '') && !!document.querySelector('${P(bo)} .cs.hand [data-act="copy-words"]')`, 15_000);
+          await run(`document.querySelector('${P(bo)}').scrollIntoView({ inline: 'nearest', block: 'nearest' }); true`);
+          await wait(600);
+          const otherCard = JSON.parse(String(await run(`(() => { const c = document.querySelector('${P(bo)}'); const h = c.querySelector('.cs.hand'); return JSON.stringify({ title: h.querySelector('.sl').textContent, what: h.querySelector('.handwhat').textContent, words: h.querySelector('.runcmd').textContent, says: h.querySelector('.muted').textContent, list: document.getElementById('board-${bo}').querySelector('.m').textContent, side: document.getElementById('board-${bo}').closest('.grp, #boards-side') !== null, live: !c.querySelector('[data-act="call"]').disabled }); })()`))) as { title: string; what: string; words: string; says: string; list: string; side: boolean; live: boolean };
+          await run('window.__copied = null; true');
+          await click(`${P(bo)} [data-act="copy-words"]`);
+          const otherCopied = await until(`window.__copied === ${JSON.stringify(otherCard.words)} && document.querySelector('${P(bo)} [data-act="copy-words"]').textContent === '복사함'`, 3_000);
+          await shot('board-other');
+          const otherNotes = Number(await run('window.__notes')) - otherBefore;
+          console.log(`smoke: a board that waits for someone else's step comes to the person with one sound, says whose step it is, and gives the words to send, copied whole=${otherUp && /^다른 사람이 할 일/.test(otherCard.title) && otherCard.what === '동료: PR 1 리뷰' && otherCard.words.split('\n').length === 3 && /스스로 이어 갑니다.*보류해 두셔도/.test(otherCard.says) && /^남을 기다림/.test(otherCard.list) && otherCard.side && otherCard.live && otherCopied && otherNotes === 2}: ${JSON.stringify({ ...otherCard, otherCopied, otherNotes })}`);
+          for (const id of [bd, bk, bo]) await core.call('boards.press', { id, button: 'fold' });
           // A long board goes on in a new session (J-120, user 12-24 16:42: "백그라운드에서
           // 알아서 새롭게 열어주는걸로"): the card stays as it is, one line says so, a word
           // sent while the note is written is taken, and 앞 세션으로 goes back.

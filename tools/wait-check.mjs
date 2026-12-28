@@ -247,6 +247,57 @@ const helper = (ms) => ['bg', 'x1', 'local_agent', '독립 검토', ms];
 const scenes = [];
 const scene = (name, run) => scenes.push({ name, run });
 
+// ---- Someone else's step (J-161): the person is called the same, with the words to send.
+const REVIEW = '안녕하세요. PR 1 리뷰를 부탁드립니다.\nhttps://example.invalid/pr/1';
+const CODE = '이 명령을 돌려 주세요.\n```\nkubectl get pods\n```\n결과를 여기에 적어 주세요.';
+const review = (...more) => ({ waits: ['other', '동료: PR 1 리뷰', ...more] });
+const words = (v) => JSON.stringify(v.hand?.words ?? null);
+scene('someone else’s step', async (r, h) => {
+  const at = async (id) => `${await h.stands(id)} ${words(await h.view(id))}`;
+  const id = await h.open({ do: [watch(1500), report('Turn', review('w1', REVIEW))], own: { w1: [['wait', 200], report('Turn')] } });
+  r('the person is called, with whose step it is and the words to send, whole', await at(id), `mine 1 동료: PR 1 리뷰, watched ${JSON.stringify(REVIEW)}`);
+  r('Iris is told once that it is someone else’s', h.told(id, '기다립니다').join(' / '), '다른 사람이 할 일을 기다립니다 · 동료: PR 1 리뷰');
+  await h.reported(id, 2);
+  await wait(150);
+  r('once it is done the board goes on by itself', await at(id), 'mine 0 no step null');
+  await Promise.all(
+    [
+      ['the id left out: its words are not taken for one', [REVIEW], REVIEW],
+      ['no words: whose step and what, to send', ['w1'], '동료: PR 1 리뷰'],
+      ['blank lines at the ends of the words go', ['w1', `\n\n${REVIEW}\n \n`], REVIEW],
+      // Such words end the block's own fence no more than any other text of it.
+      ['words with a piece of code in them', ['w1', CODE], CODE],
+      ['an id with more around it is not words to send', ['ID: w1'], '동료: PR 1 리뷰'],
+      ['nor with what it watches', ['w1 (PR 1이 머지되면 끝, 2시간 뒤 포기하는 감시)'], '동료: PR 1 리뷰'],
+    ].map(async ([name, more, want]) => r(name, await at(await h.open({ do: [watch(0), report('Turn', review(...more))] })), `mine 1 동료: PR 1 리뷰, watched ${JSON.stringify(want)}`)),
+  );
+  const bare = await h.open({ do: [watch(0), report('Turn', { waits: ['other'] })] });
+  r('nothing said but that it is someone else’s: they are called, with nothing to copy', await at(bare), 'mine 1 (by hand), watched ""');
+  // A step is the same by its name; not when it goes from one to the other.
+  const same = { waits: ['other', 'PR 1 머지', 'w1', REVIEW] };
+  await Promise.all(
+    [
+      ['someone else’s, put off, then the person’s own', same, MERGE, 'mine 1 PR 1 머지, watched null'],
+      ['the person’s own, put off, then someone else’s', MERGE, same, `mine 1 PR 1 머지, watched ${JSON.stringify(REVIEW)}`],
+      ['someone else’s still, in other words', same, { waits: ['other', 'PR 1 머지', 'w2', CODE] }, `later 1 PR 1 머지, watched ${JSON.stringify(CODE)}`],
+    ].map(async ([name, first, then, want]) => {
+      const x = await h.open({ do: [watch(1200), report('Turn', first)], own: { w1: [watch(0, 'w2'), report('Turn', then)] } });
+      await h.call('boards.press', { id: x, button: 'check' });
+      await h.reported(x, 2);
+      await wait(150);
+      r(name, await at(x), want);
+    }),
+  );
+  const dead = await h.open({ do: [['die', 900], watch(0), report('Turn', review('w1', REVIEW))] });
+  await h.until('the process gone', async () => (await h.view(dead)).bg.length === 0);
+  await wait(900);
+  r('its watch died: the person is told what to do then, the words still there', `${await at(dead)} | ${h.told(dead, '지켜보기가 끝났습니다').join(' / ')}`, `mine 0 동료: PR 1 리뷰, not watched ${JSON.stringify(REVIEW)} | 지켜보기가 끝났습니다 · 그 일이 되면 판에 알려 주세요 · 동료: PR 1 리뷰`);
+  const next = await h.open({ do: [watch(900), report('Turn', review('w1', REVIEW))], own: { w1: [watch(0, 'w2'), report('Turn', MERGE)] } });
+  await h.reported(next, 2);
+  await wait(150);
+  r('then a step of the person’s own', await at(next), 'mine 1 PR 1 머지, watched null');
+});
+
 // The block a card is drawn from may hold pieces with fences of their own.
 scene('a piece with a fence in it', async (r, h) => {
   const file = '# 제목\n```yaml\nreplicas: 3\n```\n끝';
@@ -436,6 +487,7 @@ const kept = [
   ['said by the session', MERGE, false],
   ['from its list for the person’s hand', RUN, false],
   ['said, then a Raise answered without it', MERGE, true],
+  ['someone else’s, with the words to send', review('w1', REVIEW), true],
 ];
 const waiting = async (h, extra, raise) => {
   const id = await h.open({ do: [watch(0), report('Turn', extra)] });
@@ -456,7 +508,7 @@ lone('멈춤 and a restart', async (r, h) => {
   await h.call('boards.press', { id: cut, button: 'check' });
   await Promise.all(
     kept.map(async ([name, extra, raise], i) => {
-      const what = extra === RUN ? '(by hand)' : 'PR 1 머지';
+      const what = extra.waits?.[1] ?? '(by hand)';
       const id = await waiting(h, extra, raise);
       r(`${name}: watched`, await h.stands(id), `mine 1 ${what}, watched`);
       r(`${name}: 멈춤 says at once that nothing watches`, (await h.call('boards.stop', { id })).hand?.watched, false);
@@ -471,6 +523,7 @@ lone('멈춤 and a restart', async (r, h) => {
   await h.again();
   r('closed while a board put off went on by itself: it comes to the person', await h.stands(cut), 'mine 0 PR 1 머지, not watched');
   for (const [name, what, id] of left) r(`${name}: so does a restart`, await h.stands(id), `mine 0 ${what}, not watched`);
+  r('and the words to send', words(await h.view(left.at(-1)[2])), JSON.stringify(REVIEW));
 });
 lone('the watch dies with the session’s process', async (r, h) => {
   const id = await h.open({ do: [['die', 900], watch(0), report('Turn', MERGE)] });

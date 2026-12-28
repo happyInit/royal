@@ -56,7 +56,8 @@
 // the background, writing a line per check to the file its result names, then
 // a turn of the session's own (OWN-AFTER-WATCH); with ELSEWHERE, LINK or
 // OTHERSESSION the file is one Royal is not to read. Whose step it waits for
-// (J-141) is in its card with FOR-PERSON or FOR-MACHINE, left out otherwise;
+// (J-141) is in its card with FOR-PERSON, FOR-OTHER (a teammate's, with the
+// words to send them, J-161; not with NO-WORDS) or FOR-MACHINE, left out otherwise;
 // WITH-RUN gives the person something to do by hand; AT-SHOWDOWN heads it so.
 // CALLFAILS <tool> (J-148): a call to that tool of a server's ends in an error.
 // PIECES <n> (12-28): a reply that comes in n pieces, a line each, ten at a time.
@@ -594,7 +595,7 @@ rl.createInterface({ input: process.stdin }).on('line', async (line) => {
     bgList();
     out({ type: 'system', subtype: 'task_started', task_id: id, tool_use_id: 'tw' + n, description: what, is_backgrounded: true, task_type: 'local_bash' });
     out({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'tw' + n, content: 'Command running in background with ID: ' + id + '. Output is being written to: ' + file + '. You will be notified when it completes \\u2014 do not poll that file or sleep while waiting.' }] } });
-    reply = '[' + (text.includes('AT-SHOWDOWN') ? 'Showdown' : 'Turn') + ' · High Card] 머지를 감시로 기다립니다. 머지되면 이어서 확인합니다.\\n\\n\`\`\`royal\\n' + JSON.stringify({ analysis: [['지금', '머지를 기다림']], options: [['머지 뒤 확인을 기다림', '감시가 끝나면 이어서']], ...(text.includes('WITH-RUN') ? { run: [['PR 1 머지', 'gh pr merge 1 --squash']] } : {}), ...(text.includes('FOR-PERSON') ? { waits: ['person', 'PR 1 머지', id] } : text.includes('FOR-MACHINE') ? { waits: ['machine', '배포'] } : {}) }) + '\\n\`\`\`';
+    reply = '[' + (text.includes('AT-SHOWDOWN') ? 'Showdown' : 'Turn') + ' · High Card] 머지를 감시로 기다립니다. 머지되면 이어서 확인합니다.\\n\\n\`\`\`royal\\n' + JSON.stringify({ analysis: [['지금', '머지를 기다림']], options: [['머지 뒤 확인을 기다림', '감시가 끝나면 이어서']], ...(text.includes('WITH-RUN') ? { run: [['PR 1 머지', 'gh pr merge 1 --squash']] } : {}), ...(text.includes('FOR-PERSON') ? { waits: ['person', 'PR 1 머지', id] } : text.includes('FOR-OTHER') ? { waits: ['other', '동료: PR 1 리뷰', id, ...(text.includes('NO-WORDS') ? [] : ['안녕하세요. PR 1 리뷰를 부탁드립니다.\\nhttps://example.invalid/pr/1\\n승인되면 바로 반영합니다.'])] } : text.includes('FOR-MACHINE') ? { waits: ['machine', '배포'] } : {}) }) + '\\n\`\`\`';
   } else if (text.includes('BGWAIT')) {
     const secs = Number((/BGWAIT (\\d+)/.exec(text) || [])[1] || 3);
     const n = ++bgCount;

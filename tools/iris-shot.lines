@@ -145,6 +145,8 @@ a board that waits for the person's own step comes to them with one sound, blue,
 shot royal-board-hand-alone.png
 멈춤 on a board that waits for the person's step at Showdown stops the watch, keeps the step, and says to tell it with a Raise, as Call ends it there
 a watch that dies before the person's step is done calls them once, and the card says that nothing watches
+shot royal-board-other.png
+a board that waits for someone else's step comes to the person with one sound, says whose step it is, and gives the words to send, copied whole
 shot royal-board-over-writing.png
 shot royal-board-over.png
 a long board handed to a new session: the card says the note is being written with its buttons live, a word sent meanwhile is taken, then one line says a session took over with the rest of the card as it was, and 앞 세션으로 goes back
