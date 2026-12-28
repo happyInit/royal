@@ -50,7 +50,11 @@ function folderInstructions(folder: BoardFolder): string[] {
     // had again goes by itself at the end (clean.ts); whether a trial's copy or a
     // result is still needed, only the session knows. A board of many days would
     // keep all of it until then.
-    `When the board ends, Royal deletes from that folder only what can be had again: installed packages (node_modules and the like) and copies of repositories that hold nothing which is not on their remote. All else stays where it is. Keep a change you make inside an installed package as a patch file beside it too. So keep it tidy yourself: once a trial has given its result, delete its copies, packages and caches, without waiting for the end. Before the Showdown report, delete there what nobody needs any more, push what should be pushed, stop what you left running (servers, watchers), and say in the report what stays in the folder and why.`,
+    // 12-28 (user, via planning: "문장은 오늘 4시 묶음에 담아줘"): sessions that took
+    // a board over had this line from their start, and none went back to what had
+    // been left before it was written. So each looks there once, an open board's
+    // session too when the line reaches it (iris/chat.ts, newsFor).
+    `When the board ends, Royal deletes from that folder only what can be had again: installed packages (node_modules and the like) and copies of repositories that hold nothing which is not on their remote. All else stays where it is. Keep a change you make inside an installed package as a patch file beside it too. So keep it tidy yourself: once a trial has given its result, delete its copies, packages and caches, without waiting for the end. Before you run a trial again, delete what its last run left, or run in the same place. When you first read this, look at what earlier trials of this board left in that folder: delete what is not needed any more, and say in your next report what you left because you could not tell. Before the Showdown report, delete there what nobody needs any more, push what should be pushed, stop what you left running (servers, watchers), and say in the report what stays in the folder and why.`,
     // 12-25 (user, via planning: the work is finished and put in order before
     // the session changes): what lives on is in a file, whatever becomes of
     // the conversation.

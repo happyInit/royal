@@ -4,6 +4,7 @@
 // The home folder is a throwaway one, so Royal's own place for the folders
 // (~/.royal/boards) is in it. Nothing goes over the network and no real agent runs.
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -127,6 +128,7 @@ try {
   expect('its variable says the folder too', s.env, da);
   expect('its instructions say to keep the progress there as it goes, and to read it when the conversation was shortened', `${s.told.includes(`keep ${da}/progress.md as you go, not at the end`)} ${s.told.includes('When this conversation has been shortened, read it before you go on.')}`, 'true true');
   expect('its instructions say the folder and what goes there', `${s.told.includes(`beside the work folder: ${da} `)} ${s.told.includes('copies of repositories')} ${s.told.includes('When the board ends, Royal deletes from that folder only what can be had again')}`, 'true true true');
+  expect('its instructions say to clear up before a trial is run again, and to look once at what earlier ones left', `${s.told.includes('Before you run a trial again, delete what its last run left, or run in the same place.')} ${s.told.includes('When you first read this, look at what earlier trials of this board left in that folder')}`, 'true true');
   expect('the folder and the place are the person’s only', [da, place, join(home, '.royal')].map((d) => (statSync(d).mode & 0o777).toString(8)).join(' '), '700 700 700');
   let v = await view(a);
   expect('its mark says which board, and when it opened', `${mark(da).board === a} ${mark(da).opened === v.createdAt} ${mark(da).royal === setting('royal.install')}`, 'true true true');
@@ -268,6 +270,17 @@ try {
   await raise(b, '이름이 바뀐 뒤');
   got = news().at(-1).text;
   expect('a new name goes along alone', `${news().length - k} ${got.includes('Royal calls this session "판 · 새 이름".')} ${got.split('\n\n').length}`, '1 true 4');
+  // A line put in other words since: an open board is told it whole, and nothing else.
+  const tidy = started().told.split('\n').find((l) => l.startsWith('When the board ends, Royal deletes'));
+  const key = createHash('sha1').update(tidy).digest('hex').slice(0, 12);
+  await quit();
+  const had = JSON.parse(setting(`board.${b}.told`));
+  set('UPDATE settings SET value = ? WHERE key = ?', JSON.stringify({ ...had, lines: had.lines.map((l) => (l === key ? 'older words' : l)) }), `board.${b}.told`);
+  boot();
+  k = news().length;
+  await raise(b, '문장이 바뀐 뒤');
+  got = news().at(-1).text;
+  expect('a line put in other words goes along whole, and alone', `${had.lines.includes(key)} ${news().length - k} ${got.includes(tidy)} ${got.split('\n\n').length}`, 'true 1 true 4');
   await quit();
   set("DELETE FROM settings WHERE key = 'iris.told'");
   boot();
