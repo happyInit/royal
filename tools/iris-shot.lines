@@ -171,6 +171,9 @@ shot royal-iris-6b-handoff-answered.png
 새 판 열기 opens it as the person's word, 열지 않기 closes the other, and each line says so
 shot royal-board-9-handoff.png
 the cards say it, the board that handed them on (opened · not opened) and the new one (where it came from)
+shot royal-iris-6c-handoff-back.png
+a side task that waits comes back after 새 대화 and a start, with when it was handed on and both buttons, the answered ones do not, and the circle counts it
+a side task that waited its turn has one line when it is said, and none comes back once answered
 shot royal-board-10-mark.png
 a card says what the person corrected, 떼기 takes the mark off and a press puts it back
 shot royal-day-1-end.png

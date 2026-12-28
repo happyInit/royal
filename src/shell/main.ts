@@ -1507,6 +1507,60 @@ function createWindow(): void {
           await run(`(document.querySelector('#board-main .pane[data-id="${hb.id}"] .prompt.hand')?.scrollIntoView({ block: 'center', inline: 'end' }), true)`);
           await shot('board-9-handoff');
           console.log(`smoke: the cards say it, the board that handed them on (opened · not opened) and the new one (where it came from)=${cardsSay && /새 판/.test(cardLines) && /열지 않음/.test(cardLines)}: ${cardLines.slice(0, 220)}`);
+          // One that waits for the person outlives the window's lines (12-28: a
+          // restart had left three with no button): 새 대화 and a start bring its
+          // line back from Royal's record, when it was handed on and both buttons
+          // with it, and not the answered ones; the circle counts it at the start.
+          const asking = (box: string): string => `[...document.querySelectorAll('#${box} .imhand')].filter((l) => l.querySelector('[data-act="handoff-open"]') && l.querySelector('[data-act="handoff-no"]'))`;
+          const circle = `(document.getElementById('fabbadge').hidden ? '0' : document.getElementById('fabbadge').textContent)`;
+          const windowAgain = async (): Promise<void> => {
+            win?.webContents.reload();
+            await wait(1500);
+            await until(`!document.getElementById('board-main').hidden && !document.getElementById('fabbadge').hidden`, 15_000);
+          };
+          await click('#newhand');
+          await core.call('boards.open', { task: 'HANDOFF1 기다리는 곁가지' });
+          const cameOne = (await until(`${asking('im-msgs')}.length === 1`, 20_000)) && (await irisQuiet());
+          await click('#im-new');
+          const afterNew = await until(`${asking('im-msgs')}.length === 1 && document.getElementById('im-msgs').children.length === 1`, 5_000);
+          // The core has no line of it left, as after a restart of the app.
+          const coreLines = ((await core.call('iris.state', {})) as { log: unknown[] }).log.length;
+          await windowAgain();
+          const counted = await until(`${circle} === '2'`, 5_000);
+          await click('#fab');
+          const inChat = await until(`${asking('msgs')}.length === 1 && document.querySelectorAll('#msgs .imhand').length === 1`, 5_000);
+          const backText = String(await run(`(document.querySelector('#msgs .imhand')?.innerText ?? '').replace(/\\n+/g, ' / ')`));
+          await shot('iris-6c-handoff-back');
+          await click('#cw-close');
+          console.log(`smoke: a side task that waits comes back after 새 대화 and a start, with when it was handed on and both buttons, the answered ones do not, and the circle counts it=${cameOne && afterNew && coreLines === 0 && counted && inChat && /판에서 넘김 · \d\d:\d\d \/ /.test(backText)}: ${JSON.stringify({ cameOne, afterNew, coreLines, counted, inChat, backText: backText.slice(0, 120) })}`);
+          // One that waits its turn while Iris answers has its line from the record
+          // when the window loads again; said at last, it moves there, not twice.
+          await core.call('iris.send', { text: 'SLOW 곁가지가 차례를 기다림' });
+          await core.call('boards.open', { task: 'HANDOFF1 차례를 기다리는 곁가지' });
+          const inRecord = async (n: number): Promise<boolean> => {
+            const end = Date.now() + 15_000;
+            while (Date.now() < end) {
+              if (((await core.call('boards.handoffs', {})) as { state: string }[]).filter((h) => h.state === 'asking').length === n) return true;
+              await wait(250);
+            }
+            return false;
+          };
+          const twoWait = await inRecord(2);
+          await windowAgain();
+          await click('#newhand');
+          const bothBack = await until(`${asking('im-msgs')}.length === 2 && ${circle} === '3'`, 5_000);
+          await core.call('iris.stop', {});
+          const saidAtLast = (await until(`/^board turn/.test([...document.querySelectorAll('#im-msgs > *')].at(-1)?.textContent ?? '')`, 20_000)) && (await irisQuiet());
+          const handIds = String(await run(`JSON.stringify(${asking('im-msgs')}.map((l) => l.dataset.handoff))`));
+          const movedDown = Boolean(await run(`(() => { const all = [...document.querySelectorAll('#im-msgs > *')]; const l = all.filter((x) => x.classList.contains('imhand')); return l.length === 2 && all.indexOf(l[0]) === 0 && all.indexOf(l[1]) > 1; })()`));
+          for (let i = 0; i < 2; i++) await click('#im-msgs .imhand [data-act="handoff-no"]').then(() => wait(400));
+          const noneWait = await inRecord(0);
+          await click('#im-close');
+          await windowAgain();
+          await click('#newhand');
+          const noneBack = await until(`${circle} === '1' && ${asking('im-msgs')}.length === 0`, 5_000);
+          await click('#im-close');
+          console.log(`smoke: a side task that waited its turn has one line when it is said, and none comes back once answered=${twoWait && bothBack && saidAtLast && movedDown && noneWait && noneBack}: ${JSON.stringify({ twoWait, bothBack, saidAtLast, movedDown, noneWait, noneBack, handIds })}`);
           // 하루 마무리 and the week's numbers (12-25): a mark on a card taken
           // off and put on, then the window: nothing chosen for the person, the
           // chosen board ends, the others stay, the cards are put away, and the

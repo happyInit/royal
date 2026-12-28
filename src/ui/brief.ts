@@ -10,10 +10,10 @@
 import type { Board, BoardNews } from '../core/boards/boards';
 import { aboutBy, calledBy } from '../core/boards/names';
 import { DAY_STARTS } from '../core/boards/tally';
-import { ago, boardList, clock, heldCount, label, rankText, waits } from './board';
+import { ago, boardList, heldCount, label, rankText, waits } from './board';
 import { call, onEvent } from './bridge';
 import { openDayEnd, todayLine } from './dayend';
-import { $, avatar, el, hm, load, patch, save } from './dom';
+import { $, avatar, clock, el, hm, load, patch, save } from './dom';
 import { changed } from './state';
 
 export interface BriefLogin {

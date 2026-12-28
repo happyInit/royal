@@ -13,7 +13,7 @@ import type { Ask, IrisState } from '../core/iris/chat';
 import type { ChatEvent } from '../core/types';
 import { call, onEvent } from './bridge';
 import type { Handoff } from '../core/boards/boards';
-import { applyEvent, askEl, fromItem, handoffKey, type Item, itemEl, itemsFromLog, quietWork, readPictures, setHandoffs, workingEl } from './chatview';
+import { applyEvent, askEl, fromItem, handoffKey, type Item, itemEl, itemsFromLog, quietWork, readPictures, setHandoffs, waitingHandoffs, workingEl } from './chatview';
 import { $, el, errText, load, onDrag, save } from './dom';
 import { icon } from './icons';
 import { modelWindow, openPicker, pickLabel } from './pickmodel';
@@ -337,7 +337,8 @@ function pickModel(): Promise<void> {
   }, { who: 'Iris', busy: () => !!st?.busy });
 }
 
-export function initIrisMain(): void {
+// Gives how many side tasks wait for the person's answer (their number is on the circle, iris.ts).
+export function initIrisMain(): Promise<number> {
   const input = $<HTMLTextAreaElement>('im-in');
   initFloat();
   input.addEventListener('input', () => {
@@ -413,6 +414,7 @@ export function initIrisMain(): void {
       const s = await call<IrisState>('iris.reset');
       st = s;
       items = [];
+      await loadHandoffs(true);
     } catch (e) {
       toast('Iris', errText(e), 'red');
     }
@@ -438,6 +440,10 @@ export function initIrisMain(): void {
       // A message the person did not type here: their tag in a Slack thread
       // (J-112), or a side task a board handed on (12-24).
       const e = params as { text: string; from?: Parameters<typeof fromItem>[1] };
+      // A side task that waited its turn while Iris answered may have its line
+      // here already, back from the record: it moves to where it is said.
+      const id = e.from?.kind === 'board' ? e.from.handoff : 0;
+      if (id) items = items.filter((i) => i.kind !== 'handoff' || i.from.handoff !== id);
       if (e.from) items.push(fromItem(e.text, e.from));
       changed();
       news();
@@ -467,25 +473,32 @@ export function initIrisMain(): void {
       .catch((e: unknown) => toast('Iris', errText(e), 'red'))
       .finally(() => void loadHandoffs());
   });
-  void (async () => {
+  const loaded = (async () => {
     try {
       st = await call<IrisState>('iris.state');
       fromLog(st);
     } catch {
       st = null;
     }
-    await loadHandoffs();
-    await modelWindow();
+    return loadHandoffs(true);
   })();
+  void loaded.then(() => modelWindow());
+  return loaded;
 }
 
 // The side tasks boards handed on, as they stand, for their lines here (12-24).
-async function loadHandoffs(): Promise<void> {
+// back: the window was emptied (a start, 새 대화), so those that wait for the
+// person and have no line come back above the others. Gives how many wait.
+async function loadHandoffs(back = false): Promise<number> {
   try {
-    setHandoffs(await call<Handoff[]>('boards.handoffs'));
+    const list = await call<Handoff[]>('boards.handoffs');
+    setHandoffs(list);
+    if (back) items = [...waitingHandoffs(list, items), ...items];
     changed();
+    return list.filter((h) => h.state === 'asking').length;
   } catch {
     // The lines keep their buttons; the next change loads them again.
+    return 0;
   }
 }
 

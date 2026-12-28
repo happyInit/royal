@@ -4,7 +4,7 @@ import { $, el, patch } from './dom';
 import { anyOpen, cardKey, initBoards, openNewBoard, renderBoards, startDay } from './board';
 import { closeDayEnd, dayEndOpen, initDayEnd, renderDayEnd } from './dayend';
 import { type BriefLogin, finishMorning, initBrief, morningDue, morningOpen, renderMorning, showMorning } from './brief';
-import { initIris, irisEsc, irisSay, refreshBrief, setOpen as setIrisOpen, toggleIris } from './iris';
+import { initIris, irisEsc, irisSay, irisWaits, refreshBrief, setOpen as setIrisOpen, toggleIris } from './iris';
 import { connect, foundLine, initRegister, isRunning, renderRegister } from './register';
 import { initDescribe } from './describe';
 import { closeIrisWindow, initIrisMain, irisMainModelChanged, irisWindowFloating, openIrisWindow, renderIrisMain, setIrisWindowFloating } from './irismain';
@@ -422,7 +422,7 @@ async function init(): Promise<void> {
   initRefresh();
   initBattery();
   initSound();
-  initIrisMain();
+  void initIrisMain().then(irisWaits);
   // Today's greeting still to come: the cards of last time wait behind it.
   initBoards(morningDue());
   initBrief({ logins: briefLogins });

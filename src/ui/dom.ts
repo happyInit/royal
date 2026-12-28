@@ -81,6 +81,13 @@ export function labelled(label: string, ...inputs: HTMLElement[]): HTMLElement {
 }
 
 export const hm = (d = new Date()): string => d.toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit', hour12: false });
+// When something was: the time, with the date before it on another day (12-26 13:52).
+export function clock(iso: string): string {
+  const d = new Date(iso);
+  const p = (n: number): string => String(n).padStart(2, '0');
+  const today = d.toDateString() === new Date().toDateString();
+  return `${today ? '' : `${p(d.getMonth() + 1)}-${p(d.getDate())} `}${p(d.getHours())}:${p(d.getMinutes())}`;
+}
 export const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
 export function load<T>(key: string, fallback: T): T {

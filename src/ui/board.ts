@@ -14,7 +14,7 @@ import { call, onEvent } from './bridge';
 import { applyEvent, askEl, copyText, type Item, itemEl, itemsFromLog, markdown, type Picture, readPictures, thumbsEl, workingEl } from './chatview';
 import { aboutBy, calledBy, nameWhyOf } from '../core/boards/names';
 import { channelLabel } from '../core/slackwords';
-import { $, el, errText, load, patch, save } from './dom';
+import { $, clock, el, errText, load, patch, save } from './dom';
 import { icon, named } from './icons';
 import { modelWindow, openPicker, pickLabel } from './pickmodel';
 import { ding } from './sound';
@@ -399,14 +399,6 @@ function fromRecords(v: BoardView): Item[] {
 }
 
 // ---- Words
-
-const today = (iso: string | null): boolean => !!iso && new Date(iso).toDateString() === new Date().toDateString();
-
-export function clock(iso: string): string {
-  const d = new Date(iso);
-  const p = (n: number): string => String(n).padStart(2, '0');
-  return `${today(iso) ? '' : `${p(d.getMonth() + 1)}-${p(d.getDate())} `}${p(d.getHours())}:${p(d.getMinutes())}`;
-}
 
 export function ago(iso: string): string {
   const m = Math.floor((Date.now() - new Date(iso).getTime()) / 60_000);

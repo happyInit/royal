@@ -6,7 +6,7 @@ import type { Handoff } from '../core/boards/boards';
 import type { Ask, IrisState } from '../core/iris/chat';
 import type { BoardFrom, ChatEvent, SlackFrom, UsageRow } from '../core/types';
 import { aboutBy, calledBy } from '../core/boards/names';
-import { el } from './dom';
+import { clock, el } from './dom';
 
 export type Item =
   | { kind: 'me'; text: string; images: number }
@@ -82,10 +82,20 @@ export function fromItem(text: string, from: SlackFrom | BoardFrom): Item {
 // The side tasks boards handed on, as they stand (12-24, the Iris window loads
 // them): a line shows the person's two buttons until they answer. One not
 // loaded yet has just come, and waits for them.
-const handoffs = new Map<number, Pick<Handoff, 'id' | 'state' | 'opened'>>();
-export function setHandoffs(list: Pick<Handoff, 'id' | 'state' | 'opened'>[]): void {
+const handoffs = new Map<number, Pick<Handoff, 'id' | 'state' | 'opened' | 'at'>>();
+export function setHandoffs(list: Pick<Handoff, 'id' | 'state' | 'opened' | 'at'>[]): void {
   handoffs.clear();
   for (const h of list) handoffs.set(h.id, h);
+}
+// The lines of those that wait for the person's answer and have none among
+// these, the oldest first (12-28: a restart had left three with no button). The
+// window's lines last as long as the app runs and the conversation goes on; the
+// question lasts until it is answered, in Royal's record.
+export function waitingHandoffs(list: Handoff[], items: Item[]): Item[] {
+  const here = new Set(items.map((i) => (i.kind === 'handoff' ? i.from.handoff : 0)));
+  return list
+    .filter((h) => h.state === 'asking' && !here.has(h.id))
+    .map((h) => fromItem(h.request, { kind: 'board', board: h.board, name: h.boardName, title: h.boardTitle, handoff: h.id, why: h.why }));
 }
 // What the hand-off lines show, for a window's key: it draws again when one changes.
 export const handoffKey = (): string => JSON.stringify([...handoffs.values()]);
@@ -212,8 +222,8 @@ export function itemEl(it: Item): HTMLElement {
       const f = it.from;
       const b = el('div', 'imme imslack imhand');
       b.dataset.handoff = String(f.handoff);
-      b.append(el('div', 'imsrc', `곁가지 · ${calledBy(f)} 판에서 넘김`), el('div', 'imbub', it.text), el('div', 'imsub', `따로 하는 까닭: ${f.why}`));
       const h = handoffs.get(f.handoff);
+      b.append(el('div', 'imsrc', `곁가지 · ${calledBy(f)} 판에서 넘김${h ? ` · ${clock(h.at)}` : ''}`), el('div', 'imbub', it.text), el('div', 'imsub', `따로 하는 까닭: ${f.why}`));
       const row = el('div', 'imsub hand');
       if (!h || h.state === 'asking') {
         const yes = el('button', 'sb pri', '새 판 열기');

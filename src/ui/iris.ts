@@ -6,7 +6,8 @@
 // briefing, folded to a line; below it, the conversation with Iris (the same
 // one as the Iris window's, without its tool rows), her questions, and a line
 // to talk to her. A number on the circle counts what Iris said while the
-// window was closed and nothing else of hers was on the screen.
+// window was closed and nothing else of hers was on the screen, and as the app
+// starts, the side tasks that still wait for the person's answer.
 import { briefEl, loadNews } from './brief';
 import { askEl, handoffKey, type Item, itemEl, workingEl } from './chatview';
 import { $, avatar, el, hm, load, onDrag, save } from './dom';
@@ -215,6 +216,13 @@ export function irisSay(text: string): void {
     unread++;
     renderBadge();
   }
+}
+
+// What waits for the person as the app starts counts on the circle, as it did when it came.
+export function irisWaits(n: number): void {
+  if (open) return;
+  unread += n;
+  renderBadge();
 }
 
 // Esc: full screen goes back to a window, an open window closes.

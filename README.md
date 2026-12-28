@@ -142,7 +142,7 @@ Royal turns the hand-kept status table, messages between sessions and checklists
 Handing work over
 
 - Registering an agent, sessions, a terminal (a shell tab of your own, and one for each board)
-- A window for talking with Iris, the lead AI. A side task that comes up in a board goes to Iris.
+- A window for talking with Iris, the lead AI. A side task that comes up in a board goes to Iris, and waits there for your answer, also after a restart.
 - Boards: one agent session per piece of work, with stages and buttons. Each board gets a folder of its own, and a board that has grown long goes on in a new session.
 - Calling Iris from a Slack thread to open a board (optional)
 - A board that waits for a step of your own (a merge, an approval) comes to you with one sound. It watches meanwhile, and goes on by itself once you have done it.
