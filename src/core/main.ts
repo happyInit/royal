@@ -589,6 +589,7 @@ const handlers: Record<string, (p: Params) => unknown> = {
   'boards.folder': (p) => boards.folderOf(rowId(p.id)),
   // Today's briefing: what the boards reported since a time (the last day when none is given).
   'boards.news': (p) => boards.reported(since(p.since)),
+  'boards.disk': () => boards.diskSaid(),
   // The week's numbers, a mark on a board, and the day's end (12-25).
   'boards.days': (p) => boards.days(Math.min(31, Math.max(1, Math.trunc(Number(p.n)) || 7))),
   'boards.mark': (p) => {

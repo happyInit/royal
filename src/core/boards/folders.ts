@@ -3,7 +3,8 @@
 // place a board and stay out of the work folder. The agent gets it as one more
 // directory beside the work folder, whose rules and hooks hold as before.
 // Royal makes the folder and says where it is; once the board has ended, what
-// can be had again goes from it (clean.ts).
+// can be had again goes from it (clean.ts). In it is one more, for what is made
+// only to try something out: that one goes whole then (J-160, clean-trial.ts).
 //
 // The place is a setting ('boards.folder'), ~/.royal/boards until the person
 // picks another: a hidden folder of the home folder, outside the work folder
@@ -25,11 +26,39 @@ const INSTALL = 'royal.install';
 const GIT_WAIT = 5000;
 // Names tried when b<n> is there already and is not this board's.
 const NAMES_MAX = 50;
+// The folder for trials in it.
+const TRIAL = 'trial';
 
 export interface BoardFolder {
   path: string;
   // Whether git has a name and email for a repository in it; null: not known.
   git: boolean | null;
+  // The folder in it for trials (null: there is none).
+  trial: string | null;
+}
+
+// What is in a board's folder for trials: how many things, and those at its top
+// by name and when each was made, the oldest first (of more than LEFT_MAX, some).
+// Its size is not known: see clean-said.ts.
+export interface TrialLeft {
+  n: number;
+  list: { name: string; made: string }[];
+}
+const LEFT_MAX = 500;
+export function leftIn(trial: string | null): TrialLeft {
+  try {
+    const names = fs.readdirSync(trial ?? '').filter((name) => name !== '.DS_Store');
+    // A copy may bring the dates of what it was made from (cp -p, tar): nothing
+    // in the folder is older than the folder.
+    const since = fs.lstatSync(trial!).birthtimeMs;
+    const list = names.slice(0, LEFT_MAX).map((name) => {
+      const s = fs.lstatSync(path.join(trial!, name));
+      return { name, made: new Date(s.birthtimeMs >= since ? s.birthtimeMs : s.ctimeMs).toISOString() };
+    });
+    return { n: names.length, list: list.sort((a, b) => a.made.localeCompare(b.made)) };
+  } catch {
+    return { n: 0, list: [] };
+  }
 }
 
 export interface BoardPlace {
@@ -41,6 +70,8 @@ export interface BoardPlace {
 const defaultPlace = (): string => path.join(os.homedir(), '.royal', 'boards');
 
 const within = (dir: string, parent: string): boolean => dir === parent || dir.startsWith(parent.endsWith(path.sep) ? parent : parent + path.sep);
+
+const isFolder = (p: string): boolean => !!fs.lstatSync(p, { throwIfNoEntry: false })?.isDirectory();
 
 const real = (p: string): string => {
   try {
@@ -113,10 +144,33 @@ export class BoardFolders {
   private kept(id: number): BoardFolder | null {
     try {
       const k = JSON.parse(this.get(`board.${id}.folder`) ?? 'null') as { path?: unknown; git?: unknown } | null;
-      return typeof k?.path === 'string' ? { path: k.path, git: typeof k.git === 'boolean' ? k.git : null } : null;
+      const trial = this.trialName(id);
+      return typeof k?.path === 'string' ? { path: k.path, git: typeof k.git === 'boolean' ? k.git : null, trial: trial && isFolder(path.join(k.path, trial)) ? path.join(k.path, trial) : null } : null;
     } catch {
       return null;
     }
+  }
+
+  // Which folder in it is the one for trials, as Royal's record says: its name.
+  trialName(id: number): string | null {
+    return this.get(`board.${id}.trial`) || null;
+  }
+
+  // That folder, made when it is not there. One of its name that this record
+  // does not name (the board made it before Royal had one) stays as it is, and
+  // is not taken for it: what is in the one for trials goes unseen at the end.
+  private trialIn(id: number, dir: string): string {
+    const had = this.trialName(id);
+    if (had && isFolder(path.join(dir, had))) return had;
+    for (const name of [...(had ? [had] : []), TRIAL, ...Array.from({ length: NAMES_MAX }, (_, i) => `${TRIAL}-${i + 2}`)]) {
+      try {
+        fs.mkdirSync(path.join(dir, name), { mode: 0o700 });
+        return name;
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
+      }
+    }
+    throw new Error('no free name');
   }
 
   // Whether a folder is the one this Royal made for this board: a real folder
@@ -147,10 +201,20 @@ export class BoardFolders {
   // the person deleted is made again.
   async ensure(id: number, opened: string): Promise<BoardFolder> {
     const dir = this.of(id, opened)?.path ?? this.make(id, opened);
+    // Without that one the board goes on: its own folder is what it needs.
+    let trial: string | null = null;
+    try {
+      trial = this.trialIn(id, dir);
+    } catch (e) {
+      console.error(`[board ${id}] folder for trials: ${(e as NodeJS.ErrnoException).code ?? 'not made'}`);
+    }
     const now = { path: dir, git: await gitNamed(dir) };
     // Deleted while git was asked: its settings are gone, and stay so.
-    if (this.db.prepare('SELECT 1 FROM boards WHERE id = ?').get(id)) this.set(`board.${id}.folder`, JSON.stringify(now));
-    return now;
+    if (this.db.prepare('SELECT 1 FROM boards WHERE id = ?').get(id)) {
+      this.set(`board.${id}.folder`, JSON.stringify(now));
+      if (trial) this.set(`board.${id}.trial`, trial);
+    }
+    return { ...now, trial: trial && path.join(dir, trial) };
   }
 
   // b<n> in the place, the person's only. One there already that is not this

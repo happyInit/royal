@@ -22,15 +22,20 @@ export async function ask(file: string, args: string[], o: { env?: NodeJS.Proces
   if (running < AT_ONCE) running++;
   else await new Promise<void>((r) => waiting.push(r));
   return new Promise((resolve) => {
-    const p = execFile(file, args, { env: o.env ?? process.env, cwd: o.cwd, timeout: o.wait ?? ASK_WAIT, maxBuffer: 256 << 20, encoding: 'utf8' }, (err, out, says) => {
+    const end = (a: Answer): void => {
       const next = waiting.shift();
       if (next) next();
       else running--;
-      const code = !err ? 0 : typeof err.code === 'number' && !err.killed ? err.code : -1;
-      resolve({ code, out, says });
-    });
-    p.stdin?.on('error', () => undefined);
-    p.stdin?.end(o.input ?? '');
+      resolve(a);
+    };
+    try {
+      const p = execFile(file, args, { env: o.env ?? process.env, cwd: o.cwd, timeout: o.wait ?? ASK_WAIT, maxBuffer: 256 << 20, encoding: 'utf8' }, (err, out, says) => end({ code: !err ? 0 : typeof err.code === 'number' && !err.killed ? err.code : -1, out, says }));
+      p.stdin?.on('error', () => undefined);
+      p.stdin?.end(o.input ?? '');
+    } catch (e) {
+      // It could not be started (more words than a command takes).
+      end({ code: -1, out: '', says: (e as Error).message });
+    }
   });
 }
 

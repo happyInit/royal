@@ -127,12 +127,12 @@ try {
   expect('it works in the work folder as before', realpathSync(s.cwd), work);
   expect('its variable says the folder too', s.env, da);
   expect('its instructions say to keep the progress there as it goes, and to read it when the conversation was shortened', `${s.told.includes(`keep ${da}/progress.md as you go, not at the end`)} ${s.told.includes('When this conversation has been shortened, read it before you go on.')}`, 'true true');
-  expect('its instructions say the folder and what goes there', `${s.told.includes(`beside the work folder: ${da} `)} ${s.told.includes('copies of repositories')} ${s.told.includes('When the board ends, Royal deletes from that folder only what can be had again')}`, 'true true true');
+  expect('its instructions say the folder and what goes there', `${s.told.includes(`beside the work folder: ${da} `)} ${s.told.includes('copies of repositories')} ${s.told.includes(`Of what else is in ${da}, outside the folder for trials, Royal deletes at the end only what can be had again`)}`, 'true true true');
   expect('its instructions say to clear up before a trial is run again, and to look once at what earlier ones left', `${s.told.includes('Before you run a trial again, delete what its last run left, or run in the same place.')} ${s.told.includes('When you first read this, look at what earlier trials of this board left in that folder')}`, 'true true');
   expect('the folder and the place are the person’s only', [da, place, join(home, '.royal')].map((d) => (statSync(d).mode & 0o777).toString(8)).join(' '), '700 700 700');
   let v = await view(a);
   expect('its mark says which board, and when it opened', `${mark(da).board === a} ${mark(da).opened === v.createdAt} ${mark(da).royal === setting('royal.install')}`, 'true true true');
-  expect('only the mark is left in it', readdirSync(da).join(' '), '.royal-board.json');
+  expect('only the mark and the folder for trials are in it', readdirSync(da).join(' '), '.royal-board.json trial');
   expect('the card has its path as the person reads it', v.folder.path, `~/.royal/boards/b${a}`);
   expect('the list has it too', (await call('boards.list')).find((b) => b.id === a).folder.path, `~/.royal/boards/b${a}`);
   expect('the shell gets it whole', await call('boards.folder', { id: a }), da);
@@ -140,7 +140,7 @@ try {
   expect('another board has another folder', started().dir, join(place, `b${b}`));
 
   // 2. git's name. This home has none: the card and the session are told.
-  expect('git has no name here: the card says nothing of it (the person’s own setting)', JSON.stringify(v.folder), JSON.stringify({ path: `~/.royal/boards/b${a}` }));
+  expect('git has no name here: the card says nothing of it (the person’s own setting)', JSON.stringify(v.folder), JSON.stringify({ path: `~/.royal/boards/b${a}`, trial: null }));
   expect('git has no name here: Royal knows', JSON.parse(setting(`board.${a}.folder`)).git, false);
   expect('git has no name here: the session is told to ask', s.told.includes(NO_NAME), true);
   expect('git would have made one up from the computer’s name', s.told.includes('nor with the one git makes from the computer'), true);
@@ -155,7 +155,7 @@ try {
   await raise(a, '다시 켠 뒤');
   s = started();
   expect('after a restart: the same conversation, the same folder', `${s.resume} ${s.dir === da} ${s.env === da}`, 'true true true');
-  expect('what was in it stays, and nothing is left behind', readdirSync(da).sort().join(' '), '.royal-board.json result.tsv');
+  expect('what was in it stays, and nothing is left behind', readdirSync(da).sort().join(' '), '.royal-board.json result.tsv trial');
   expect('git has a name by folder: the instructions say so', `${JSON.parse(setting(`board.${a}.folder`)).git} ${s.told.includes(NO_NAME)} ${s.told.includes(HAS_NAME)}`, 'true false true');
   expect('the name itself is kept nowhere', `${/example\.invalid/.test(setting(`board.${a}.folder`))} ${log.includes('t@example.invalid')}`, 'false false');
 
@@ -271,7 +271,7 @@ try {
   got = news().at(-1).text;
   expect('a new name goes along alone', `${news().length - k} ${got.includes('Royal calls this session "판 · 새 이름".')} ${got.split('\n\n').length}`, '1 true 4');
   // A line put in other words since: an open board is told it whole, and nothing else.
-  const tidy = started().told.split('\n').find((l) => l.startsWith('When the board ends, Royal deletes'));
+  const tidy = started().told.split('\n').find((l) => l.startsWith('Of what else is in '));
   const key = createHash('sha1').update(tidy).digest('hex').slice(0, 12);
   await quit();
   const had = JSON.parse(setting(`board.${b}.told`));

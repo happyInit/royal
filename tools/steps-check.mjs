@@ -15,7 +15,7 @@ const electron = createRequire(import.meta.url)('electron');
 const root = mkdtempSync(join(tmpdir(), 'royal-steps-'));
 const [home, bin, data, work, rec] = ['home', 'bin', 'data', 'work', 'rec'].map((d) => join(root, d));
 for (const d of [home, bin, data, work, rec]) mkdirSync(d, { recursive: true });
-writeFileSync(join(home, '.zshrc'), `export PATH="${bin}:$PATH"\n`);
+writeFileSync(join(home, '.zshrc'), `export PATH="${bin}:$PATH"\nexport CLAUDE_CODE_TMPDIR="${join(root, 'tmp')}"\n`);
 writeFakeClaude(bin, rec);
 
 let failed = 0;
@@ -32,7 +32,7 @@ let nextId = 1;
 const pending = new Map();
 const iris = [];
 const boot = () => {
-  core = spawn(electron, ['dist/core/main.js'], { env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', ROYAL_DATA_DIR: data, HOME: home, CLAUDE_CODE_TMPDIR: join(root, 'tmp'), ROYAL_STOP_WAIT_MS: '800', ROYAL_TAKEOVER_WAIT_MS: '4000', ROYAL_NOTE_END_MS: '300' }, stdio: ['pipe', 'pipe', 'pipe'] });
+  core = spawn(electron, ['dist/core/main.js'], { env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', ROYAL_DATA_DIR: data, HOME: home, ROYAL_STOP_WAIT_MS: '800', ROYAL_TAKEOVER_WAIT_MS: '4000', ROYAL_NOTE_END_MS: '300' }, stdio: ['pipe', 'pipe', 'pipe'] });
   core.stderr.on('data', (d) => (log += d));
   createInterface({ input: core.stdout }).on('line', (line) => {
     const m = JSON.parse(line);

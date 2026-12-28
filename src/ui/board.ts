@@ -855,9 +855,15 @@ function overEl(b: Board): HTMLElement | null {
 function folderEl(b: Board): HTMLElement | null {
   const ended = b.state === 'done' || b.state === 'folded';
   const c = ended ? b.cleaned : null;
-  if (!b.folder) return c?.gone ? el('div', 'prompt place', `판 폴더 · 치웠습니다(${freed(c)}). 남길 것이 없었습니다`) : null;
+  if (!b.folder) {
+    if (!c?.gone) return null;
+    const what = [...(c.trial ? ['리허설 자리'] : []), ...(c.repos || c.packages || !c.trial ? [freed(c)] : []), ...roomText(c)].join(' · ');
+    const over = el('div', 'prompt place', `판 폴더 · 치웠습니다(${what})${savedText(c).length ? '' : '. 남길 것이 없었습니다'}`);
+    for (const t of savedText(c)) over.append(el('div', 'cleaned', t));
+    return over;
+  }
   const line = el('div', 'prompt place', `판 폴더 · ${b.folder.path}`);
-  line.title = '이 판이 받은 레포 복사본과 시험 결과가 모이는 폴더입니다. 판이 끝나면 다시 받을 수 있는 것(설치된 꾸러미, 원격에 다 있는 레포 복사본)만 지우고 나머지는 그대로 둡니다.';
+  line.title = '이 판이 받은 레포 복사본과 시험 결과가 모이는 폴더입니다. 판이 끝나면 다시 받을 수 있는 것(설치된 꾸러미, 원격에 다 있는 레포 복사본)만 지우고 나머지는 그대로 둡니다. 그 안의 리허설 자리(시험만 하려고 만든 것이 모이는 곳)는 통째로 지웁니다.';
   const open = el('button', 'x', '폴더 열기');
   open.dataset.act = 'folder';
   open.onclick = (e) => {
@@ -865,9 +871,18 @@ function folderEl(b: Board): HTMLElement | null {
     void call('shell.openBoardFolder', { id: b.id }).catch((err: unknown) => toast('판', errText(err).includes('no folder') ? '판 폴더가 없습니다. 다음에 이 판의 세션이 뜰 때 다시 만듭니다.' : errText(err), 'red'));
   };
   line.append(open);
-  const more = c ? cleanedText(c) : !ended && b.stage === 'Showdown' && b.state === 'mine' ? ['끝내면 이 폴더에서 다시 받을 수 있는 것(설치된 꾸러미, 원격에 다 있는 레포 복사본)만 지우고 나머지는 둡니다'] : [];
+  const trial = b.folder.trial;
+  const more = c
+    ? cleanedText(c)
+    : [
+        // What trials left for more than a day (J-160): how many and since when, not
+        // how big. That is not known (clean-said.ts); that the disk fills, the
+        // day's briefing says.
+        ...(!ended && trial && Date.now() - Date.parse(trial.oldest) > 86_400_000 ? [`리허설 자리 ${trial.n.toLocaleString('en-US')}개 · 가장 오래된 것 ${monthDay(trial.oldest)}`] : []),
+        ...(!ended && b.stage === 'Showdown' && b.state === 'mine' ? [`끝내면 이 폴더에서 ${trial ? '리허설 자리는 통째로 지우고, 그 밖에는 ' : ''}다시 받을 수 있는 것(설치된 꾸러미, 원격에 다 있는 레포 복사본)만 지우고 나머지는 둡니다`] : []),
+      ];
   for (const t of more) line.append(el('div', 'cleaned', t));
-  if (c?.list) (line.querySelector('.cleaned') as HTMLElement).title = `지운 레포 복사본의 주소와 커밋: ${c.list}`;
+  if (c?.list && c.trial?.state !== 'busy') (line.querySelector('.cleaned') as HTMLElement).title = `지운 레포 복사본의 주소와 커밋: ${c.list}`;
   if (c?.error) (line.lastElementChild as HTMLElement).title = c.error;
   if (c?.left.length) (line.lastElementChild as HTMLElement).title = c.left.map((l) => `${l.path}: ${STAYS[l.why]}`).join('\n');
   return line;
@@ -894,13 +909,34 @@ const STAYS: Record<Cleaned['left'][number]['why'], string> = {
 const disk = (bytes: number): string => (bytes >= 1 << 30 ? `${(bytes / (1 << 30)).toFixed(1)}GB` : `${Math.max(1, Math.round(bytes / (1 << 20)))}MB`);
 // The size of what went, not of what the disk got back: files copied by cloning share their place on it.
 const freed = (c: Cleaned): string => [`${disk(c.bytes)} 지움`, ...(c.repos ? [`레포 복사본 ${c.repos.toLocaleString('en-US')}개`] : []), ...(c.packages ? [`설치된 꾸러미 ${c.packages.toLocaleString('en-US')}개`] : [])].join(' · ');
+const monthDay = (iso: string): string => {
+  const d = new Date(iso);
+  return `${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+};
+// What a disk has free, as the Finder counts it.
+export const gb = (bytes: number): string => `${Math.round(bytes / 1e9).toLocaleString('en-US')}GB`;
+// (A small one frees too little to see in such numbers, and another program may have filled the disk meanwhile.)
+const roomText = ({ trial: t }: Cleaned): string[] => (t?.free && t.free[1] - t.free[0] >= 1e9 ? [`디스크 남음 ${gb(t.free[0])} → ${gb(t.free[1])}`] : []);
+// The commits that were nowhere else, saved from the folder for trials, and those that could not be.
+const savedText = ({ trial: t }: Cleaned): string[] => [
+  ...(t?.kept ? [`그 안에서 원격에 없던 커밋은 파일로 건져 둠 · ${t.kept.toLocaleString('en-US')}개 · ${t.keep}`] : []),
+  ...(t?.lost ? [`다 건지지 못한 레포 ${t.lost.toLocaleString('en-US')}개 · ${t.unnamed?.length ? `${t.unnamed.slice(0, 3).join(', ')}${t.unnamed.length > 3 ? ' …' : ''}${t.lost > t.unnamed.length ? ` · 나머지는 ${t.keep}/not-kept.txt` : ''}` : `이름과 까닭은 ${t.keep}/not-kept.txt`}`] : []),
+];
 function cleanedText(c: Cleaned): string[] {
-  if (c.state === 'going') return ['다시 받을 수 있는 것을 지우는 중입니다'];
+  if (c.state === 'going') return ['정리하는 중입니다'];
   if (c.state === 'failed') return ['폴더를 정리하지 못했습니다. Royal을 다시 켜면 다시 합니다'];
+  const t = c.trial;
+  if (t?.state === 'busy') {
+    if (t.why === 'error') return ['리허설 자리를 비우지 못해 정리를 기다립니다. 한 시간마다 다시 해 보고, 하루가 지나도 안 되면 Royal을 켤 때마다 다시 합니다', ...savedText(c)];
+    const why = { use: '리허설 자리에서 아직 도는 것이 있어', disk: '리허설 자리에 다른 디스크가 걸려 있어', room: '리허설 자리의 커밋을 건져 둘 자리가 디스크에 없어' }[t.why ?? 'use'];
+    return [`${why} 정리를 기다립니다. 한 시간마다 다시 보고, 판이 끝난 지 하루가 지나면 그대로 지웁니다`, ...savedText(c)];
+  }
   const by = new Map<string, number>();
   for (const l of c.left) by.set(STAYS[l.why], (by.get(STAYS[l.why]) ?? 0) + 1);
   return [
-    `${c.repos || c.packages ? `정리함 · ${freed(c)}` : '정리함 · 지울 것이 없었습니다'} · 남은 것 ${disk(c.rest)}${c.again ? ' · 쓰는 중이거나 확인하지 못한 것은 Royal을 다시 켜면 다시 봅니다' : ''}`,
+    ...(t ? [[`${t.stays ? `리허설 자리를 지움(그 밖에서 기대는 것 ${t.stays}개는 남김)` : '리허설 자리를 통째로 지움'}${t.stuck ? ' · 지우지 못한 파일이 있어 Royal을 다시 켜면 다시 합니다' : ''}`, ...roomText(c)].join(' · ')] : []),
+    ...savedText(c),
+    `${c.repos || c.packages ? `정리함 · ${freed(c)}` : t ? '그 밖에는 지울 것이 없었습니다' : '정리함 · 지울 것이 없었습니다'} · 남은 것 ${disk(c.rest)}${c.again ? ' · 쓰는 중이거나 확인하지 못한 것은 Royal을 다시 켜면 다시 봅니다' : ''}`,
     ...(c.left.length ? [`남긴 레포 복사본 ${c.left.length}개: ${[...by].sort((a, b) => b[1] - a[1]).map(([w, n]) => `${w} ${n}`).join(' · ')}`] : []),
   ];
 }

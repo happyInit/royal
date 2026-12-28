@@ -34,7 +34,7 @@ AI 에이전트 세션을 여러 개 띄워 일하다 보니 같은 불편이 �
 - 슬랙 글타래에서 Iris를 불러 판 열기(선택)
 - 머지나 승인처럼 내가 직접 할 일을 기다리는 판은 내 차례로 올라와 소리로 한 번 알립니다. 판은 뒤에서 지켜보다가, 그 일을 하면 스스로 이어 갑니다.
 - 하루 마무리: Showdown에서 기다리는 판 가운데 고른 것을 한 번에 끝내고 쉬는 세션을 닫습니다. 다음 날 인사에서 열려 있던 판을 그 자리 그대로 엽니다.
-- 판이 끝나면 그 판의 폴더를 치웁니다. 설치된 꾸러미와 원격에 다 있는 레포 복사본처럼 다시 받을 수 있는 것만 지우고, 확인이 안 되는 것은 남깁니다.
+- 판이 끝나면 그 판의 폴더를 치웁니다. 시험하려고 만든 것이 모이는 리허설 자리는 통째로 지우고, 그 밖에서는 설치된 꾸러미와 원격에 다 있는 레포 복사본처럼 다시 받을 수 있는 것만 지우고, 확인이 안 되는 것은 남깁니다.
 
 기억
 
@@ -73,7 +73,14 @@ tools/install-local.sh
 
 판을 열면 Royal이 `~/.royal/boards` 아래에 그 판의 폴더를 하나 만들어 에이전트에게 줍니다. 에이전트는 받은 레포 복사본과 시험 결과를 작업 폴더가 아니라 그곳에 둡니다. 자리는 로그인 목록의 '판 폴더 자리'에서 바꿉니다.
 
-판이 끝나면(Showdown의 Call, Fold) Royal이 그 폴더에서 다시 받을 수 있는 것만 지웁니다.
+시험하려고 만드는 것(고쳐 볼 레포 복사본, 원격 대신 쓰는 것, 꾸러미, 캐시, 기록)은 그 폴더 안의 리허설 자리(`trial`)에 모읍니다. 판이 끝나면 안에 무엇이 있든 묻지 않고 지우니, 남길 것은 그 밖에 둡니다. 두 가지만 챙깁니다.
+
+- 자리 밖의 것이 그 안의 레포에 기대고 있으면(그 레포의 작업 트리이거나, 파일을 빌려 쓰거나, 그것을 원격으로 쓰면) 그 레포의 git 폴더는 남기고 카드에 적습니다. 다른 판의 폴더에서 기대는 것까지는 알지 못합니다.
+- 어느 원격에도 없는 커밋은 지우기 전에 앱 자료 폴더의 `cleaned/b<번호>-commits`에 git 묶음 파일(bundle)로 건져 둡니다(복사본 하나에 20MB, 모두 200MB까지). 못 건진 것은 그 폴더의 `not-kept.txt`에 적고 카드에 보입니다. 커밋하지 않은 변경과, 원격이 없거나 시험용 가짜 원격만 쓰는 복사본의 커밋은 건지지 않습니다. 되살리려면 그 레포를 새로 받아, 그 안에서 `git bundle list-heads <파일>`로 든 것의 이름을 보고 `git fetch <파일> <이름>:rescued`로 꺼냅니다.
+
+그 안에서 돌고 있는 것이 있거나, 다른 디스크가 걸려 있거나, 커밋을 건져 둘 자리가 없으면 한 시간마다 다시 보고, 판이 끝난 지 하루가 지나면 그대로 지웁니다. 하루 넘게 남은 것이 몇 개인지는 카드에, 디스크가 하루 사이 20GB 넘게 줄었으면 아침 인사에 보입니다.
+
+그 밖에서는 판이 끝날 때(Showdown의 Call, Fold) 다시 받을 수 있는 것만 지웁니다.
 
 - 설치하거나 내려받은 것: `package.json`과 잠금 파일이 옆에 있는 `node_modules`, 필요한 꾸러미 목록이 옆에 있는 Python 가상 환경, npm · Yarn · pnpm의 내려받기 캐시, `__pycache__`, `.terraform/providers`. 설치가 끝난 뒤 고쳤거나 손으로 넣은 꾸러미는 그것만 그 자리에 남기고, Python 가상 환경은 그런 것이 있으면 통째로 남깁니다. 설치와 거의 동시에(2초 안에) 고친 것과 같은 판 번호로 통째로 바꿔 넣은 꾸러미는 가려내지 못할 수 있으니, 꾸러미를 고쳤다면 패치 파일로도 남겨 두세요.
 - 레포 복사본: 파일이 모두 git에 든 그대로이고, 그 복사본이 아는 모든 커밋과 태그를 지우기 직전에 원격에서 다시 받을 수 있을 때. 임시 보관(stash)이나 git이 무시하는 파일(꾸러미는 빼고), `.git`에만 있는 것이 하나라도 있으면 남깁니다.
@@ -149,7 +156,7 @@ Handing work over
 - Calling Iris from a Slack thread to open a board (optional)
 - A board that waits for a step of your own (a merge, an approval) comes to you with one sound. It watches meanwhile, and goes on by itself once you have done it.
 - The day's end: the boards waiting at Showdown that you pick end with one press, and idle sessions close. The next day's greeting opens the boards that were open, each in its place.
-- When a board ends, its folder is cleaned: only what can be had again goes (installed packages, copies of repositories that are whole on their remote), and what Royal is not sure of stays.
+- When a board ends, its folder is cleaned: the folder for trials goes whole, from the rest only what can be had again goes (installed packages, copies of repositories that are whole on their remote), and what Royal is not sure of stays.
 
 Memory
 
@@ -188,7 +195,14 @@ tools/install-local.sh
 
 When a board opens, Royal makes a folder for it under `~/.royal/boards` and gives it to the agent, which keeps copies of repositories and test results there instead of in the work folder. Change the place in the login list (판 폴더 자리).
 
-When a board ends (a Call at Showdown, or Fold), Royal deletes from its folder only what can be had again.
+What is made only to try something out (copies to change, what stands in for a remote, packages, caches, logs) goes in the folder for trials (`trial`) in it. When the board ends that goes, whatever is in it and without a question, so what is to last goes outside it. Two things are seen to.
+
+- Where something outside it leans on a repository in it (a worktree of it, a copy that borrows its objects or has it as its remote), the git folder of that repository stays, and the card says so. What leans on it from another board's folder is not known.
+- Commits that are on no remote are first written as git bundle files to `cleaned/b<number>-commits` in the app's data folder (up to 20 MB a copy, 200 MB in all). What could not be saved is named in `not-kept.txt` there, and on the card. Not saved: changes not committed, and the commits of a copy with no remote, or with a trial's stand-in for one only. To have them again, clone that repository anew; in it, `git bundle list-heads <file>` names what is there, and `git fetch <file> <name>:rescued` takes one out.
+
+While something in it is in use, a disk is mounted in it, or there is no room to save its commits, Royal looks again every hour, and a day after the board's end it goes all the same. The card says how many things have been there for over a day, and the next day's greeting says so when the disk lost more than 20 GB since the day before.
+
+From the rest of the folder, the board's end (a Call at Showdown, or Fold) deletes only what can be had again.
 
 - What was installed or downloaded: `node_modules` with its `package.json` and lock file beside it, Python virtual environments with the list of what they need beside them, the download caches of npm, Yarn and pnpm, `__pycache__`, and `.terraform/providers`. A package changed after the install, or put in by hand, stays where it is while the others go; a Python environment with such a thing in it stays whole. A change made in the same breath as the install (within two seconds), and one's own copy put in whole under the same version number, may not be told from what was installed, so keep a change to a package as a patch file too.
 - Copies of repositories, when every file is as git keeps it and every commit and tag the copy knows of can be had again from its remote just before it goes. One with a stash, a file git ignores (besides packages) or anything that is in its `.git` alone stays.

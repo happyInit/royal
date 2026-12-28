@@ -20,7 +20,7 @@ const CORE_METHODS = new Set([
   'describe.state', 'refresh.state', 'refresh.start', 'refresh.resume', 'refresh.pause',
   // The week's usage for the battery by the refresh button (read by the core only).
   'usage.state',
-  'boards.list', 'boards.view', 'boards.open', 'boards.raise', 'boards.press', 'boards.answer', 'boards.stop', 'boards.back', 'boards.news', 'boards.days', 'boards.mark', 'boards.endDay', 'boards.pick',
+  'boards.list', 'boards.view', 'boards.open', 'boards.raise', 'boards.press', 'boards.answer', 'boards.stop', 'boards.back', 'boards.news', 'boards.disk', 'boards.days', 'boards.mark', 'boards.endDay', 'boards.pick',
   'boards.archive', 'boards.unarchive', 'boards.remove',
   // Where the boards' own folders go (J-119). One board's folder is opened by the shell (shell.openBoardFolder).
   'boards.place', 'boards.setPlace',
@@ -1404,17 +1404,31 @@ function createWindow(): void {
           await until(`/결정 기다림/.test(document.querySelector('${P(tidyId)} .lbl')?.textContent ?? '')`, 15_000);
           for (const d of ['t/node_modules/p', 'mine/.git/objects', 'mine/.git/refs']) fs.mkdirSync(path.join(tidyDir, d), { recursive: true });
           for (const [f, words] of [['t/package.json', '{}'], ['t/package-lock.json', '{}'], ['t/node_modules/p/package.json', '{"version":"1.0.0"}'], ['t/node_modules/.package-lock.json', '{"packages":{"node_modules/p":{"version":"1.0.0"}}}'], ['result.json', '{}'], ['mine/note.md', 'x'], ['mine/.git/HEAD', 'ref: refs/heads/main\n'], ['mine/.git/config', '[core]\n\trepositoryformatversion = 0\n']] as const) fs.writeFileSync(path.join(tidyDir, f), words);
+          // What trials left goes whole (J-160): how many, and since when the oldest, once that is over a day.
+          const aged = (dir: string): void => {
+            fs.mkdirSync(path.join(dir, 'x'), { recursive: true });
+            // (Nothing in the folder is older than the folder.)
+            for (const [at, days] of [[dir, 3], [path.dirname(dir), 4]] as const) fs.utimesSync(at, new Date(Date.now() - days * 86_400_000), new Date(Date.now() - days * 86_400_000));
+          };
+          aged(path.join(tidyDir, 'trial', '첫 시험'));
           await core.call('boards.press', { id: tidyId, button: 'call' });
-          const tidyBefore = await until(`${tidyLine} === '끝내면 이 폴더에서 다시 받을 수 있는 것(설치된 꾸러미, 원격에 다 있는 레포 복사본)만 지우고 나머지는 둡니다'`, 15_000);
+          const tidyBefore = await until(`/^리허설 자리 1개 · 가장 오래된 것 \\d\\d-\\d\\d \\| 끝내면 이 폴더에서 리허설 자리는 통째로 지우고, 그 밖에는 다시 받을 수 있는 것\\(설치된 꾸러미, 원격에 다 있는 레포 복사본\\)만 지우고 나머지는 둡니다$/.test(${tidyLine})`, 15_000);
           await run(`document.querySelector('${P(tidyId)}').scrollIntoView({ inline: 'nearest', block: 'nearest' }); true`);
           await wait(200);
           await shot('board-clean-before');
           await core.call('boards.press', { id: tidyId, button: 'call' });
-          const tidyAfter = await until(`/^정리함 · 1MB 지움 · 설치된 꾸러미 1개 · 남은 것 1MB \\| 남긴 레포 복사본 1개: 커밋하지 않은 새 파일 1$/.test(${tidyLine})`, 20_000);
+          const tidyAfter = await until(`/^리허설 자리를 통째로 지움 \\| 정리함 · 1MB 지움 · 설치된 꾸러미 1개 · 남은 것 1MB \\| 남긴 레포 복사본 1개: 커밋하지 않은 새 파일 1$/.test(${tidyLine})`, 20_000);
+          // What the disk got back is said when it is much (this one was small), and
+          // what was saved from there, or could not be.
+          const freed = new DatabaseSync(path.join(process.env.ROYAL_SMOKE_DATA ?? app.getPath('userData'), 'royal.db'));
+          freed.prepare("UPDATE settings SET value = json_set(value, '$.trial', json(?)) WHERE key = ?").run(JSON.stringify({ state: 'gone', free: [500e9, 731e9], kept: 2, lost: 1, keep: '~/Library/Application Support/Royal/cleaned/b23-commits' }), `board.${tidyId}.cleaned`);
+          freed.close();
+          await core.call('boards.unarchive', { id: tidyId });
+          const tidyMuch = await until(`${tidyLine}.startsWith('리허설 자리를 통째로 지움 · 디스크 남음 500GB → 731GB | 그 안에서 원격에 없던 커밋은 파일로 건져 둠 · 2개 · ~/Library/Application Support/Royal/cleaned/b23-commits | 다 건지지 못한 레포 1개 · 이름과 까닭은 ~/Library/Application Support/Royal/cleaned/b23-commits/not-kept.txt | 정리함 · ')`, 10_000);
           const tidyFits = String(await run(`(() => { const p = document.querySelector('${P(tidyId)} .prompt.place'); return !!p && p.scrollWidth <= p.clientWidth && p.scrollHeight <= p.clientHeight + 1; })()`)) === 'true';
           await wait(200);
           await shot('board-cleaned');
-          console.log(`smoke: a board at Showdown says what its end deletes in its folder, and once over what went and what stayed=${tidyBefore && tidyAfter && tidyFits && !fs.existsSync(path.join(tidyDir, 't', 'node_modules')) && fs.existsSync(path.join(tidyDir, 't', 'package.json')) && fs.existsSync(path.join(tidyDir, 'mine', 'note.md'))}: ${String(await run(tidyLine))}`);
+          console.log(`smoke: a board at Showdown says what its end deletes in its folder, and once over what went and what stayed=${tidyBefore && tidyAfter && tidyMuch && tidyFits && !fs.existsSync(path.join(tidyDir, 'trial')) && !fs.existsSync(path.join(tidyDir, 't', 'node_modules')) && fs.existsSync(path.join(tidyDir, 't', 'package.json')) && fs.existsSync(path.join(tidyDir, 'mine', 'note.md'))}: ${String(await run(tidyLine))}`);
           await run('delete document.hasFocus; true');
           // A tool's own sign-in (J-148): tools/iris-shot.mjs has a stand-in tool,
           // signer, that is in or out by a file (ROYAL_SMOKE_TOOL). The person
@@ -1769,6 +1783,15 @@ function createWindow(): void {
             await click('#loginbtn');
             fs.rmSync(path.join(signed, 'alpha'));
           }
+          // Much of the disk went since the day before (J-160): the day's reading of it, written in its record.
+          aged(path.join(path.dirname(tidyDir), `b${mk.id}`, 'trial', '큰 시험'));
+          const days = new DatabaseSync(path.join(process.env.ROYAL_SMOKE_DATA ?? app.getPath('userData'), 'royal.db'));
+          const { free } = (await core.call('boards.disk', {})) as { free: number };
+          const dayNow = Object.keys(JSON.parse((days.prepare("SELECT value FROM settings WHERE key = 'disk.days'").get() as { value: string }).value) as object).at(-1)!;
+          const dayBefore = new Date(`${dayNow}T12:00:00Z`);
+          dayBefore.setUTCDate(dayBefore.getUTCDate() - 1);
+          days.prepare("UPDATE settings SET value = ? WHERE key = 'disk.days'").run(JSON.stringify({ [dayBefore.toISOString().slice(0, 10)]: free + 163e9, [dayNow]: free }));
+          days.close();
           await run(`(localStorage.setItem('royal.brief.day', '"2000-1-1"'), true)`);
           await core.call('boards.mark', { id: mk.id, kind: 'undone', on: false });
           const nextDay = await until(`!document.getElementById('scrim').hidden && !!document.getElementById('brief-last')`, 10_000);
@@ -1778,6 +1801,10 @@ function createWindow(): void {
             await shot('login-4-morning');
             console.log(`smoke: the next day's greeting reads the sign-ins again, and says which ran out=${ranOut}: ${String(await run(greeting))}`);
           }
+          const diskSaid = `[...document.querySelectorAll('#brief-modal .cs')].map((x) => x.innerText.replace(/\\s+/g, ' ')).find((x) => x.startsWith('디스크')) ?? ''`;
+          const fell = await until(`/^디스크 디스크가 어제보다 16[234]GB 줄었습니다\\(남음 [\\d,]+GB\\)\\. 하루 넘은 리허설 자리가 있는 판: .*BOARD 표시 1개/.test(${diskSaid})`, 10_000);
+          await shot('trial-2-morning');
+          console.log(`smoke: the greeting says how much of the disk went since the day before, and which boards' trials left things=${fell}: ${String(await run(diskSaid))}`);
           await click('#brief-last');
           const inPlace = await until(`!!document.querySelector('${card(endB)}') && !!document.querySelector('${card(mk.id)}') && !document.querySelector('${card(endA)}')`, 10_000);
           console.log(`smoke: the next day's greeting comes with the app left open and opens the boards left, in their places=${nextDay && inPlace}: ${String(await run(`JSON.stringify([...document.querySelectorAll('#board-main .pane')].map((p) => Number(p.dataset.id)))`))}, ended ${endA}`);

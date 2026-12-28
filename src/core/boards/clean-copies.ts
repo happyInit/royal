@@ -15,7 +15,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { ask, each, entries, git, gitEnv, isDir, lines, real, text, within } from './clean-ask';
 import { type Pack, packAt, touched } from './clean-packs';
-import { ASIDE, GONE, type Why } from './clean-said';
+import { ASIDE, GONE, TRIAL_GONE, type Why } from './clean-said';
 
 export interface Copy {
   dir: string;
@@ -46,14 +46,15 @@ export interface Found {
   bare: string[];
 }
 
-const ROYALS = [ASIDE, GONE];
+export const ROYALS = [ASIDE, GONE, TRIAL_GONE];
 // What the Finder leaves in a folder it has shown.
 export const FINDER = '.DS_Store';
 
 // Walks a folder once: where its packages are, and where its repositories
 // begin. It goes into neither, and follows no link. asIs: the folder itself is
-// no package, though it looks like one.
-async function look(top: string, root: string, asIs: boolean, found: Found): Promise<void> {
+// no package, though it looks like one. trial: the folder for trials, by its
+// name at the top, which goes whole (clean-trial.ts).
+async function look(top: string, root: string, asIs: boolean, found: Found, trial: string | null): Promise<void> {
   const stack = [top];
   for (let n = 1; stack.length; n++) {
     // Now and then it listens: Royal may be gone (cleaner.ts).
@@ -66,7 +67,7 @@ async function look(top: string, root: string, asIs: boolean, found: Found): Pro
     else {
       const p = dir === root || (asIs && dir === top) ? null : packAt(dir, names, root);
       if (p) found.packs.push(p);
-      else for (const e of list) if (e.isDirectory() && !(dir === root && ROYALS.includes(e.name))) stack.push(path.join(dir, e.name));
+      else for (const e of list) if (e.isDirectory() && !(dir === root && (ROYALS.includes(e.name) || e.name === trial))) stack.push(path.join(dir, e.name));
     }
   }
 }
@@ -74,11 +75,11 @@ async function look(top: string, root: string, asIs: boolean, found: Found): Pro
 // Finds in a folder what it holds, and hands over each folder of packages as
 // soon as it is seen what in it is as it was installed (touched). What someone
 // worked in stays, and is walked too: a repository in it may need another one.
-export async function find(top: string, root: string, goes: (p: Pack) => Promise<void>): Promise<Omit<Found, 'packs'>> {
+export async function find(top: string, root: string, goes: (p: Pack) => Promise<void>, trial: string | null = null): Promise<Omit<Found, 'packs'>> {
   const found: Found = { packs: [], repos: [], bare: [] };
   for (let tops = [top], asIs = false; tops.length; asIs = true) {
     const packs: Pack[] = [];
-    for (const t of tops) await look(t, root, asIs, { ...found, packs });
+    for (const t of tops) await look(t, root, asIs, { ...found, packs }, trial);
     tops = [];
     await each(packs, async (p) => {
       const stays = await touched(p);
@@ -97,7 +98,7 @@ interface GitFolders {
   common: string;
 }
 // Read from the files themselves: what a copy leans on has to be known when git does not answer too.
-function gitFolders(dir: string): GitFolders | null {
+export function gitFolders(dir: string): GitFolders | null {
   const at = path.join(dir, '.git');
   const to = fs.lstatSync(at, { throwIfNoEntry: false })?.isFile() ? /^gitdir: (.+)$/m.exec(text(at))?.[1] : '.git';
   const own = to && real(path.resolve(dir, to));
@@ -116,7 +117,7 @@ function borrows(gitDir: string): string[] {
 
 // What a copy needs while it stays: a git folder that is not in it (or the
 // parts of one, by links), the objects it borrows, and its remotes on this computer.
-const leansOn = async (dir: string, common: string): Promise<string[]> => [
+export const leansOn = async (dir: string, common: string): Promise<string[]> => [
   ...(within(common, dir) ? entries(common).filter((e) => e.isSymbolicLink()).map((e) => real(path.join(common, e.name))) : [common]),
   ...borrows(common),
   ...(await remotes(dir)).map((u) => pathOf(u, dir)).filter((p) => p !== null),
@@ -180,21 +181,26 @@ async function namesIn(dir: string, common: string): Promise<{ names: string[]; 
 }
 
 // The commits only a worktree has a name for: the branches and tags are the
-// other repository's, which has them still when the worktree is gone.
-async function namesOfTree(dir: string, g: GitFolders): Promise<{ names: string[]; alone: string[] } | null> {
+// other repository's, which has them still when the worktree is gone. goes:
+// that one is in the folder for trials and goes too, so what the worktree
+// stands on has to be on its remote.
+async function namesOfTree(dir: string, g: GitFolders, goes: boolean): Promise<{ names: string[]; alone: string[] } | null> {
   const stood = lines(text(path.join(g.own, 'logs', 'HEAD'))).flatMap((l) => l.split(' ', 2)).filter((n) => !ZERO.test(n));
   const only = await git(dir, ['rev-list', '--ignore-missing', 'HEAD', ...new Set([...stood, ...lastSeen(g.own)]), '--not', '--branches', '--remotes', '--tags']);
-  return only.code || only.says ? null : { names: lines(only.out), alone: lines(only.out) };
+  const head = goes ? await git(dir, ['rev-parse', '-q', '--verify', 'HEAD^{commit}']) : null;
+  if (only.code || only.says || head?.code) return null;
+  return { names: [...new Set([...lines(head?.out ?? ''), ...lines(only.out)])], alone: lines(only.out) };
 }
 
 // Looks at one copy. inside: what is found in folders git does not keep, to be looked at too.
-export async function judge(dir: string, root: string, inside: Omit<Found, 'packs'>): Promise<Copy> {
+// trial: the folder for trials, which goes whole: nothing in it is taken for what has a thing still.
+export async function judge(dir: string, root: string, inside: Omit<Found, 'packs'>, trial: string | null = null): Promise<Copy> {
   const c: Copy = { dir, why: 'unknown', packs: [], git: '', own: true, leans: [], trees: [], names: [], at: '', from: '' };
   try {
     const g = gitFolders(dir);
     if (g) {
       Object.assign(c, { git: g.common, own: g.own === g.common, leans: await leansOn(dir, g.common) });
-      c.why = await reason(c, g, root, inside);
+      c.why = await reason(c, g, root, inside, trial);
     }
   } catch {
     // Something in it could not be read.
@@ -206,7 +212,7 @@ export async function judge(dir: string, root: string, inside: Omit<Found, 'pack
 }
 
 // Why it stays, or null: all in it is accounted for but its commits, which are in names.
-async function reason(c: Copy, g: GitFolders, root: string, inside: Omit<Found, 'packs'>): Promise<Why | null> {
+async function reason(c: Copy, g: GitFolders, root: string, inside: Omit<Found, 'packs'>, trial: string | null): Promise<Why | null> {
   const dir = c.dir;
   // git looks at this folder, not at another one its settings name.
   const top = await git(dir, ['rev-parse', '--show-toplevel']);
@@ -282,7 +288,7 @@ async function reason(c: Copy, g: GitFolders, root: string, inside: Omit<Found, 
     const trees = path.join(g.common, 'worktrees');
     c.trees = entries(trees).map((e) => real(path.dirname(path.resolve(trees, e.name, text(path.join(trees, e.name, 'gitdir')).trim()))));
   }
-  const has = c.own ? await namesIn(dir, g.common) : await namesOfTree(dir, g);
+  const has = c.own ? await namesIn(dir, g.common) : await namesOfTree(dir, g, !!trial && within(g.common, trial));
   if (!has || (c.own && !has.names.length)) return 'unknown';
   c.names = has.names;
   const branches = c.own ? lines((await git(dir, ['for-each-ref', '--format=%(refname:short) %(objectname)', 'refs/heads'])).out) : [];
@@ -312,20 +318,22 @@ export function settle(copies: Copy[]): void {
 // ---- Its remotes
 
 // The addresses of its remotes, origin first, as git would go to them (its settings may send one elsewhere: insteadOf).
-async function remotes(dir: string): Promise<string[]> {
+export async function remotes(dir: string): Promise<string[]> {
   const all = lines((await git(dir, ['remote', '-v'])).out).map((l) => /^(\S+)\t(.+) \(fetch\)/.exec(l)).filter((m) => m !== null);
   return all.sort((a, b) => Number(b[1] === 'origin') - Number(a[1] === 'origin')).map((m) => m[2]!);
 }
 
-const ssh = (url: string): string | undefined => /^ssh:\/\/(?:[^@/]*@)?(\[[^\]]*\]|[^:/]+)/i.exec(url)?.[1] ?? /^(?:[^@/:]*@)?([^:/]+):(?!:|\/\/)/.exec(url)?.[1];
+export const ssh = (url: string): string | undefined => /^ssh:\/\/(?:[^@/]*@)?(\[[^\]]*\]|[^:/]+)/i.exec(url)?.[1] ?? /^(?:[^@/:]*@)?([^:/]+):(?!:|\/\/)/.exec(url)?.[1];
 // Without the name and password that may be written in it.
-const bareUrl = (url: string): string => url.replace(/^(https?:\/\/)[^@/]*@/i, '$1');
-const http = (url: string): string | undefined => /^https?:\/\/(?:[^@/]*@)?(\[[^\]]*\]|[^:/]+)/i.exec(url)?.[1];
+export const bareUrl = (url: string): string => url.replace(/^(https?:\/\/)[^@/]*@/i, '$1');
+export const http = (url: string): string | undefined => /^https?:\/\/(?:[^@/]*@)?(\[[^\]]*\]|[^:/]+)/i.exec(url)?.[1];
 
 // A remote on this computer, by its path. null: an address.
-function pathOf(url: string, dir: string): string | null {
+export function pathOf(url: string, dir: string): string | null {
   if (ssh(url) || http(url) || /^[a-z0-9+-]+:(:|\/\/)/i.test(url.replace(/^file:\/\//i, ''))) return null;
   const p = path.resolve(dir, url.replace(/^file:\/\/(localhost(?=\/))?/i, ''));
+  // (git takes one without its ".git" too.)
+  if (!fs.existsSync(p) && fs.existsSync(`${p}.git`)) return real(`${p}.git`);
   try {
     return real(fs.existsSync(p) ? p : decodeURI(p));
   } catch {
@@ -373,7 +381,7 @@ async function isAway(url: string): Promise<boolean | null> {
 
 // yes: it gave all of them. no: it says it has not. shut: it has no repository
 // of that name for this person. login: it wants one. silent: it did not answer.
-type Said = 'yes' | 'no' | 'shut' | 'login' | 'silent';
+export type Said = 'yes' | 'no' | 'shut' | 'login' | 'silent';
 
 // Asks a remote for commits and tags by git's names for them ("Wants can be
 // anything and are not limited to advertised objects", gitprotocol-v2), into a
@@ -387,7 +395,14 @@ type Said = 'yes' | 'no' | 'shut' | 'login' | 'silent';
 const NO_LOGIN = ['-c', 'credential.helper='];
 const LOGIN = [...NO_LOGIN, '-c', 'credential.helper=!f() { test "$1" = get && env -u GIT_CONFIG_PARAMETERS git -c credential.interactive=false credential fill; }; f'];
 async function askOne(url: string, names: string[], desk: string, login: boolean): Promise<Said> {
-  const at = fs.mkdtempSync(path.join(desk, 'had-'));
+  let at = '';
+  try {
+    fs.mkdirSync(desk, { recursive: true, mode: 0o700 });
+    at = fs.mkdtempSync(path.join(desk, 'had-'));
+  } catch {
+    // The disk is full: it cannot be asked now.
+    return 'silent';
+  }
   const env = { ...gitEnv(/^GIT_(SSH|SSL|PROXY|HTTP)/), GIT_ALLOW_PROTOCOL: 'https:http:ssh', GIT_ASKPASS: '', SSH_ASKPASS_REQUIRE: 'never', GCM_INTERACTIVE: 'never' };
   const input = `${names.join('\n')}\n`;
   const to = ['--git-dir', at, '-c', 'core.hooksPath=/dev/null', '-c', 'protocol.version=2', ...(login ? LOGIN : NO_LOGIN)];
@@ -410,15 +425,15 @@ async function askOne(url: string, names: string[], desk: string, login: boolean
 // How often a host may leave a question unanswered, or not take the login, before it is asked no more.
 const ENOUGH = 3;
 
-// Asks the remotes of these copies whether all their commits and tags can be
-// had again now, and says why of each that stays: one of its remotes has to
-// have them all.
-export async function askRemotes(copies: Copy[], desk: string): Promise<void> {
+// Who asks the remotes in one run, each question once: whether an address has
+// all these commits and tags now.
+export type Asker = (url: string, names: string[]) => Promise<Said>;
+export function asker(desk: string): Asker {
   const failed = new Map<string, number>();
   const taken = new Set<string>();
   const trying = new Map<string, Promise<Said>>();
   const asked = new Map<string, Promise<Said>>();
-  const has = (url: string, names: string[]): Promise<Said> => {
+  return (url, names) => {
     const key = [url, ...[...names].sort()].join(' ');
     // Without a login first, as anyone may. What wants one is asked with it, one
     // at a time until the host took it once: a helper may put a window before the
@@ -439,7 +454,12 @@ export async function askRemotes(copies: Copy[], desk: string): Promise<void> {
     if (!asked.has(key)) asked.set(key, once(false));
     return asked.get(key)!;
   };
+}
 
+// Asks the remotes of these copies whether all their commits and tags can be
+// had again now, and says why of each that stays: one of its remotes has to
+// have them all.
+export async function askRemotes(copies: Copy[], has: Asker): Promise<void> {
   const at = new Map<Copy, string[]>();
   const away = new Map<string, Promise<boolean | null>>();
   await each(copies.filter((c) => c.names.length), async (c) => {

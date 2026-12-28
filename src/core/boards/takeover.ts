@@ -19,6 +19,8 @@
 // agent's own shortening, which cuts in the middle of a reply, is put off to
 // the end of the window. What lives on is kept in the board's progress file.
 
+import type { TrialLeft } from './folders';
+
 // The size of a conversation (tokens read in one call) past which it is handed
 // on. Counted on boards of 12-20 ~ 12-24: 200 ~ 300 thousand cost about the
 // same, 150 thousand more (it changes too often).
@@ -112,8 +114,13 @@ export function finishAt(setting: string | undefined, window: number | null): nu
 // own folder (J-119): the note repeated it from one session to the next and
 // grew by 600 characters each time, to its limit at the fourteenth (12-25).
 export const PROGRESS = 'progress.md';
+// Where the details of a step that is over go from it (J-160): a new session
+// starts with the whole of the first, and it only grew.
+export const PROGRESS_STEPS = 'progress-steps.md';
 // Given whole to a new session up to this many characters.
 const PROGRESS_MAX = 24_000;
+// Past this, the next step starts with a word to put it in order.
+export const PROGRESS_LONG = PROGRESS_MAX / 2;
 
 // Told once to a reply that has grown past finishAt. It is to end soon, at a
 // clean place: told to finish "the piece you are on", sessions took that for all
@@ -205,7 +212,7 @@ const words = (r: RecordRow, n: number): string => {
 // What a new session is given before the person's word that starts it. rows:
 // the board's record up to and with that word (the last line).
 // steps: the list of its steps, when it has them (J-159).
-export function carried(o: { request: string; rows: RecordRow[]; note: Note | null; files: string[]; stage: string | null; importance: string | null; steps?: string | null; progress?: { path: string; text: string } | null }): string {
+export function carried(o: { request: string; rows: RecordRow[]; note: Note | null; files: string[]; stage: string | null; importance: string | null; steps?: string | null; trial?: { path: string; left: TrialLeft } | null; progress?: { path: string; text: string } | null }): string {
   const before = o.rows.slice(0, -1);
   const said = before.flatMap((r, i) => (r.kind === 'raise' || r.kind === 'button' ? [words(r, i + 1)] : []));
   const at = before.map((r) => r.kind).lastIndexOf('report');
@@ -220,12 +227,24 @@ export function carried(o: { request: string; rows: RecordRow[]; note: Note | nu
     o.steps ? `# The steps of this work, as the person settled them\n${o.steps}` : '',
     `# Files the earlier session changed (${o.files.length})\n${o.files.map((f) => `- ${f}`).join('\n') || '(none by its file tools; what it changed with commands is in its note)'}`,
     kept ? `# The board's progress file (${kept.path}), kept by the sessions before you: go on keeping it\n${long ? kept.text.slice(0, PROGRESS_MAX) : kept.text}${long ? `\n(cut here at ${PROGRESS_MAX} of ${kept.text.length} characters: read the rest in the file)` : ''}` : '',
+    o.trial ? trialText(o.trial) : '',
     note ? `# The earlier session's note\n${NOTE_PARTS.filter(([k]) => note[k]).map(([k, title]) => `## ${title}\n${note[k]}`).join('\n\n')}` : '',
     `# How to go on\nWhat the person said and decided holds. The note${kept ? ' and the progress file are the earlier sessions\'' : ' is the earlier session\'s'} own account: before your work leans on something in it, look at the real file or state. What is not here, do not guess: board_record gives any earlier report or word of this board, whole, by its number or by words in it.`,
     "The person's word now, which your reply answers:",
   ]
     .filter(Boolean)
     .join('\n\n');
+}
+
+// What stands in the board's folder for trials (J-160), by name and day. What a
+// session left there, the next one does not know of: a line in the instructions
+// had not one of them look (12-28), so Royal shows it the list.
+// A name is what a trial wrote, not Royal's word: on one line, whatever is in it.
+const TRIAL_LIST = 40;
+export function trialText(t: { path: string; left: TrialLeft }, head = "# What earlier sessions left in the board's folder for trials"): string {
+  const shown = t.left.list.slice(0, TRIAL_LIST);
+  const word = (name: string): string => name.replace(/[\p{C}\p{Zl}\p{Zp}]+/gu, ' ').slice(0, 80);
+  return `${head} (${t.path}), ${t.left.n}\n${shown.map((x) => `- ${word(x.name)} (made ${when(x.made)})`).join('\n')}${t.left.n > shown.length ? `\n- and ${t.left.n - shown.length} more` : ''}\nBefore you go on, look at what each is and whether something still runs in it, and delete there what the work ahead does not need.`;
 }
 
 // What the earlier session is given when the person takes the board back to it.

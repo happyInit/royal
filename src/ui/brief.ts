@@ -8,9 +8,10 @@
 // it), and stays at the top of Iris's chat window, folded to a line. The
 // mockup's '오늘 기한' waits for a place Royal reads deadlines from.
 import type { Board, BoardNews } from '../core/boards/boards';
+import type { DiskSaid } from '../core/boards/disk';
 import { aboutBy, calledBy } from '../core/boards/names';
 import { DAY_STARTS } from '../core/boards/tally';
-import { ago, boardList, heldCount, label, rankText, stageText, waits } from './board';
+import { ago, boardList, gb, heldCount, label, rankText, stageText, waits } from './board';
 import { call, onEvent } from './bridge';
 import { openDayEnd, todayLine } from './dayend';
 import { $, avatar, clock, el, hm, load, patch, save } from './dom';
@@ -30,6 +31,7 @@ const DAY = 'royal.brief.day';
 const SHOWN = 6;
 let logins: () => BriefLogin[] = () => [];
 let news: BoardNews[] = [];
+let disk: DiskSaid | null = null;
 let newsAt = 0;
 let loading = false;
 let morning: ((how: Start, picks: number[]) => void) | null = null;
@@ -51,6 +53,7 @@ export async function loadNews(force = false): Promise<void> {
   loading = true;
   try {
     news = await call<BoardNews[]>('boards.news', { since: new Date(Date.now() - 86_400_000).toISOString() });
+    disk = await call<DiskSaid | null>('boards.disk');
     newsAt = Date.now();
     changed();
   } catch {
@@ -58,6 +61,21 @@ export async function loadNews(force = false): Promise<void> {
   } finally {
     loading = false;
   }
+}
+
+// Much of the disk went since the day before (J-160): what is left, and the
+// boards whose trials left things there. null: no such thing. An ordinary day
+// moves it far less.
+const DISK_FELL = 20e9;
+const DAY_MS = 86_400_000;
+function diskEl(): HTMLElement | null {
+  const was = disk?.before;
+  if (!disk || !was || was.free - disk.free <= DISK_FELL) return null;
+  const s = section('badl', '디스크');
+  s.append(el('div', undefined, `디스크가 ${was.yesterday ? '어제' : was.day.slice(5)}보다 ${gb(was.free - disk.free)} 줄었습니다(남음 ${gb(disk.free)}).`));
+  const left = boardList().filter((b) => b.folder?.trial && b.state !== 'done' && b.state !== 'folded' && Date.now() - Date.parse(b.folder.trial.oldest) > DAY_MS);
+  if (left.length) s.append(el('div', 'bfmut', `하루 넘은 리허설 자리가 있는 판: ${left.map((b) => `${calledBy(b)} ${b.folder!.trial!.n.toLocaleString('en-US')}개`).join(' · ')}`));
+  return s;
 }
 
 // Where to begin, by fixed rules: sign-ins first, then the boards waiting
@@ -129,6 +147,9 @@ export function briefEl(where: 'modal' | 'side', unfolded: boolean, toggle?: () 
     card.append(line);
     return card;
   }
+
+  const fell = diskEl();
+  if (fell) card.append(fell);
 
   // 1. Sign-ins: those out, each with its button; those alive in a line.
   const lg = section(`lg${out.length ? ' badl' : ''}`, '1. 로그인', el('b', out.length ? 'bad' : 'ok', out.length ? `${out.length}개 끊김` : '모두 살아 있음'));

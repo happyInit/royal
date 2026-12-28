@@ -29,6 +29,17 @@ export interface Cleaned {
   list?: string;
   // A look only: the copies of repositories that would go.
   goes?: string[];
+  // The folder for trials, which goes whole (clean-trial.ts). busy: nothing was
+  // cleaned yet, and it is looked at again later. why: something in it is in
+  // use, a disk is mounted in it, there is no room to save its commits, or it
+  // could not be done (error). free: what the disk had free before it went and after, not its size:
+  // files copied by cloning share their place on the disk, and going through
+  // them all takes longer than deleting them. kept: the files with commits that
+  // were nowhere else, in keep; lost: the repositories whose could not be
+  // saved, by name in a file there, or in unnamed when that could not be
+  // written. stuck: something of it could not be deleted. stays: how many
+  // things one outside leans on, which stay in it (its repositories are in left).
+  trial?: { state: 'busy' | 'gone'; why?: 'use' | 'disk' | 'room' | 'error'; free?: [number, number]; kept?: number; lost?: number; keep?: string; unnamed?: string[]; stuck?: true; stays?: number };
 }
 
 export const NOT_YET: Omit<Cleaned, 'state' | 'at'> = { repos: 0, packages: 0, bytes: 0, left: [], rest: 0, again: false, gone: false };
@@ -36,6 +47,8 @@ export const NOT_YET: Omit<Cleaned, 'state' | 'at'> = { repos: 0, packages: 0, b
 // In the board's folder: what is set aside to be looked at a last time, and what goes (clean.ts).
 export const ASIDE = '.royal-aside';
 export const GONE = '.royal-gone';
+// And the folder for trials as it goes: apart, since what is in it is not measured.
+export const TRIAL_GONE = '.royal-trial-gone';
 
 // Why a copy stays.
 export type Why =

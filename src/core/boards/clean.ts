@@ -13,6 +13,9 @@
 // Scripts, results and sources unpacked without git are not told from what
 // cannot be had again, so they stay, at the paths a record may name.
 //
+// A third goes without a look at what it is: the folder for trials, whole but
+// for what one outside it leans on (clean-trial.ts).
+//
 // An earlier plan looked for names that may hold something (.env, *.bak) and
 // kept the whole folder when it found one: tried on a real board, nearly all
 // were in sources unpacked for a trial, and nothing would ever have gone.
@@ -22,9 +25,10 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { type Answer, ask, each, entries, git, isDir, LONG, real, within } from './clean-ask';
-import { askRemotes, bare, type Copy, find, FINDER, judge, settle } from './clean-copies';
+import { asker, askRemotes, bare, type Copy, find, FINDER, judge, settle } from './clean-copies';
 import { type Pack, touched } from './clean-packs';
-import { ASIDE, type Cleaned, type FolderMark, GONE, MARK, NOT_YET } from './clean-said';
+import { ASIDE, type Cleaned, type FolderMark, GONE, MARK, NOT_YET, TRIAL_GONE } from './clean-said';
+import { clearTrial, freeAt, type Hands, keptIn, openUp, type Trial, trialAt } from './clean-trial';
 import { inUse } from './clean-use';
 
 // ---- The run
@@ -34,7 +38,7 @@ const size = async (p: string): Promise<number> => (Number((await ask('du', ['-s
 const RM = process.platform === 'darwin' ? ['-rfx'] : ['-rf', '--one-file-system'];
 
 // Lets its folders be written to. Files stay as they are: one may be the same file as another outside (a hard link).
-const open = (dir: string): Promise<Answer> => ask('find', [dir, '-type', 'd', '!', '-perm', '-700', '-exec', 'chmod', 'u+rwx', '{}', ';'], { wait: LONG });
+const open = (dir: string): Promise<Answer> => ask('find', [dir, '-xdev', '-type', 'd', '!', '-perm', '-700', '-exec', 'chmod', 'u+rwx', '{}', ';'], { wait: LONG });
 
 // Deletes a folder whole, and says whether it is gone.
 async function wipe(dir: string): Promise<boolean> {
@@ -135,8 +139,9 @@ const NOW = 1000;
 // Cleans the folder of a board that has ended. dry: only says how many would go
 // and what would stay (nothing moved, deleted or measured). desk: a folder
 // elsewhere for what it needs meanwhile. list: a file that gets a line for each
-// copy as it goes: its path, who has it all, the commits it stood at.
-export async function clean(dir: string, o: { mark: FolderMark | null; desk: string; dry?: boolean; list?: string }): Promise<Cleaned> {
+// copy as it goes: its path, who has it all, the commits it stood at. trial:
+// the folder for trials, when Royal made one.
+export async function clean(dir: string, o: { mark: FolderMark | null; desk: string; dry?: boolean; list?: string; trial?: Trial | null }): Promise<Cleaned> {
   const out: Cleaned = { ...NOT_YET, left: [], state: 'done', at: new Date().toISOString() };
   if (!ours(dir, o.mark)) throw new Error('not the board folder of this mark');
   const root = real(dir);
@@ -193,6 +198,56 @@ export async function clean(dir: string, o: { mark: FolderMark | null; desk: str
     for (const at of stays.sort(lastFirst)) back(at);
   };
 
+  // The folder for trials, before all else. While something in it is in use all
+  // waits, not that folder alone: what stands outside may be what it works on.
+  const has = asker(o.desk);
+  const trial = o.trial ? trialAt(root, o.trial.name) : null;
+  const inTrial = (p: string): boolean => !!trial && within(p, trial);
+  const parting = path.join(root, TRIAL_GONE);
+  const where: string[] = [];
+  const hands: Hands = {
+    busy: (p) => busy(p, NOW),
+    // (On a disk without any room a name cannot be moved: it goes where it stands.)
+    take: (p) => {
+      try {
+        move(p, spot(parting));
+      } catch {
+        where.push(p);
+      }
+    },
+    empty: async () => {
+      let all = true;
+      for (const p of [...where.splice(0), parting]) if (there(p) && !(await wipe(p))) all = false;
+      return all;
+    },
+    desk: o.desk,
+  };
+  let stay: Cleaned['left'] = [];
+  const lost = new Map<string, string>();
+  const clearIt = async (): Promise<NonNullable<Cleaned['trial']>['why'] | null> => {
+    const before = freeAt(root);
+    let r: Awaited<ReturnType<typeof clearTrial>>;
+    try {
+      r = await clearTrial(trial!, root, o.trial!, has, hands, o.list);
+    } catch (e) {
+      // Something was not thought of, or did not answer. Nothing goes then: what is in there may lean on what stands beside it.
+      out.error = `the folder for trials: ${(e as Error).message.slice(0, 200)}`;
+      return 'error';
+    }
+    for (const [name, why] of r.lost) lost.set(name, why);
+    if (r.waits) return r.waits;
+    stay = r.left;
+    out.trial = { state: 'gone', free: [out.trial?.free?.[0] ?? before, freeAt(root)], ...(r.whole ? {} : { stuck: true }), ...(r.stays ? { stays: r.stays } : {}) };
+    return null;
+  };
+  if (o.trial && !o.dry) {
+    // An earlier run was cut off as it deleted it.
+    if (there(parting)) out.trial = { state: 'gone', ...((await hands.empty()) ? {} : { stuck: true }) };
+    if (trial) openUp(trial);
+    const why = trial && entries(trial).length ? await clearIt() : null;
+    if (why) return { ...out, again: true, trial: { state: 'busy', why, ...keptIn(o.trial.keep, lost) } };
+  }
+
   // Packages, each as soon as it is looked at. One is in use when anything in
   // its project is: a program reads its packages and closes them, or reads them later.
   const packs: { p: Pack; at: string; of: string; stays?: string[] | null }[] = [];
@@ -210,18 +265,19 @@ export async function clean(dir: string, o: { mark: FolderMark | null; desk: str
   const first = (dir: string): boolean => !met.has(dir) && !!met.add(dir);
   // Where a part stays, that part is looked at first where it stands: a repository may be in it.
   const later = async (p: Pack): Promise<void> => {
-    if (!first(p.dir)) return;
+    if (inTrial(p.dir) || !first(p.dir)) return;
     found++;
     if (p.part && !o.dry) parts.push(p);
     else await take(p);
   };
   // What is found inside a copy, in folders its git does not keep, is looked at in the next round.
   const copies: Copy[] = [];
-  for (let next = await find(root, root, later); next.repos.length || next.bare.length; ) {
+  for (let next = await find(root, root, later, trial && path.basename(trial)); next.repos.length || next.bare.length; ) {
     const more = { repos: [] as string[], bare: [] as string[] };
-    await each(next.bare.filter(first), async (d) => void copies.push(await bare(d)));
-    await each(next.repos.filter(first), async (d) => {
-      const c = await judge(d, root, more);
+    // (The board's folder may be a repository itself, and tell of what is in the one for trials.)
+    await each(next.bare.filter((d) => !inTrial(d) && first(d)), async (d) => void copies.push(await bare(d)));
+    await each(next.repos.filter((d) => !inTrial(d) && first(d)), async (d) => {
+      const c = await judge(d, root, more, trial);
       copies.push(c);
       for (const p of c.packs) await later(p);
     });
@@ -244,14 +300,14 @@ export async function clean(dir: string, o: { mark: FolderMark | null; desk: str
   if (out.packages < found) out.again = true;
 
   settle(copies);
-  await askRemotes(copies.filter((c) => !c.why), o.desk);
+  await askRemotes(copies.filter((c) => !c.why), has);
   for (const c of copies) if (!c.why && (await busy(c.dir))) c.why = 'busy';
   settle(copies);
 
   const inside = (p: string): string => path.relative(root, p) || '.';
   // Someone may have worked in it, while the others were looked at and asked about.
   const same = async (c: Copy, at: string): Promise<boolean> => {
-    const [now, asked] = [await judge(at, root, { repos: [], bare: [] }), new Set(c.names)];
+    const [now, asked] = [await judge(at, root, { repos: [], bare: [] }, trial), new Set(c.names)];
     // (Its worktrees have gone by then: one it has was made since.)
     return !now.why && !now.trees.length && now.names.every((x) => asked.has(x));
   };
@@ -301,6 +357,15 @@ export async function clean(dir: string, o: { mark: FolderMark | null; desk: str
 
   await empty();
   drop(aside);
+  // What only copies that went leaned on goes from the folder for trials too.
+  if (trial && out.trial?.stays && out.repos && (await clearIt())) out.again = true;
+  if (trial) drop(trial);
+  if (o.trial) {
+    const kept = keptIn(o.trial.keep, lost);
+    if (out.trial || kept.keep) out.trial = { state: 'gone', ...out.trial, ...kept };
+    out.left = [...out.left, ...stay].sort((a, b) => a.path.localeCompare(b.path));
+    out.again ||= !!out.trial?.stuck;
+  }
   // Folders that held nothing else.
   for (let p of parents) while (p !== root && within(p, root) && !(await busy(p)) && drop(p)) p = path.dirname(p);
   if (!(await busy(root)) && hollow(root)) out.gone = raze(root);
