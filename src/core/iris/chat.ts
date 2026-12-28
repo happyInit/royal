@@ -222,7 +222,7 @@ export class AgentChat {
   private dueFrom = 0;
   // Whether the turn under way is one the session started itself.
   private own = false;
-  // The reply under way was told to finish the piece at hand (finishSoon).
+  // The reply under way was told to finish what is in its hands and report (finishSoon).
   // toolNow: the tool the message goes in with; hadTasks: work ran in the
   // background during the reply.
   private told = false;
@@ -472,7 +472,7 @@ export class AgentChat {
       if (!text) return;
       this.told = true;
       p.stdin!.write(this.agent!.chatInput!({ text, images: [] }));
-      this.notice({ type: 'notice', text: '대화가 길어져, 하던 조각을 마치면 정리해서 보고하라고 알렸습니다. 그 보고 뒤에 새 세션이 이어받습니다.' });
+      this.notice({ type: 'notice', text: '대화가 길어져, 지금 하던 명령이나 고침 하나까지만 마치고 정리해서 보고하라고 알렸습니다. 그 보고 뒤에 새 세션이 이어받습니다.' });
     }, TOOL_RUNS).unref();
   }
 

@@ -10,7 +10,7 @@
 import type { Board, BoardNews } from '../core/boards/boards';
 import { aboutBy, calledBy } from '../core/boards/names';
 import { DAY_STARTS } from '../core/boards/tally';
-import { ago, boardList, heldCount, label, rankText, waits } from './board';
+import { ago, boardList, heldCount, label, rankText, stageText, waits } from './board';
 import { call, onEvent } from './bridge';
 import { openDayEnd, todayLine } from './dayend';
 import { $, avatar, clock, el, hm, load, patch, save } from './dom';
@@ -176,7 +176,7 @@ export function briefEl(where: 'modal' | 'side', unfolded: boolean, toggle?: () 
     const r = el('div', 'srow2');
     r.dataset.board = String(b.id);
     if (!modal) r.onclick = () => openCard(b.id);
-    r.append(el('span', `dot ${l.dot || 'd-mut'}`), el('span', 't', calledBy(b)), el('span', 'bfmut', `${l.text} · ${b.stage ?? 'Preflop 준비'} · ${rankText(b)} · ${ago(b.updatedAt)}`));
+    r.append(el('span', `dot ${l.dot || 'd-mut'}`), el('span', 't', calledBy(b)), el('span', 'bfmut', `${l.text} · ${stageText(b)} · ${rankText(b)} · ${ago(b.updatedAt)}`));
     my.append(r);
   }
   card.append(my);

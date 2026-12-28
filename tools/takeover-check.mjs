@@ -357,7 +357,7 @@ try {
   await ready(r);
 
   // 15a. Work under way is finished first (12-25). A reply past 350 thousand is
-  // told once, while a tool of it runs, to finish the piece at hand and report.
+  // told once, while a tool of it runs, to finish what is in its hands and report.
   const FIN = '[Royal] This conversation has grown long, so after your next report';
   const w = await open('BOARD 일하다 길어지는 판');
   await raise(w, 'TOOLS 300000,349999 EACH 300');
@@ -377,12 +377,12 @@ try {
   v = await view(w);
   expect('past 350 thousand: told while the tool runs, read with its result, the reply going on', `${midturn()[0].how} ${midturn()[0].after} ${midturn()[0].text.startsWith(FIN)} ${v.state} ${v.replying} ${notes().length - nn}`, 'read 2 true going true 0');
   const dirW = startOf(midturn()[0].pid).boardDir;
-  expect('told where to put it in order, and that it is no stop', `${midturn()[0].text.includes(`bring ${join(dirW, 'progress.md')} up to date`)} ${midturn()[0].text.includes('it is no stop')} ${midturn()[0].text.includes('Do not cut it short, skip a check')}`, 'true true true');
+  expect('told where to put it in order, and that it is no stop', `${midturn()[0].text.includes(`bring ${join(dirW, 'progress.md')} up to date`)} ${midturn()[0].text.includes('it is no stop')} ${midturn()[0].text.includes('do not cut it short, skip its check')} ${midturn()[0].text.includes('the one change you are making')} ${midturn()[0].text.includes('start nothing more of what was approved')}`, 'true true true true true');
   await until('its report', async () => (await reportsOf(w)).length === 5);
   await ready(w);
   v = await view(w);
   expect('once a reply; then the report, and the board is handed on though it was the first', `${midturn().length} ${notes().length - nn} ${stateOf(w).lines.at(-1).before} ${(await reportsOf(w)).length} ${v.state}`, '1 1 365000 5 mine');
-  expect('the window has a line of it, the board’s record none, the words none of the person’s', `${v.log.filter((x) => !x.me && x.ev.type === 'notice' && x.ev.text.startsWith('대화가 길어져, 하던 조각을')).length} ${v.records.some((x) => x.text?.includes('grown long'))} ${v.log.some((x) => x.me && x.text.includes('[Royal]'))}`, '1 false false');
+  expect('the window has a line of it, the board’s record none, the words none of the person’s', `${v.log.filter((x) => !x.me && x.ev.type === 'notice' && x.ev.text.startsWith('대화가 길어져, 지금 하던 명령이나 고침 하나까지만')).length} ${v.records.some((x) => x.text?.includes('grown long'))} ${v.log.some((x) => x.me && x.text.includes('[Royal]'))}`, '1 false false');
   expect('Iris’s screen has the report’s news only', irisEvents.filter((e) => e.type === 'board').length - own0, 2);
   // A tool that ends at once would be over before the message came: nothing is sent.
   await raise(w, 'TOOLS 355000,356000 EACH 20 THEN 500');
@@ -410,7 +410,7 @@ try {
   const s3 = sessionOf(w3);
   nn = notes().length;
   await call('boards.raise', { id: w3, text: 'TOOLS 355000 EACH 3000' });
-  await until('the line that it was told', async () => (await view(w3)).log.some((x) => !x.me && x.ev.type === 'notice' && x.ev.text.startsWith('대화가 길어져, 하던 조각을')));
+  await until('the line that it was told', async () => (await view(w3)).log.some((x) => !x.me && x.ev.type === 'notice' && x.ev.text.startsWith('대화가 길어져, 지금 하던 명령이나 고침 하나까지만')));
   await call('boards.stop', { id: w3 });
   await until('what was not read ended too', () => midturn().length === 4);
   await wait(1400);

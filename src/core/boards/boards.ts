@@ -20,6 +20,7 @@ import type { AgentPlugin, BgTask, ChatEvent, ChatMessage, FoundTool, ModelPick 
 import { ASIDE, type Cleaned, type FolderMark, NOT_YET } from './clean-said';
 import { BoardFolders, type BoardPlace, homeShort } from './folders';
 import { boardInstructions, type Card, type Flow, IMPACT_ROW, readCard, readHeader, type Stage, STAGES } from './flow';
+import { called as calledSteps, type HeaderStep, isNext, NOT_SETTLED, reached, readSteps, reported as reportedStep, stageAtStart, type Standing, stepLine, stepsLeft, stepsText, type WorkSteps } from './worksteps';
 import { broughtBack, carried, COMPACT_AT, COMPACT_STAYS, FAILS_MAX, finishAsk, finishAt, type Note, NOTE_END_WAIT, NOTE_TRIES, PROGRESS, readTakeover, RECORD_KINDS, type RecordRow, recordText, TAKEOVER_AGAIN, takeoverAsk, TAKEOVER_WAIT, type Takeover, takeNote, takeoverAt, type TakeoverLine } from './takeover';
 import { calledBy, cleanName, NameError, nameKey, nameWhy } from './names';
 import { type DayRow, type Mark, type MarkKind, Tally } from './tally';
@@ -99,6 +100,20 @@ export interface Board {
   // person's last word corrected the board; canFix: that word may be marked so
   // (a Raise or their own plan). undone: a real change of it was taken back.
   marks: { fixed: Mark | null; canFix: boolean; undone: Mark | null };
+  // The steps of a large board (J-159, worksteps.ts) and the one it is in, by
+  // its place in the list. null: it has none.
+  steps: { list: { name: string; end: string }[]; at: number } | null;
+  // The step its last report is about, by number, when that is an earlier one
+  // than the board is in (a watch of that step reported late). null: it is not.
+  about: number | null;
+  // The list its last report offers, numbered from `from`, and the options (by
+  // number; 1 alone when the report has none) whose Call settles it. null:
+  // none, or it is settled so already.
+  offered: { from: number; list: { name: string; end: string }[]; by: number[] } | null;
+  // What a Call of each option does, by its place (the first alone when the
+  // report has none), as press does it: it ends the board, or takes it to a
+  // step (by number; null: the one it is in) and a stage of it.
+  calls: { ends: boolean; step: number | null; to: string | null }[];
 }
 
 // What 하루 마무리 did (12-25): the boards it ended, those it could not and
@@ -260,8 +275,30 @@ type Row = { id: number; name: string | null; title: string; task: string; state
 
 // What the person last sent a board, which decides what the reply's header
 // may do to its stage (J-82): the request, a Raise, or a Call (and the earlier
-// stage the option Called goes back to, when it goes back).
-type Said = { kind: 'task' } | { kind: 'raise' } | { kind: 'call'; back: Stage | null };
+// stage the option Called goes back to, when it goes back). step: how many
+// steps had started on the board with it (J-159); not known after a restart.
+// moved: that Call has started a step already.
+type Said = ({ kind: 'task' } | { kind: 'raise' } | { kind: 'call'; back: Stage | null; moved?: boolean }) & { step?: number };
+
+// The last report of a board, as its card reads it (Boards.lastCard).
+interface LastCard {
+  report: number;
+  card: Card | null;
+  words: string;
+  step: HeaderStep | null;
+}
+// What a Call does (Boards.callOf). moves: how the board stands after it; null: as it did.
+interface CallGoes {
+  ends: boolean;
+  starts: boolean;
+  settled: boolean;
+  moves: { steps: WorkSteps | null; stage: Stage | null } | null;
+  says: Board['calls'][number];
+}
+// The stage after one. Past River a board with steps still to do goes to the
+// next of them, which an option has to say.
+const stageAfter = (stage: Stage | null, s: Standing | null): Stage | null => (stage && stage !== 'Showdown' && !(stage === 'River' && stepsLeft(s)) ? STAGES[STAGES.indexOf(stage) + 1]! : null);
+const standing = ({ list, at, started, fresh, about }: Standing): Standing => ({ list, at, started, fresh, about });
 
 // A step the person is to do themselves (J-141). what: their session's words
 // for it (empty: its own list says it, card.run); step: what tells it from
@@ -297,6 +334,10 @@ export class Boards {
   // A board's file changes under way: the tool's id to its name and what it
   // changes, kept until its result says whether it went through.
   private editing = new Map<number, Map<string, { tool: string; what: string }>>();
+  // The turn under way is one the session started itself: the person's word its
+  // work goes by, of the work that ended, or else of the last still running (it
+  // may say something as it runs). For the steps (late): the stage goes by wordNow.
+  private own = new Map<number, Said>();
   // Boards whose session writes its note for a new one (J-120), what it gave, and how often Royal sent it back.
   private taking = new Map<number, { note: Note | null; refused: number }>();
   private closing = false;
@@ -558,7 +599,7 @@ export class Boards {
     }
     // In the same step as the board's row (nothing waits between): a hand-off has one board.
     if (h) this.db.prepare("UPDATE handoffs SET state = 'opened', answered_at = ?, new_board = ? WHERE id = ? AND state = 'asking'").run(now, id, h.id);
-    this.said.set(id, { kind: 'task' });
+    this.said.set(id, { kind: 'task', step: 0 });
     // The board keeps the model Iris has now; its card's chip changes it later.
     await this.models.pin(`board.${id}`);
     this.send('board.opened', { id, by });
@@ -647,7 +688,7 @@ export class Boards {
   }
 
   // What a reply under way is told once it has grown long (AgentChat.finishSoon):
-  // to finish the piece at hand, put it in order and report. null: nothing.
+  // to finish what is in its hands, put it in order and report. null: nothing.
   private finish(id: number, size: { tokens: number; window: number | null }): string | null {
     if (size.tokens < finishAt(this.setting('takeover.at'), size.window) || !this.handsOn(this.takeover(id))) return null;
     return finishAsk(this.progressPath(id));
@@ -747,9 +788,10 @@ export class Boards {
     const t = this.takeover(id);
     if (!t.next) return null;
     const rows = this.rows(id);
-    if (t.next === 'back') return { fresh: false, text: broughtBack(rows, t.since) };
+    const steps = this.steps(id);
+    if (t.next === 'back') return { fresh: false, text: broughtBack(rows, t.since, steps && stepsText(steps)) };
     const r = this.row(id);
-    return { fresh: true, text: carried({ request: this.requestOf(id, r.task), rows, note: t.note, files: this.filesChanged(id), stage: r.stage, importance: r.importance, progress: this.progress(id) }) };
+    return { fresh: true, text: carried({ request: this.requestOf(id, r.task), rows, note: t.note, files: this.filesChanged(id), stage: r.stage, importance: r.importance, steps: steps && stepsText(steps), progress: this.progress(id) }) };
   }
 
   // The person goes back to the session before (the line's 앞 세션으로): the
@@ -864,7 +906,7 @@ export class Boards {
     if (!rows.length && !asking.length) return 'No boards are open, and none ended today.';
     const lines = rows.map((b) => {
       const last = this.lastReport(b.id);
-      return [`${called(b)} · ${this.standing(b)} · ${[b.stage, b.importance].filter(Boolean).join(' · ') || 'no report yet'} · changed ${clock(b.updatedAt)}`, last ? `  last report: ${firstLine(last)}` : ''].filter(Boolean).join('\n');
+      return [`${called(b)} · ${this.standing(b)} · ${whereNow(b)} · changed ${clock(b.updatedAt)}`, last ? `  last report: ${firstLine(last.text)}` : ''].filter(Boolean).join('\n');
     });
     // The side tasks boards handed on that wait for the person's answer (12-24).
     for (const h of asking) lines.push(`Hand-off ${h.id}, waiting for the person's answer: from ${called({ id: h.board, name: h.boardName, title: h.boardTitle })} · ${handLine(h.request)}`);
@@ -886,8 +928,8 @@ export class Boards {
       .all(since, limit) as unknown as { hid: number; id: number; name: string | null; title: string; at: string; state: HandoffState; new_board: number | null }[];
     return [
       ...reports.map((r) => {
-        const stage = readHeader(r.text, this.flow())?.stage;
-        return { id: r.id, name: r.name, title: r.title, at: r.at, text: stage ? `${stage} 보고` : '보고' };
+        const h = readHeader(r.text, this.flow());
+        return { id: r.id, name: r.name, title: r.title, at: r.at, text: h?.stage ? `${h.step ? `스텝 ${h.step.n} ` : ''}${h.stage} 보고` : '보고' };
       }),
       ...ended.map((e) => ({ id: e.id, name: e.name, title: e.title, at: e.ended_at, text: e.state === 'done' ? '끝남' : '접음' })),
       ...handed.map((h) => {
@@ -908,9 +950,10 @@ export class Boards {
     const reports = records.filter((r) => r.kind === 'report').slice(-3);
     const person = records.filter((r) => r.kind === 'button' || r.kind === 'raise').slice(-6);
     return [
-      `${called(b)} · ${this.standing(b)} · ${[b.stage, b.importance].filter(Boolean).join(' · ') || 'no report yet'}`,
+      `${called(b)} · ${this.standing(b)} · ${whereNow(b)}`,
       `Opened ${clock(b.createdAt)}, changed ${clock(b.updatedAt)}.`,
       `Request:\n${b.task.slice(0, 2000)}`,
+      b.steps ? `The steps of its work:\n${stepsText(b.steps)}` : '',
       mat ? `It opened with material others wrote: ${materialName(mat.id)}, a Slack thread of ${mat.messages} messages.` : '',
       b.from ? `It opened for a side task that ${called({ id: b.from.board, name: b.from.name, title: b.from.title })} handed on (hand-off ${b.from.handoff}).` : '',
       ...b.handoffs.map((h) => `It handed on a side task (hand-off ${h.id}), ${h.state === 'asking' ? "waiting for the person's answer" : h.state === 'declined' ? 'which the person declined' : h.opened ? `opened as ${called(h.opened)}` : 'opened as a board since deleted'}: ${h.request}`),
@@ -930,9 +973,107 @@ export class Boards {
     return { going: 'working', mine: "waits for the person's answer to its report", later: 'put off by the person (Check)', done: 'ended: done', folded: 'ended: folded' }[b.state];
   }
 
-  private lastReport(id: number): string | null {
-    const r = this.db.prepare("SELECT text FROM board_log WHERE board_id = ? AND kind = 'report' ORDER BY id DESC LIMIT 1").get(id) as unknown as { text: string } | undefined;
-    return r?.text ?? null;
+  private lastReport(id: number): { id: number; text: string } | null {
+    const r = this.db.prepare("SELECT id, text FROM board_log WHERE board_id = ? AND kind = 'report' ORDER BY id DESC LIMIT 1").get(id) as unknown as { id: number; text: string } | undefined;
+    return r ?? null;
+  }
+
+  // ---- The steps of a large board (J-159, worksteps.ts)
+
+  private steps(id: number): WorkSteps | null {
+    return readSteps(this.setting(`board.${id}.steps`));
+  }
+
+  // Its last report, as its card reads it. report: its line in the record;
+  // step: the step its header names.
+  private lastCard(id: number): LastCard | null {
+    const r = this.lastReport(id);
+    if (!r) return null;
+    const { card, words } = readCard(r.text);
+    return { report: r.id, card, words, step: readHeader(r.text, this.flow())?.step ?? null };
+  }
+
+  // The step the board is in, before what is said of its stage.
+  private stepAt(id: number): string {
+    const s = this.steps(id);
+    return s ? `스텝 ${s.at + 1}/${s.list.length} · ` : '';
+  }
+
+  // Where the board's steps and its stage are from now on.
+  private stand(id: number, s: WorkSteps | null, stage: Stage | null): void {
+    if (s) this.db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value').run(`board.${id}.steps`, JSON.stringify(s));
+    else this.db.prepare('DELETE FROM settings WHERE key = ?').run(`board.${id}.steps`);
+    this.db.prepare('UPDATE boards SET stage = ? WHERE id = ?').run(stage, id);
+  }
+
+  // What a Call does, for the card to say before it is pressed and for press
+  // to do: an option of the last report by its place, or null for the person's
+  // own words, which Royal does not read. A board at Showdown ends, but by an
+  // option that starts a step. says: what the card says of it (Board.calls).
+  private callOf(r: Row, last: LastCard | null, option: number | null, kept = this.steps(r.id)): CallGoes {
+    const again = option !== null && !!last && kept?.before?.report === last.report;
+    const had = again ? kept.before!.steps : kept;
+    const stage = again ? kept.before!.stage : (r.stage as Stage | null);
+    const next = option !== null && !!last?.card?.next[option];
+    const to = option === null || !last ? null : calledSteps(had, { report: last.report, given: last.card?.steps ?? null, step: last.step, next, stage, under: !had && !!last.card?.steps && !!last.step && this.wentOn(r.id, last.report) }, new Date().toISOString());
+    // Already in the step it would start: its report is about an earlier one, or that step was stopped before it did anything.
+    const there = next && !!had && !isNext(had, last!.report);
+    if (stage === 'Showdown' && !to?.starts && !there) return { ends: true, starts: false, settled: false, moves: null, says: { ends: true, step: null, to: null } };
+    const starts = !!to?.starts;
+    const now: Standing | null = to ?? had;
+    const at = to?.starts ? stageAtStart(stage, !!had && next) : stage;
+    const says = { ends: false, step: now && (starts || there || now.at !== kept?.at) ? now.at + 1 : null, to: starts || there ? null : ((option === null ? null : last?.card?.back[option]) ?? stageAfter(at, now)) };
+    if (!to) return { ends: false, starts, settled: false, moves: again ? { steps: had && { ...had, before: null }, stage } : null, says };
+    const { starts: _, settled, ...stands } = to;
+    return { ends: false, starts, settled, moves: { steps: { ...stands, before: { report: last!.report, steps: had && standing(had), stage } }, stage: at }, says };
+  }
+
+  // Whether the person went on with a list a report had offered in words of
+  // their own, before this report: none was settled then, and its steps may be
+  // under way all the same.
+  private wentOn(id: number, before: number): boolean {
+    const rows = this.db.prepare("SELECT kind, text FROM board_log WHERE board_id = ? AND id < ? AND kind IN ('report', 'button') ORDER BY id").all(id, before) as { kind: string; text: string }[];
+    let offered = false;
+    for (const r of rows) {
+      if (r.kind === 'report') offered ||= (readCard(r.text).card?.steps?.length ?? 0) > 1;
+      else if (offered && ownWords(r)) return true;
+    }
+    return false;
+  }
+
+  // The list the last report offers while no Call has settled it: as its first
+  // option that settles it would have it.
+  private offeredOf(r: Row, last: LastCard | null, kept: WorkSteps | null): Board['offered'] {
+    if (!last?.card?.steps || kept?.before?.report === last.report) return null;
+    const plain = (s: WorkSteps): { name: string; end: string }[] => s.list.map(({ name, end }) => ({ name, end }));
+    const lists = Array.from({ length: Math.max(1, last.card.options.length) }, (_, i) => {
+      const goes = this.callOf(r, last, i, kept);
+      return goes.settled ? goes.moves!.steps! : null;
+    });
+    const s = lists.find((x) => x !== null);
+    if (!s) return null;
+    const whole = JSON.stringify(plain(s));
+    return { from: s.at + 1, list: plain(s).slice(s.at), by: lists.flatMap((x, i) => (x && JSON.stringify(plain(x)) === whole ? [i + 1] : [])) };
+  }
+
+  // A turn the session started itself for work an earlier step left says
+  // nothing of where the board is now: known by the step its header names, else
+  // by the person's word that work was started under. null: it is no such turn.
+  private late(id: number, steps: Standing, step: HeaderStep | null): boolean {
+    const word = this.own.get(id);
+    return !!word && (step ? step.n - 1 < steps.at : word.step !== undefined && word.step !== steps.started);
+  }
+
+  // A report has been kept: which step it is about.
+  private reportedOn(id: number, text: string): void {
+    const s = this.steps(id);
+    if (!s) return;
+    const h = readHeader(text, this.flow());
+    const late = this.late(id, s, h?.step ?? null);
+    const word = this.own.get(id) ?? this.lastSaid(id);
+    // An earlier number in the report that answers the person is a slip: its stage counts (takeHeader waited to see).
+    if (h?.step && h.step.n - 1 < s.at && !late) this.takeHeader(id, { ...h, step: null });
+    this.stand(id, reportedStep(s, this.lastReport(id)!.id, h, late, word.kind !== 'raise'), this.row(id).stage as Stage | null);
   }
 
   // What the board conversations last reported about their MCP servers (the login list).
@@ -948,7 +1089,7 @@ export class Boards {
     if (!t && !images.length) throw new Error('empty message');
     const b = this.workable(id);
     this.record(id, 'raise', withPictures(t, images.length));
-    this.nowSaid(id, { kind: 'raise' });
+    this.nowSaid(id, { kind: 'raise', step: this.steps(id)?.started ?? 0 });
     this.kept.delete(id);
     this.setState(id, 'going');
     // At Showdown a long board is handed on only now that it goes on after all
@@ -973,26 +1114,36 @@ export class Boards {
     let said = 'Call';
     let images: { mediaType: string; data: string }[] = [];
     // A plain Call goes with the recommendation, the first option.
-    let back = how.pick === undefined ? (b.card?.back?.[0] ?? null) : null;
+    const option = how.pick === 'own' ? null : (how.pick ?? 1) - 1;
+    const back = option === null ? null : (b.card?.back?.[option] ?? null);
     if (how.pick === 'own') {
       const own = how.text?.trim();
       if (!own) throw new Error('empty plan');
       said = `Call: ${own.slice(0, 20_000)}`;
       images = how.images ?? [];
     } else if (typeof how.pick === 'number') {
-      const option = b.card?.options[how.pick - 1];
-      if (!option) throw new Error('no such option');
-      said = `Call: ${how.pick}. ${option[0]}`;
-      back = b.card?.back?.[how.pick - 1] ?? null;
+      const picked = b.card?.options[how.pick - 1];
+      if (!picked) throw new Error('no such option');
+      said = `Call: ${how.pick}. ${picked[0]}`;
     }
+    const goes = this.callOf(this.row(id), this.lastCard(id), option);
     this.record(id, 'button', withPictures(said, images.length));
-    this.nowSaid(id, { kind: 'call', back });
-    this.kept.delete(id);
-    if (b.stage === 'Showdown') this.end(id, 'done');
-    else {
-      this.setState(id, 'going');
-      await this.tell(id, { text: said, images });
+    if (goes.ends) {
+      this.nowSaid(id, { kind: 'call', back, step: 0 });
+      this.end(id, 'done');
+      return this.board(this.row(id));
     }
+    // The steps move as the person presses, once a press: a reply may bring
+    // several reports, and each of them would move the board again.
+    if (goes.moves) this.stand(id, goes.moves.steps, goes.moves.stage);
+    const steps = this.steps(id);
+    this.nowSaid(id, { kind: 'call', back, moved: goes.starts, step: steps?.started ?? 0 });
+    this.kept.delete(id);
+    this.setState(id, 'going');
+    // At Showdown a long board is handed on only now that it goes on after all (raise).
+    if (b.stage === 'Showdown' && this.long(id)) void this.takeOver(id);
+    if (goes.starts) this.stepStarted(id);
+    await this.tell(id, { text: said, images }, [...(steps ? [stepLine(steps, goes)] : []), ...(option === null && b.offered ? [NOT_SETTLED] : [])]);
     return this.board(this.row(id));
   }
 
@@ -1070,6 +1221,9 @@ export class Boards {
       try {
         const r = this.row(id);
         if (r.stage !== 'Showdown' || r.state !== 'mine' || this.handKept(id) || this.chats.get(id)?.liveTasks().length) throw new Error('not waiting at Showdown');
+        // One press ends many here, and it only ends: a board with steps still to do,
+        // or whose Call would start one, is answered on its own card.
+        if (stepsLeft(this.steps(id)) || !this.board(r).calls.every((c) => c.ends)) throw new Error('steps are left');
         await this.press(id, 'call');
         done.ended.push(id);
       } catch (e) {
@@ -1129,6 +1283,7 @@ export class Boards {
     this.dropChatFile(id);
     this.editing.delete(id);
     this.works.delete(id);
+    this.own.delete(id);
     this.putOff.delete(id);
     this.db.prepare('DELETE FROM boards WHERE id = ?').run(id);
     this.db.prepare('DELETE FROM settings WHERE key LIKE ?').run(`board.${id}.%`);
@@ -1194,14 +1349,15 @@ export class Boards {
   }
 
   private board(r: Row): Board {
-    const report = this.lastReport(r.id);
-    const { card, words } = report ? readCard(report) : { card: null, words: '' };
+    const last = this.lastCard(r.id);
+    const { card, words } = last ?? { card: null, words: '' };
     const word = this.lastWord(r.id);
     const raised = this.db.prepare("SELECT at, text FROM board_log WHERE board_id = ? AND kind = 'raise' ORDER BY id DESC LIMIT 1").get(r.id) as unknown as { at: string; text: string } | undefined;
-    const last = this.db.prepare("SELECT text FROM board_log WHERE board_id = ? AND kind = 'button' ORDER BY id DESC LIMIT 1").get(r.id) as unknown as { text: string } | undefined;
-    const note = last && /^(Check|Fold) · /.test(last.text) ? last.text.replace(/^(Check|Fold) · /, '') : null;
+    const button = this.db.prepare("SELECT text FROM board_log WHERE board_id = ? AND kind = 'button' ORDER BY id DESC LIMIT 1").get(r.id) as unknown as { text: string } | undefined;
+    const note = button && /^(Check|Fold) · /.test(button.text) ? button.text.replace(/^(Check|Fold) · /, '') : null;
     const session = this.setting(`board.${r.id}.session`);
     const over = this.takeover(r.id);
+    const steps = this.steps(r.id);
     const lastOver = over.lines.filter((l) => l.kind !== 'failed').at(-1) ?? null;
     return {
       id: r.id, name: r.name, title: r.title, task: r.task, state: r.state, stage: r.stage, importance: r.importance,
@@ -1224,6 +1380,10 @@ export class Boards {
       folder: this.folder(r),
       cleaned: this.cleaned(r.id),
       marks: { fixed: word ? this.tally.mark(r.id, 'fixed', word.id) : null, canFix: !!word && ownWords(word), undone: this.tally.mark(r.id, 'undone') },
+      steps: steps && { list: steps.list.map(({ name, end }) => ({ name, end })), at: steps.at },
+      about: steps?.about && steps.about.report === last?.report ? steps.about.at + 1 : null,
+      offered: this.offeredOf(r, last, steps),
+      calls: Array.from({ length: Math.max(1, card?.options.length ?? 0) }, (_, i) => this.callOf(r, last, i, steps).says),
       takeover: { now: this.taking.has(r.id) ? 'writing' : over.next === 'new' ? 'ready' : null, last: lastOver, back: !!over.prev && !over.held && lastOver?.kind === 'new' && r.state !== 'done' && r.state !== 'folded' },
     };
   }
@@ -1253,12 +1413,19 @@ export class Boards {
   // 확인해줘"). Left to the instructions alone, board 13, a long conversation
   // going on, answered two Raises and named nothing. The session names it;
   // Royal keeps the time. Once named, never unnamed (takeName), so it stops.
-  private async tell(id: number, msg: ChatMessage): Promise<void> {
-    if (this.row(id).name !== null) {
-      await this.chat(id).send(msg);
-      return;
-    }
-    await this.chat(id).send({ ...msg, text: `${msg.text}\n\n${NAME_ASK}` }, { shown: msg.text });
+  // On a board with steps it ends with the one the board is in (J-159; a Call
+  // gives its own line of it).
+  private async tell(id: number, msg: ChatMessage, stepLines?: string[]): Promise<void> {
+    const steps = this.steps(id);
+    const lines = [...(stepLines ?? (steps ? [stepLine(steps)] : [])), ...(this.row(id).name === null ? [NAME_ASK] : [])];
+    if (!lines.length) await this.chat(id).send(msg);
+    else await this.chat(id).send({ ...msg, text: [msg.text, ...lines].join('\n\n') }, { shown: msg.text });
+  }
+
+  // A step has started: a line where the session's own work is read.
+  private stepStarted(id: number): void {
+    const s = this.steps(id);
+    if (s) this.chat(id).notice({ type: 'notice', text: `스텝 ${s.at + 1}/${s.list.length} 시작: ${s.list[s.at]!.name}` });
   }
 
   private record(id: number, kind: string, text: string): void {
@@ -1282,6 +1449,7 @@ export class Boards {
     this.dropChatFile(id);
     this.editing.delete(id);
     this.works.delete(id);
+    this.own.delete(id);
     this.putOff.delete(id);
     this.keepHand(id, null);
     this.say(id, state === 'done' ? '끝났습니다' : '접었습니다');
@@ -1354,7 +1522,29 @@ export class Boards {
   // names it); the request's first reply sets it. What the session does by
   // itself goes on from the word its work was started under (wordNow). A stage
   // not taken is said once on the board's screen; the board's stage stays.
-  private takeHeader(id: number, h: { stage: Stage | null; importance: string | null }): void {
+  //
+  // On a board with steps (J-159) one that names the next step takes the board
+  // there, after a Call that neither started a step nor went back.
+  private takeHeader(id: number, h: { stage: Stage | null; importance: string | null; step: HeaderStep | null }): void {
+    const steps = this.steps(id);
+    if (steps) {
+      // What is said of an earlier step on the way (a look back at it) moves nothing.
+      if ((h.step && h.step.n - 1 < steps.at) || this.late(id, steps, h.step)) return;
+      const said = this.wordNow(id);
+      const on = said.kind === 'call' && !said.back && !said.moved ? reached(steps, h.step, new Date().toISOString()) : null;
+      if (on) {
+        const report = this.lastReport(id)?.id ?? 0;
+        const was = this.row(id).stage as Stage | null;
+        this.stand(id, { ...on, before: steps.before?.report === report ? steps.before : { report, steps: standing(steps), stage: was } }, stageAtStart(was, true));
+        // What the session starts from here on goes by the new step; what it has started, by the one before.
+        const now = { ...said, moved: true, step: on.started };
+        const w = this.works.get(id);
+        if (this.own.has(id)) this.own.set(id, now);
+        if (w?.now) w.now = now;
+        else this.said.set(id, now);
+        this.stepStarted(id);
+      }
+    }
     const now = this.row(id).stage as Stage | null;
     let stage = h.stage;
     if (stage && now && stage !== now) {
@@ -1550,6 +1740,9 @@ export class Boards {
         this.tookOver(id);
         const c = this.chats.get(id);
         const w = this.works.get(id);
+        const word = c?.isOwnTurn() ? (w?.ended ?? [...(w?.under.values() ?? [])].at(-1)) : undefined;
+        if (word) this.own.set(id, word);
+        else this.own.delete(id);
         if (w) w.now = c?.isOwnTurn() ? w.ended : null;
         const { state } = this.row(id);
         if (c?.isBusy() && !c.isStopping() && (state === 'mine' || state === 'later')) {
@@ -1586,6 +1779,7 @@ export class Boards {
           if (text) {
             this.record(id, 'report', text);
             this.marked(id, text);
+            this.reportedOn(id, text);
           }
           this.sizeAfter(id);
           // The reply is over: the board waits for the person's button, unless
@@ -1606,7 +1800,7 @@ export class Boards {
             if (hand && !hand.tasks.length) this.say(id, watchEnded(hand.what));
           } else if (r.state === 'going' && (hand || !left.length)) {
             this.setState(id, 'mine');
-            this.say(id, hand ? `할 일을 기다립니다${hand.what ? ` · ${hand.what}` : ''}` : `${r.stage ? `${r.stage} 보고` : '보고'} · 답을 기다립니다`);
+            this.say(id, hand ? `할 일을 기다립니다${hand.what ? ` · ${hand.what}` : ''}` : `${this.stepAt(id)}${r.stage ? `${r.stage} 보고` : '보고'} · 답을 기다립니다`);
             this.afterReport(id);
           } else if (r.state === 'going') this.say(id, `뒤에서 일하는 중 · ${left.map((t) => t.what || '이름 없는 일').join(' · ')}`);
         }
@@ -1629,6 +1823,9 @@ export class Boards {
     if (event === 'board.state') this.changed(id);
   }
 }
+
+// Where a board is, for the agent: its step when it has steps, its stage, how heavy it is.
+const whereNow = (b: Board): string => [b.steps ? `step ${b.steps.at + 1} of ${b.steps.list.length}` : '', b.stage, b.importance].filter(Boolean).join(' · ') || 'no report yet';
 
 // A time as the person reads it on this computer: today's as HH:MM, others with the date.
 function clock(iso: string): string {

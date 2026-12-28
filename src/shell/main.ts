@@ -1671,6 +1671,69 @@ function createWindow(): void {
           await click(`${card(mk.id)} [data-act="mark-fixed"]`);
           const markBack = await until(`/^바로잡음/.test(document.querySelector('${card(mk.id)} .prompt.mark.on')?.textContent ?? '')`, 5_000);
           console.log(`smoke: a card says what the person corrected, 떼기 takes the mark off and a press puts it back=${markOn && markOff && markBack}`);
+          // A large board's steps (J-159): the plan's report offers their list, a Call
+          // settles it, and each step goes through the stages once. The card says which
+          // it is in and where each option goes, before it is pressed.
+          const rec = process.env.ROYAL_SMOKE_REC ?? '';
+          const says = (header: string, block: object, of = ''): void =>
+            fs.writeFileSync(path.join(rec, `next-reply${of}`), `[${header}] 시험 보고입니다.\n\n\`\`\`royal\n${JSON.stringify({ analysis: [['지금', `${header}까지 했습니다`]], ...block })}\n\`\`\``);
+          says('Flop · One Pair', { steps: [['설정 넣기', '새 설정으로 떠 있음'], ['첫 서비스 옮기고 하루 동안 요청과 오류를 지켜보기', '새 길로 요청이 들어옴'], ['나머지 옮기고 옛 길 치우기', '옛 길에 요청이 없음']], options: [['이 계획으로 간다', '스텝마다 넣고 확인합니다'], ['한 번에 넣는다', '']] });
+          const st = (await core.call('boards.open', { task: 'BOARD 옛 길을 새 길로 옮기기' })) as { id: number };
+          const C = card(st.id);
+          const small = `document.querySelector('${C} [data-act="call"] span')?.textContent`;
+          const line = `document.querySelector('${C} .wsn')?.textContent ?? ''`;
+          const pickOne = (n: number): Promise<unknown> => run(`document.querySelector('${C} .opt input[value="${n}"]')?.click(); true`);
+          const seen = (): Promise<unknown> => run(`(document.querySelector('${C}')?.scrollIntoView({ block: 'nearest', inline: 'end' }), document.querySelector('${C}').scrollTop = 0, true)`);
+          await reported(st.id, 'Flop · One Pair까지');
+          const listShown = await until(`/^스텝 3개 · 번호를 골라 Call하면 이대로 정해집니다/.test(document.querySelector('${C} .cs.offer')?.textContent ?? '') && document.querySelectorAll('${C} .cs.offer .wsr').length === 3 && !document.querySelector('${C} .wsn') && ${small} === '1번으로 스텝 1'`, 5_000);
+          await seen();
+          await shot('steps-1-offered');
+          says('River · One Pair · 스텝 1/3', { options: [['첫 서비스를 옮긴다', '설정이 떠 있어서', 'next step'], ['설정을 고친다', '', 'Turn'], ['더 지켜본다', '']] }, `.b${st.id}`);
+          await click(`${C} [data-act="call"]`);
+          await reported(st.id, 'River · One Pair · 스텝 1/3까지');
+          const settled = await until(`(${line}).startsWith('스텝 1/3설정 넣기') && !document.querySelector('${C} .cs.offer') && document.querySelector('${C} .st.cur')?.title === 'River' && ${small} === '1번으로 스텝 2'`, 5_000);
+          await pickOne(2);
+          const fix = await until(`${small} === '2번으로 Turn'`, 3_000);
+          await pickOne(3);
+          const plainOne = await until(`${small} === '3번으로 이어 가기'`, 3_000);
+          await pickOne(1);
+          await until(`${small} === '1번으로 스텝 2'`, 3_000);
+          const inList = await until(`/^스텝 1\\/3 · River/.test(document.querySelector('#board-${st.id} .m2')?.textContent ?? '')`, 3_000);
+          console.log(`smoke: a list of steps is offered on the card, and a Call settles it=${listShown && settled}; Call says where each option goes, the next step or back to a stage=${fix && plainOne}; the list on the left names the step=${inList}: ${String(await run(`document.querySelector('#board-${st.id} .m2')?.textContent`))}`);
+          says('Turn · One Pair · 스텝 2/3', { options: [['넣는다', '']] }, `.b${st.id}`);
+          await click(`${C} [data-act="call"]`);
+          const said2 = await until(`/^1번으로 스텝 2에 갔습니다/.test(document.querySelector('${C} .result')?.textContent ?? '') && (${line}).startsWith('스텝 2/3첫 서비스 옮기고')`, 5_000);
+          await reported(st.id, 'Turn · One Pair · 스텝 2/3까지');
+          await click(`${C} .wsn`);
+          const whole = await until(`document.querySelectorAll('${C} .ws .wsr').length === 3 && document.querySelectorAll('${C} .ws .wsr.done').length === 1 && document.querySelector('${C} .ws .wsr.cur')?.textContent.includes('끝: 새 길로 요청이 들어옴')`, 3_000);
+          await seen();
+          await shot('steps-2-list');
+          // In a narrow card the line keeps to the card, the name cut short.
+          const narrowFits = await run(`(() => { const p = document.querySelector('${C}'); p.style.width = '300px'; const l = p.querySelector('.wsn'); const n = l.querySelector('.wst'); const ok = n.scrollWidth > n.clientWidth && l.scrollWidth <= l.clientWidth && l.getBoundingClientRect().right <= p.getBoundingClientRect().right; p.style.width = ''; return ok; })()`);
+          await click(`${C} .wsn`);
+          const folded2 = await until(`!document.querySelector('${C} .ws .wsr')`, 3_000);
+          console.log(`smoke: the next step starts at the Call=${said2}; a press shows the whole list, done, now and to come=${whole && folded2}, and the line keeps to a narrow card=${narrowFits === true}`);
+          says('Showdown · One Pair · 스텝 2/3', { options: [['나머지를 옮긴다', '', 'next step'], ['여기서 끝낸다', '']] }, `.b${st.id}`);
+          await click(`${C} [data-act="call"]`);
+          await reported(st.id, 'Showdown · One Pair · 스텝 2/3까지');
+          const goesOn = await until(`(${line}).includes('남은 스텝 1개') && ${small} === '1번으로 스텝 3' && document.querySelector('${C} .result.warn')?.hidden === true`, 5_000);
+          // Words typed there make it a Call of their own, which ends the board: said at once, under the caret.
+          const typeIn = (t: string): Promise<unknown> => run(`(() => { const f = document.querySelector('${C} .free'); f.focus(); f.value = ${JSON.stringify(t)}; f.dispatchEvent(new Event('input')); return true; })()`);
+          const warnedNow = `${small}.endsWith('끝내기') && document.querySelector('${C} .result.warn')?.hidden === false && /^남은 스텝이 1개 있습니다/.test(document.querySelector('${C} .result.warn').textContent)`;
+          await typeIn('여기까지');
+          const typedEnds = (await run(warnedNow)) === true;
+          await typeIn('');
+          await pickOne(2);
+          const warned = typedEnds && (await until(warnedNow, 3_000));
+          await seen();
+          await shot('steps-3-left');
+          if (await run(`document.getElementById('chatw').hidden`)) await click('#fab');
+          await click('#cw-end');
+          const notOver = await until(`/스텝 2\\/3 · Showdown · 남은 스텝 1개/.test(document.querySelector('#day-modal .srow2[data-board="${st.id}"]')?.textContent ?? '') && !document.querySelector('#day-modal .dayrow[data-board="${st.id}"]')`, 10_000);
+          await click('#day-close');
+          console.log(`smoke: Showdown with a step still to do says so before a Call ends the board=${goesOn && warned}, and 하루 마무리 does not offer to end it=${notOver}`);
+          await core.call('boards.press', { id: st.id, button: 'fold' });
+          await until(`document.getElementById('day-scrim').hidden`, 3_000);
           const ends: number[] = [];
           for (const t of ['BOARD 저장 공간 줄이기', 'BOARD 경보 기준 고치기']) {
             const b = (await core.call('boards.open', { task: t })) as { id: number };

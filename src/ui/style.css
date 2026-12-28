@@ -577,6 +577,25 @@ button.ssot-total:hover { border-color: var(--muted); }
   .bpanes .steps { display: none; }
   .bpanes .stw { display: inline-block; }
 }
+/* A large board's step, over that step's stages (J-159, board.ts stepEl): a
+   line with its place and name, and pressed, the list with what ends each. */
+.bpanes .wsn { display: flex; align-items: baseline; gap: 8px; width: 100%; margin-top: 10px; padding: 0; border: 0; background: none; color: var(--fg); font: inherit; font-size: 12.5px; text-align: left; cursor: pointer; }
+.bpanes .wsn b { white-space: nowrap; }
+.bpanes .wsn .wst { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bpanes .wsn .wsleft { color: var(--amber); white-space: nowrap; }
+.bpanes .wsn .wsm { margin-left: auto; color: var(--muted); font-size: 11.5px; white-space: nowrap; }
+.bpanes .wsn:hover .wsm { color: var(--fg); }
+.bpanes .wsn:focus-visible { outline: 1.5px solid var(--accent); outline-offset: 2px; }
+.bpanes .ws + .steps { margin-top: 6px; }
+.bpanes .wsl { display: grid; gap: 4px; font-size: 12.5px; }
+.bpanes .ws .wsl { margin: 8px 0 4px; }
+.bpanes .wsr { display: grid; grid-template-columns: 20px minmax(0, 1fr); column-gap: 6px; }
+.bpanes .wsr > b { color: var(--muted); font-weight: 600; text-align: right; }
+.bpanes .wsr .why { color: var(--muted); font-size: 11.5px; }
+.bpanes .wsr.done { color: var(--muted); }
+.bpanes .wsr.cur { font-weight: 700; } .bpanes .wsr.cur > b { color: var(--fg); } .bpanes .wsr.cur .why { font-weight: 400; }
+.bpanes .cs.offer .sl span::before { background: var(--amber); }
+.bpanes .result.warn { color: var(--amber); }
 .bpanes .prompt { color: var(--fg); cursor: pointer; white-space: pre-wrap; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .bpanes .prompt.open { -webkit-line-clamp: unset; display: block; }
 .bpanes .prompt.raised { color: var(--muted); margin-top: 4px; }

@@ -52,6 +52,8 @@ interface CardUi {
   more: boolean;
   prompt: boolean;
   result: string;
+  // The whole list of the board's steps is shown (J-159).
+  steps: boolean;
   // The board went on by itself while the person was writing: their box stays (took).
   keep: boolean;
 }
@@ -96,7 +98,7 @@ let late = false;
 
 const uiOf = (id: number): CardUi => {
   let u = uis.get(id);
-  if (!u) uis.set(id, (u = { pick: '1', own: '', pics: [], ask: '', archive: false, note: '', more: false, prompt: false, result: '', keep: false }));
+  if (!u) uis.set(id, (u = { pick: '1', own: '', pics: [], ask: '', archive: false, note: '', more: false, prompt: false, result: '', steps: false, keep: false }));
   return u;
 };
 const openIds = (): number[] => cols.flat();
@@ -444,10 +446,17 @@ const short = (meaning: string | null): string => {
 };
 export const rankText = (b: Board): string => (b.importance ? `${b.importance}${b.meaning ? ` · ${short(b.meaning)}` : ''}` : '중요도 정하는 중');
 const who = (b: Board): string => (b.session ? b.session : '세션 여는 중');
+// The stage after the one now, for a Call in the person's own words (an
+// option's, the core says: Board.calls). Past River a board with steps still to
+// do goes to the next of them.
 const nextStage = (b: Board): string | null => {
   const i = b.stage ? STAGES.indexOf(b.stage) : -1;
-  return i >= 0 && i < STAGES.length - 1 ? STAGES[i + 1]! : null;
+  return i >= 0 && i < STAGES.length - 1 && !(b.stage === 'River' && stepsLeft(b)) ? STAGES[i + 1]! : null;
 };
+// How many of a large board's steps come after the one it is in (J-159).
+export const stepsLeft = (b: Board): number => (b.steps ? b.steps.list.length - 1 - b.steps.at : 0);
+// Where a board is, on a line of a list: its step when it has steps, and its stage.
+export const stageText = (b: Board): string => `${b.steps ? `스텝 ${b.steps.at + 1}/${b.steps.list.length} · ` : ''}${b.stage ?? 'Preflop 준비'}`;
 
 // ---- The lists on the left
 
@@ -464,7 +473,7 @@ function li(b: Board): HTMLElement {
   // By its name (12-24), what it is about in the name's hover; one with no name yet by its title.
   const t = el('div', 't', calledBy(b));
   if (aboutBy(b)) t.title = aboutBy(b);
-  r.append(t, m, el('div', 'm m2', `${b.stage ?? 'Preflop 준비'} · ${rankText(b)}`));
+  r.append(t, m, el('div', 'm m2', `${stageText(b)} · ${rankText(b)}`));
   r.onclick = (e) => rowPress(b.id, e);
   if (sel) r.title = '카드가 보일 때 한 번 더 누르면 카드를 닫습니다. 판은 목록에 남고 하던 일은 그대로 이어 갑니다.';
   else if (b.state === 'done' || b.state === 'folded' || b.archivedAt) r.title = '누르면 미리 보기 카드로 엽니다. 다른 끝난 판을 누르면 그 카드만 바뀝니다. 계속 두려면 끌어서 놓으세요(Shift를 누른 채 누르면 새 칸).';
@@ -632,6 +641,46 @@ function stepsEl(b: Board): HTMLElement {
     bar.append(st);
   });
   return bar;
+}
+
+// The steps of a large board (J-159), a row each from its place `from`: those
+// done, the one it is in, those to come, and what shows that each is over.
+function stepRows(list: { name: string; end: string }[], from: number, at: number | null): HTMLElement {
+  const box = el('div', 'wsl');
+  list.forEach((s, i) => {
+    const n = from + i;
+    const row = el('div', `wsr${at === null ? '' : n - 1 < at ? ' done' : n - 1 === at ? ' cur' : ''}`);
+    const body = el('div');
+    body.append(el('div', undefined, s.name));
+    if (s.end) body.append(el('div', 'why', `끝: ${s.end}`));
+    row.append(el('b', undefined, at !== null && n - 1 < at ? '✓' : String(n)), body);
+    box.append(row);
+  });
+  return box;
+}
+
+// The step it is in, over that step's stages: each step goes through them
+// once. Pressed, the whole list.
+function stepEl(b: Board, s: NonNullable<Board['steps']>): HTMLElement {
+  const u = uiOf(b.id);
+  const now = s.list[s.at]!;
+  const left = stepsLeft(b);
+  const box = el('div', 'ws');
+  const line = el('button', 'wsn');
+  line.dataset.act = 'steps';
+  line.title = `${now.name}${now.end ? `\n끝: ${now.end}` : ''}\n누르면 스텝을 모두 봅니다`;
+  line.setAttribute('aria-expanded', String(u.steps));
+  line.append(el('b', undefined, `스텝 ${s.at + 1}/${s.list.length}`), el('span', 'wst', now.name));
+  if (b.stage === 'Showdown' && left) line.append(el('span', 'wsleft', `남은 스텝 ${left}개`));
+  line.append(el('span', 'wsm', u.steps ? '접기' : '모두 보기'));
+  line.onclick = () => {
+    u.steps = !u.steps;
+    drawn = '';
+    changed();
+  };
+  box.append(line);
+  if (u.steps) box.append(stepRows(s.list, 1, b.state === 'done' ? s.at + 1 : s.at));
+  return box;
 }
 
 // The stage now as one word by the state, for a card too narrow for the
@@ -1089,7 +1138,7 @@ function cardEl(b: Board, items: Item[]): HTMLElement {
   hb.append(rec, term, more, ...(ended ? [] : [minBtn(b.id)]), x);
   dh.draggable = true;
   dh.append(left, hb, w);
-  head.append(dh, stepsEl(b));
+  head.append(dh, ...(b.steps ? [stepEl(b, b.steps)] : []), stepsEl(b));
   pane.append(head);
   const stale = staleEl(b.id);
   if (stale) pane.append(stale);
@@ -1166,7 +1215,7 @@ function cardEl(b: Board, items: Item[]): HTMLElement {
         `내가 할 일 · ${who(b)}`,
         el('div', 'handwhat', b.hand.what || (b.card?.run.length ? "아래 '손으로 할 것'에 있습니다" : '보고에 적혀 있습니다')),
         // A Call at Showdown ends the board: the session would not be told there.
-        el('div', 'muted', b.hand.watched ? '하시면 판이 알아채고 스스로 이어 갑니다. Call을 누르지 않아도 됩니다.' : b.stage === 'Showdown' ? "지금은 지켜보지 않습니다. 하신 뒤 Raise로 '했습니다'라고 알려 주세요. 여기서 Call은 판을 끝냅니다." : '지금은 지켜보지 않습니다. 하신 뒤 Call을 누르세요.'),
+        el('div', 'muted', b.hand.watched ? '하시면 판이 알아채고 스스로 이어 갑니다. Call을 누르지 않아도 됩니다.' : b.stage === 'Showdown' ? `지금은 지켜보지 않습니다. 하신 뒤 Raise로 '했습니다'라고 알려 주세요.${callOn(b, u).ends ? ' 여기서 Call은 판을 끝냅니다.' : ''}` : '지금은 지켜보지 않습니다. 하신 뒤 Call을 누르세요.'),
         ...bgEl(b),
       ),
     );
@@ -1186,8 +1235,10 @@ function cardEl(b: Board, items: Item[]): HTMLElement {
     return more;
   };
   const whole = b.words.trim();
+  // A late report of an earlier step says so (J-159): its options are of that one.
+  const aboutStep = b.about ? `스텝 ${b.about}의 보고 · ` : '';
   if (b.card?.analysis.length) {
-    const s = section('ana', `분석 · ${who(b)}`);
+    const s = section('ana', `분석 · ${aboutStep}${who(b)}`);
     if (whole || b.card.analysis.length > 3) s.querySelector('.sl')!.append(moreLink());
     if (u.more && whole) {
       const md = leads(markdown(whole));
@@ -1204,7 +1255,7 @@ function cardEl(b: Board, items: Item[]): HTMLElement {
     }
     pane.append(s);
   } else if (whole && !going) {
-    const s = section('ana', `보고 · ${who(b)}`);
+    const s = section('ana', `보고 · ${aboutStep}${who(b)}`);
     const md = leads(markdown(whole));
     // A long report shows its start until it is opened.
     if (whole.length > 360 || whole.split('\n').length > 6) {
@@ -1256,6 +1307,9 @@ function cardEl(b: Board, items: Item[]): HTMLElement {
 
   // The session waits for the person's hand: an approval or its own question.
   if (b.asks.length) pane.append(section('rec', `사람 차례 · ${who(b)}`, ...b.asks.map((a) => askEl(a, (id, allow, ans) => void answer(b.id, id, allow, ans), `'${calledBy(b)}' 판이`, `bd${b.id}`))));
+
+  // The steps the report offers (J-159): what a Call of an option settles.
+  if (b.offered && !ended && !going && !b.asks.length) pane.append(section('offer', `${b.steps ? '바뀐 스텝' : `스텝 ${b.offered.list.length}개`} · ${!b.card?.options.length ? '아무것도 적지 않고 ' : b.offered.by.length === b.card.options.length ? '번호를 골라 ' : `${b.offered.by.join(' · ')}번을 `}Call하면 ${b.steps ? '이렇게 바뀝니다' : '이대로 정해집니다'}`, stepRows(b.offered.list, b.offered.from, null)));
 
   // The options to choose from, the recommended first, and the person's own
   // words: those alone while the board has gone on by itself under them (took).
@@ -1377,11 +1431,10 @@ function optionsEl(b: Board, u: CardUi, working = false): HTMLElement {
         r.checked = r.value === 'own';
       });
       // The card shows the choice already: it is not drawn again under the caret for it.
-      const callSub = s.closest('.pane')?.querySelector('[data-act="call"] span');
-      if (callSub) callSub.textContent = callText(b, u, false);
       const c = cardNodes.get(b.id);
       if (c) c.ui = cardUi(b.id);
     }
+    callSays(s.closest('.pane'), b, u);
   };
   // Writing in the box means a Raise (12-22 user: "빈 칸을 쓴다는건 raise를 하겠다는거니까"):
   // Enter sends the words as a Raise, never as a Call. With the caret in the box
@@ -1400,15 +1453,35 @@ function optionsEl(b: Board, u: CardUi, working = false): HTMLElement {
 
 
 
-// Where a Call on the chosen option takes the board: the next stage, or the
-// earlier one an option goes back to (J-82; the card names it).
-const callTo = (b: Board, u: CardUi): string | null => (u.pick === 'own' ? null : (b.card?.back?.[Number(u.pick) - 1] ?? null)) ?? nextStage(b);
+// Whether a Call goes in the person's own words: that row is chosen, or the
+// report has no options and they wrote some (callBoard).
+const inOwnWords = (b: Board, u: CardUi): boolean => (b.card?.options.length ? u.pick === 'own' : !!u.own.trim());
+// What a Call does on the chosen option, as the core will do it (Board.calls).
+// Of the person's own words it is known only that they end a board at Showdown.
+const callOn = (b: Board, u: CardUi): Board['calls'][number] => (inOwnWords(b, u) ? null : b.calls[b.card?.options.length ? Number(u.pick) - 1 : 0]) ?? { ends: b.stage === 'Showdown', step: null, to: nextStage(b) };
+
+// Where a Call takes the board: the step it starts or goes back to (J-159),
+// the earlier stage (J-82), or the next one.
+const callTo = (b: Board, u: CardUi): string | null => {
+  const c = callOn(b, u);
+  return [c.step ? `스텝 ${c.step}` : '', c.to ?? ''].filter(Boolean).join(' ') || null;
+};
 
 // Call's small words: where the chosen option takes the board ('1번으로 Flop').
 function callText(b: Board, u: CardUi, going: boolean): string {
   const opts = b.card?.options ?? [];
-  const how = u.pick === 'own' ? '입력한 안으로 ' : opts.length ? `${u.pick}번으로 ` : '';
-  return going ? '진행 중' : b.stage === 'Showdown' ? '끝내기' : `${how}${callTo(b, u) ?? '이어 가기'}`;
+  const how = inOwnWords(b, u) ? '입력한 안으로 ' : opts.length ? `${u.pick}번으로 ` : '';
+  return going ? '진행 중' : callOn(b, u).ends ? '끝내기' : `${how}${callTo(b, u) ?? '이어 가기'}`;
+}
+
+// The same in place, with the warning by it, as words are typed: a Call in the
+// person's own words may do another thing than the option chosen before.
+function callSays(pane: Element | null, b: Board, u: CardUi): void {
+  const small = pane?.querySelector('[data-act="call"] span');
+  const text = callText(b, u, b.state === 'going');
+  if (small && small.textContent !== text) small.textContent = text;
+  const warn = pane?.querySelector<HTMLElement>('.result.warn');
+  if (warn) warn.hidden = !callOn(b, u).ends;
 }
 
 function footEl(b: Board, u: CardUi, going: boolean): HTMLElement {
@@ -1438,6 +1511,13 @@ function footEl(b: Board, u: CardUi, going: boolean): HTMLElement {
   mk('check', 'Check', '보류', '', canCall && b.state !== 'later', () => askFor(b.id, 'check'));
   mk('fold', 'Fold', '접는다', 'fold', !going, () => askFor(b.id, 'fold'));
   foot.append(btns);
+  // A Call that ends a board with steps still to do says so before it is
+  // pressed (words typed may make it one that does: callSays).
+  if (canCall && b.stage === 'Showdown' && stepsLeft(b)) {
+    const warn = el('div', 'result warn', `남은 스텝이 ${stepsLeft(b)}개 있습니다. Call하면 하지 않고 끝냅니다. 더 하시려면 Raise로 말씀해 주세요.`);
+    warn.hidden = !callOn(b, u).ends;
+    foot.append(warn);
+  }
   if (u.ask) {
     const a = el('div', 'ask');
     const inp = el('input');
@@ -1470,7 +1550,7 @@ function baseKey(id: number, o: { view: BoardView; items: Item[] }): string {
   const last = o.items[o.items.length - 1];
   return JSON.stringify([o.view, pickLabel(o.view.pick), o.items.length, last && last.kind === 'text' ? last.text.length : 0, termId === id, missed.get(id) ?? null]);
 }
-const uiKey = (u: CardUi): string => JSON.stringify([u.pick, u.ask, u.archive, u.more, u.prompt, u.result, u.pics.length, u.keep]);
+const uiKey = (u: CardUi): string => JSON.stringify([u.pick, u.ask, u.archive, u.more, u.prompt, u.result, u.steps, u.pics.length, u.keep]);
 // A card's own screen state: its UI, and the background lines opened to their last lines (bgEl).
 const cardUi = (id: number): string => uiKey(uiOf(id)) + JSON.stringify([...tailOpen].filter((k) => k.startsWith(`${id}:`)));
 
@@ -1755,8 +1835,9 @@ async function callBoard(b: Board): Promise<void> {
   try {
     const images = pick === 'own' ? u.pics.map(({ mediaType, data }) => ({ mediaType, data })) : undefined;
     const next = callTo(b, u);
+    const { ends } = callOn(b, u);
     await call('boards.press', { id: b.id, button: 'call', pick, text: pick === 'own' ? u.own : undefined, images });
-    u.result = b.stage === 'Showdown' ? '' : `${pick === 'own' ? '입력한 안' : pick ? `${pick}번` : '추천'}으로 ${next ?? '다음'}에 갔습니다. 맡은 세션이 일하는 중이고, 결정이 필요하면 다시 내 차례에 올라옵니다.`;
+    u.result = ends ? '' : `${pick === 'own' ? '입력한 안' : pick ? `${pick}번` : '추천'}으로 ${next ? `${next}에 갔습니다` : '이어 갑니다'}. 맡은 세션이 일하는 중이고, 결정이 필요하면 다시 내 차례에 올라옵니다.`;
     if (pick === 'own') {
       u.own = '';
       u.pics = [];

@@ -15,7 +15,7 @@
 // Work under way is finished and put in order first (12-25 user, via
 // planning: "정해둔 토큰 양을 넘더라도 진행중인 일이 있을 땐 그 이후에 그 일을
 // 마치고 정리한뒤에 세션이 바뀌면 위험도가 줄어들거같은데"): a reply that grows
-// past finishAt is told once to finish the piece at hand and report, and the
+// past finishAt is told once to finish what is in its hands and report, and the
 // agent's own shortening, which cuts in the middle of a reply, is put off to
 // the end of the window. What lives on is kept in the board's progress file.
 
@@ -26,7 +26,7 @@ export const TAKEOVER_AT = 250_000;
 // On a model whose whole window is small, this part of it when that is less.
 const WINDOW_PART = 0.6;
 // Past this much of it (350 thousand for 250), a reply under way is told to
-// finish the piece at hand and report; a session that has just taken a board
+// finish what is in its hands and report; a session that has just taken a board
 // over keeps it past its first report up to here. Counted on board 21
 // (12-25, 43 replies): half of them added 71 thousand or less, one in ten
 // more than 190, the largest 538; told at 250 it would be 16 of them, at 350 6.
@@ -100,7 +100,7 @@ export function takeoverAt(setting: string | undefined, window: number | null): 
   return window ? Math.min(at, Math.floor(window * WINDOW_PART)) : at;
 }
 
-// Where a reply under way is told to finish the piece at hand.
+// Where a reply under way is told to finish what is in its hands.
 export function finishAt(setting: string | undefined, window: number | null): number {
   const at = Math.round(takeoverAt(setting, window) * FINISH_PART);
   return window ? Math.min(at, Math.floor(window * FINISH_WINDOW_PART)) : at;
@@ -115,12 +115,14 @@ export const PROGRESS = 'progress.md';
 // Given whole to a new session up to this many characters.
 const PROGRESS_MAX = 24_000;
 
-// Told once to a reply that has grown past finishAt.
+// Told once to a reply that has grown past finishAt. It is to end soon, at a
+// clean place: told to finish "the piece you are on", sessions took that for all
+// the person had approved, and many went on for long after (12-27).
 export const finishAsk = (progress: string | null): string =>
   [
     '[Royal] This conversation has grown long, so after your next report Royal hands the board to a new session. This is from Royal, not the person, and it is no stop: nothing is wrong with the work.',
-    'Finish the piece you are on, whole and with its checks. Do not cut it short, skip a check or settle for less to end sooner. When little is left of the work, finish all of it.',
-    `Then do not start the next piece: ${progress ? `bring ${progress} up to date, and ` : ''}report as you always do. Say what is done and checked and what is left, exactly enough to go on from, with going on with the rest as your first option.`,
+    'Finish only what is in your hands now: the command that runs, or the one change you are making, with the check of that change. A change is whole with every command it takes, and with what was switched off or taken out for it put back: what you leave must be able to stand as it is for hours. Do that much whole: do not cut it short, skip its check or settle for less to end sooner.',
+    `Then start nothing more of what was approved, however much or little of it is left (the rest of a step too): ${progress ? `bring ${progress} up to date, and ` : ''}report as you always do. Say what is done and checked and what is left, exactly enough to go on from, with going on with the rest as your first option.`,
   ].join('\n');
 
 // ---- The note
@@ -202,7 +204,8 @@ const words = (r: RecordRow, n: number): string => {
 
 // What a new session is given before the person's word that starts it. rows:
 // the board's record up to and with that word (the last line).
-export function carried(o: { request: string; rows: RecordRow[]; note: Note | null; files: string[]; stage: string | null; importance: string | null; progress?: { path: string; text: string } | null }): string {
+// steps: the list of its steps, when it has them (J-159).
+export function carried(o: { request: string; rows: RecordRow[]; note: Note | null; files: string[]; stage: string | null; importance: string | null; steps?: string | null; progress?: { path: string; text: string } | null }): string {
   const before = o.rows.slice(0, -1);
   const said = before.flatMap((r, i) => (r.kind === 'raise' || r.kind === 'button' ? [words(r, i + 1)] : []));
   const at = before.map((r) => r.kind).lastIndexOf('report');
@@ -214,6 +217,7 @@ export function carried(o: { request: string; rows: RecordRow[]; note: Note | nu
     `# The request\n${o.request}`,
     `# What the person has said since, oldest first, in their own words (${said.length})\n${said.join('\n') || '(nothing yet)'}`,
     at < 0 ? '' : `# The last report, as the person sees it: [${at + 1}] ${when(before[at]!.at)}\n${before[at]!.text}`,
+    o.steps ? `# The steps of this work, as the person settled them\n${o.steps}` : '',
     `# Files the earlier session changed (${o.files.length})\n${o.files.map((f) => `- ${f}`).join('\n') || '(none by its file tools; what it changed with commands is in its note)'}`,
     kept ? `# The board's progress file (${kept.path}), kept by the sessions before you: go on keeping it\n${long ? kept.text.slice(0, PROGRESS_MAX) : kept.text}${long ? `\n(cut here at ${PROGRESS_MAX} of ${kept.text.length} characters: read the rest in the file)` : ''}` : '',
     note ? `# The earlier session's note\n${NOTE_PARTS.filter(([k]) => note[k]).map(([k, title]) => `## ${title}\n${note[k]}`).join('\n\n')}` : '',
@@ -225,12 +229,13 @@ export function carried(o: { request: string; rows: RecordRow[]; note: Note | nu
 }
 
 // What the earlier session is given when the person takes the board back to it.
-export function broughtBack(rows: RecordRow[], since: number): string {
+export function broughtBack(rows: RecordRow[], since: number, steps: string | null = null): string {
   const all = rows.slice(0, -1);
   const lines = all.flatMap((r, i) => (r.id <= since ? [] : r.kind === 'report' ? [`[${i + 1}] ${when(r.at)} · Report of the other session:\n${r.text}`] : [words(r, i + 1)]));
   return [
     '[Royal] The person brought this board back to you from the session that took it over from you. You go on with it, and it stays with you. This is what happened on the board since you left it; the reports are that session\'s, so look at the real state before you lean on them.',
     lines.join('\n\n') || '(nothing)',
+    ...(steps ? [`The steps of this work, as the person settled them:\n${steps}`] : []),
     "The person's word now, which your reply answers:",
   ].join('\n\n');
 }

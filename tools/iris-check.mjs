@@ -314,11 +314,17 @@ try {
   // A command the person runs comes whole, never cut (12-21 user: a cut command could not be run).
   expect('the card’s command to run, whole', JSON.stringify(v.card?.run), JSON.stringify([['노드 상태 보기', FAKE_RUN]]));
   expect('a board is told to hand commands over whole, never shortened', `${bnote.includes('- run: each command the person is to run themselves')} ${bnote.includes('Never shorten a command, a path, an address or a name')}`, 'true true');
+  // The steps of a large board (J-159, tools/steps-check.mjs has what Royal does with them).
+  expect(
+    'a board is told: what goes in steps, that a Call settles their list, one at a time, and how an option starts the next',
+    `${bnote.includes('Work with several parts, each put in place on its own')} ${bnote.includes('while no such line has come the board has no steps, so give the list again')} ${bnote.includes('do not start it in the same reply')} ${bnote.includes('["what the next step does", "why", "next step"]')} ${bnote.includes('[["the step, in a few words", "what shows that it is over"], ...]')} ${bnote.includes('[Turn · High Card · 스텝 3/8]')}`,
+    'true true true true true true',
+  );
   // 12-24 (planning A · B · C, user 14:44 · 14:47 · 15:03): River is the check after the real change, a
   // rehearsal stays at Turn; all the person does by hand is copyable, a web step as its command.
   expect(
     'a board is told: River after the real change, a rehearsal stays at Turn, where the work lands, ask before the real change',
-    `${bnote.includes('River is only the check after the real change is in place')} ${bnote.includes('stays at Turn, and so do the steps the person takes to get ready')} ${bnote.includes('where the work finally lands')} ${bnote.includes('look at the importance again for the real change, and ask before you make it')} ${bnote.includes('It never goes back to Preflop')}`,
+    `${bnote.includes('River is only the check after the real change is in place')} ${bnote.includes('stays at Turn, and so does what the person does to get ready')} ${bnote.includes('where the work finally lands')} ${bnote.includes('look at the importance again for the real change, and ask before you make it')} ${bnote.includes('No option goes back to Preflop')}`,
     'true true true true true',
   );
   expect(
@@ -698,7 +704,7 @@ try {
   await until('the Showdown report (J-95)', () => reports(r95.id) === 4);
   at95.push((await call('boards.view', { id: r95.id })).stage);
   expect('at Turn, a Call answered with River (ran it and checked it) is River; the next Call Showdown', at95.join(' '), 'Turn River Showdown');
-  expect('a board is told: the header is the last stage finished, ran and checked is River, Showdown with the next Call', `${note95.includes('the last stage the report finished')} ${note95.includes('has finished River, not Turn')} ${note95.includes("Showdown comes with the person's next Call")}`, 'true true true');
+  expect('a board is told: the header is the last stage finished, ran and checked is River, Showdown with the next Call', `${note95.includes('the last stage the report finished')} ${note95.includes('has finished River, not Turn')} ${note95.includes("Showdown (or the next step) comes with the person's next Call")}`, 'true true true');
   await call('boards.press', { id: r95.id, button: 'fold' });
 
   // A wait is a watch (12-24, user: "vscode 여기서 일할때도 머지기다리면 watch

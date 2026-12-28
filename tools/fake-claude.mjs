@@ -211,6 +211,20 @@ const unreadTurn = async () => {
   out({ type: 'result', subtype: stopped ? 'error_during_execution' : 'success', is_error: stopped, total_cost_usd: 0, modelUsage: modelUsage() });
   unread = false;
 };
+// A report a check wrote whole, given once: the next one to the person's word
+// (rec/next-reply), or the next one of a turn of the session's own
+// (rec/own-reply); of one board, with its folder's name after it (.b12). A line
+// of @@ parts what it says on the way from the report.
+const written = (f) => {
+  // The plain name is for a board whose number is not known yet: its first report.
+  for (const at of [rec + '/' + f + '.' + (process.env.ROYAL_BOARD_DIR || '').split('/').pop(), ...(turns ? [] : [rec + '/' + f])])
+    if (fs.existsSync(at)) {
+      const t = fs.readFileSync(at, 'utf8');
+      fs.unlinkSync(at);
+      return t;
+    }
+  return '';
+};
 // Work left running in the background (BGWAIT), by task id.
 const bgLive = new Map();
 let bgCount = 0;
@@ -235,7 +249,7 @@ const ownTurn = async (said) => {
     out({ type: 'result', subtype: 'error_during_execution', is_error: true, total_cost_usd: 0, origin });
     return;
   }
-  out({ type: 'assistant', message: { content: [{ type: 'text', text: said }] } });
+  for (const text of (written('own-reply') || said).split('\\n@@\\n')) out({ type: 'assistant', message: { content: [{ type: 'text', text }] } });
   out({ type: 'result', subtype: 'success', is_error: false, total_cost_usd: 0.01, origin });
 };
 const bgEnd = (id, status) => {
@@ -399,7 +413,7 @@ rl.createInterface({ input: process.stdin }).on('line', async (line) => {
     return;
   }
   if (text.includes('SLOWDEAF')) await new Promise((r) => setTimeout(r, 30000));
-  else if (text.includes('SLOW')) {
+  else if (text.includes('SLOW') || fs.existsSync(rec + '/hang')) {
     const stopped = await new Promise((r) => {
       const t = setTimeout(() => r(false), 30000);
       cancelTurn = () => {
@@ -600,12 +614,23 @@ rl.createInterface({ input: process.stdin }).on('line', async (line) => {
   else if (text.includes('MD')) reply = '**Iris** 시험 답입니다.\\n\\n- 첫째 줄\\n- 둘째 줄\\n\\n\`\`\`\\nls -la\\n\`\`\`';
   else if (img) reply = 'image ' + img.source.media_type + ' ' + Buffer.from(img.source.data, 'base64').length;
   else reply = 'echo: ' + text;
+  // What a word starts (a watch, BGWATCH) it starts all the same.
+  if (!front) reply = written('next-reply') || reply;
+  // What it says on the way comes first, each a text of its own.
+  const parts = reply.split('\\n@@\\n');
+  reply = parts.pop();
+  for (const text of parts) out({ type: 'assistant', message: { model: 'test-model', usage: usage(), content: [{ type: 'text', text }] } });
   // Each call named by its id, said twice as the real one does (a line per block).
   const calls = /CALLS ([\\d,]+)/.exec(text);
   if (calls) for (const [i, n] of calls[1].split(',').entries()) for (const block of [{ type: 'thinking', thinking: 'hm' }, { type: 'text', text: '보는 중' }]) out({ type: 'assistant', message: { id: 'msg-' + process.pid + '-' + turns + '-' + i, model: 'test-model', usage: { input_tokens: 2, cache_creation_input_tokens: 8, cache_read_input_tokens: Number(n) - 10, output_tokens: 5 }, content: [block] } });
   turns++;
   out({ type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: reply.slice(0, 2) } } });
   out({ type: 'assistant', message: { model: 'test-model', usage: usage(), content: [{ type: 'text', text: reply }] } });
+  // It has said something and works on (rec/hang-after), until it is stopped.
+  if (!front && fs.existsSync(rec + '/hang-after') && (await cancellable(30000))) {
+    out({ type: 'result', subtype: 'error_during_execution', is_error: true, total_cost_usd: 0 });
+    return;
+  }
   out({ type: 'result', subtype: 'success', is_error: false, total_cost_usd: 0.01, modelUsage: modelUsage() });
 });
 `,
