@@ -13,8 +13,9 @@ import type { Ask, IrisState } from '../core/iris/chat';
 import type { ChatEvent } from '../core/types';
 import { call, onEvent } from './bridge';
 import type { Handoff } from '../core/boards/boards';
-import { applyEvent, askEl, fromItem, type Item, itemsFromLog, type Picture, putLines, quietWork, setHandoffs, waitingHandoffs, workingEl } from './chatview';
+import { applyEvent, askEl, fromItem, type Item, itemsFromLog, newestLine, type Picture, putLines, quietWork, setHandoffs, waitingHandoffs, workingEl } from './chatview';
 import { $, el, errText, load, onDrag, save } from './dom';
+import { type Follow, follow } from './follow';
 import { icon } from './icons';
 import { modelWindow, openPicker, pickLabel } from './pickmodel';
 import { setSides } from './sides';
@@ -39,7 +40,8 @@ const FLOAT = 'royal.irismain.float';
 let floating = false;
 let floatRect: Rect | null = load<Rect | null>(FLOAT, null);
 let menuAt = 0;
-let stick = true;
+// Its newest line stays in view (initIrisMain).
+let words: Follow | null = null;
 // Iris's turn under way is on a side task a board handed on.
 let ofSide = false;
 let drawn = '';
@@ -59,6 +61,11 @@ export const irisAsks = (): Ask[] => st?.asks ?? [];
 export const irisBusy = (): boolean => !!st?.busy;
 export function onIrisNews(fn: () => void): void {
   listeners.push(fn);
+}
+// What the person says to her goes with the windows at their newest, also from further up.
+const said: (() => void)[] = [];
+export function onIrisSaid(fn: () => void): void {
+  said.push(fn);
 }
 const news = (): void => {
   for (const fn of listeners) fn();
@@ -186,7 +193,7 @@ export function renderIrisMain(): void {
   const again = key !== drawn;
   const box = $('im-msgs');
   const quiet = quietWork(items, st.busy, st.asks.length);
-  if (putLines(box, items, { again, before: () => (items.length ? [] : [hello()]), after: () => (quiet ? [workingEl()] : []) }) && stick) box.scrollTop = box.scrollHeight;
+  if (putLines(box, items, { again, before: () => (items.length ? [] : [hello()]), after: () => (quiet ? [workingEl()] : []) })) words?.drew(newestLine(items));
   if (!again) return;
   drawn = key;
   $('im-folder').textContent = st.folder ? `폴더 ${short(st.folder)}` : '작업 폴더 고르기';
@@ -269,7 +276,7 @@ export async function irisMainSend(text: string, take: () => Picture[] = () => [
   }
   const images = take().map(({ mediaType, data }) => ({ mediaType, data }));
   items.push({ kind: 'me', text: t, images: images.length });
-  stick = true;
+  for (const fn of said) fn();
   changed();
   try {
     const s = await call<IrisState>('iris.send', { text: t, images });
@@ -346,15 +353,10 @@ export function initIrisMain(): void {
       menu.hidden = true;
     }
   });
-  const msgs = $('im-msgs');
+  const own = (words = follow($('im-msgs')));
+  onIrisSaid(() => own.end());
   // After the menu's keys above: an Enter that picked a command sends nothing.
-  const send = talkBox({ win: $('iris-main'), input, plus: $('im-plus'), thumbs: $('im-att'), msgs }, irisBusy, irisMainSend);
-  const atEnd = (): void => {
-    stick = msgs.scrollTop + msgs.clientHeight >= msgs.scrollHeight - 30;
-  };
-  msgs.addEventListener('scroll', atEnd);
-  // A fold opened to read is where the person is, though nothing scrolled (toggle does not bubble).
-  msgs.addEventListener('toggle', atEnd, true);
+  const send = talkBox({ win: $('iris-main'), input, plus: $('im-plus'), thumbs: $('im-att') }, irisBusy, irisMainSend);
   $('im-slash').onclick = () => {
     if (!input.value.startsWith('/')) input.value = `/${input.value}`;
     input.focus();

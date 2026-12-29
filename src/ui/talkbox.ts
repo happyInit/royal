@@ -13,27 +13,23 @@ interface Parts {
   win: HTMLElement;
   input: HTMLInputElement | HTMLTextAreaElement;
   plus: HTMLElement;
-  // Where its pictures show, and the conversation over the box.
+  // Where its pictures show.
   thumbs: HTMLElement;
-  msgs: HTMLElement;
 }
 
 // `say` sends the words, and takes the pictures off the box as the message
 // goes: one that does not go (no folder picked, an unknown command) leaves
 // them there. Gives back what a send button presses.
-export function talkBox({ win, input, plus, thumbs, msgs }: Parts, busy: () => boolean, say: (text: string, take: () => Picture[]) => void): () => void {
+export function talkBox({ win, input, plus, thumbs }: Parts, busy: () => boolean, say: (text: string, take: () => Picture[]) => void): () => void {
   const pics: Picture[] = [];
 
   const draw = (): void => {
-    // The box grows into the conversation, whose end stays in view.
-    const atEnd = msgs.scrollHeight - msgs.scrollTop - msgs.clientHeight < 40;
     const remove = (i: number): void => {
       pics.splice(i, 1);
       draw();
       input.focus();
     };
     thumbs.replaceChildren(...(pics.length ? [thumbsEl(pics, remove)] : []));
-    if (atEnd) msgs.scrollTop = msgs.scrollHeight;
   };
 
   // The caret goes to the box with a picture put on or taken off: left on the
@@ -56,8 +52,6 @@ export function talkBox({ win, input, plus, thumbs, msgs }: Parts, busy: () => b
       draw();
       return gone;
     });
-    // What was said is in view, also from further up the conversation.
-    msgs.scrollTop = msgs.scrollHeight;
   };
 
   const box: HTMLElement = input;

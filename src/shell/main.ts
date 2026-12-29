@@ -829,25 +829,32 @@ function createWindow(): void {
               box.scrollTop = box.scrollHeight;
               return true;
             })()`);
-            await wait(200);
-            await run(`(() => {
-              const box = document.querySelector('${box}');
-              const f = [...box.querySelectorAll('details')].at(-1);
-              const long = document.createElement('div');
-              long.style.height = '300px';
-              f.append(long);
-              f.open = true;
-              // (The briefing on top says the time, and that goes on.)
-              const w = (window.__pieces = { at: [...box.children].filter((n) => !n.classList.contains('imwork') && !n.classList.contains('bf')), fold: f, top: f.getBoundingClientRect().top, draws: 0, cards: 0 });
-              w.seen = new MutationObserver((l) => {
-                for (const m of l) for (const n of m.addedNodes) {
-                  if (n.classList?.contains('live')) w.draws++;
-                  if (n.classList?.contains('pane')) w.cards++;
-                }
-              });
-              w.seen.observe(document.body, { childList: true, subtree: true });
-              return true;
-            })()`);
+            await wait(100);
+            // (The page is at work as the fold is opened, so a timer due meanwhile comes before the fold's toggle event.)
+            await run(`new Promise((done) => {
+              const open = () => {
+                const box = document.querySelector('${box}');
+                const f = [...box.querySelectorAll('details')].at(-1);
+                const long = document.createElement('div');
+                long.style.height = '300px';
+                f.append(long);
+                f.open = true;
+                // (The briefing on top says the time, and that goes on.)
+                const w = (window.__pieces = { at: [...box.children].filter((n) => !n.classList.contains('imwork') && !n.classList.contains('bf')), fold: f, top: f.getBoundingClientRect().top, draws: 0, cards: 0 });
+                w.seen = new MutationObserver((l) => {
+                  for (const m of l) for (const n of m.addedNodes) {
+                    if (n.classList?.contains('live')) w.draws++;
+                    if (n.classList?.contains('pane')) w.cards++;
+                  }
+                });
+                w.seen.observe(document.body, { childList: true, subtree: true });
+                done(true);
+              };
+              const c = new MessageChannel();
+              c.port1.onmessage = open;
+              c.port2.postMessage(0);
+              for (const t = performance.now(); performance.now() - t < 200; );
+            })`);
             await wait(200);
             await send();
             const came = await until(end, 15_000);
@@ -855,6 +862,54 @@ function createWindow(): void {
             return { came, ...w };
           };
           const calm = (r: Calm): boolean => r.came && r.kept && r.fold && r.still && r.draws >= 5 && r.draws < 200 && r.cards * 2 < r.draws;
+          // The newest stays in view (follow.ts; 12-29 user: "챗봇쪽에 대화 내용이 늘 맨 상단으로
+          // 가있어서 불편함"), in both of Iris's windows and in a board's 기록: as the person
+          // sends and as the reply comes. It lets go the moment they move up, however
+          // little, a button tells what came meanwhile, and a press on it goes back. A box
+          // made lower (a picture put on under it, a question of hers) keeps its end too.
+          interface Along {
+            sent: boolean;
+            stays: boolean;
+            told: boolean;
+            back: boolean;
+            along: boolean;
+            sized: boolean;
+          }
+          const goesAlong = async (box: string, send: (text: string) => Promise<unknown>, idle: string, name = ''): Promise<Along> => {
+            const B = `document.querySelector('${box}')`;
+            const below = `(${B}.scrollHeight - ${B}.clientHeight - ${B}.scrollTop)`;
+            const button = `${B}.nextElementSibling.querySelector('.tonew')`;
+            // The last reply is written to its n-th piece, and the one under way has come to it.
+            const said = (n: number): string => `/\\D${n}번째 조각입니다\\.?\\s*$/.test([...${B}.children].filter((l) => /번째 조각입니다/.test(l.textContent)).at(-1)?.textContent ?? '')`;
+            const comes = (n: number): string => `/\\D${n}번째 조각입니다/.test(${B}.querySelector('.live')?.textContent ?? '')`;
+            await run(`(${B}.scrollTop = 0, true)`);
+            await wait(100);
+            await send('PIECES 60');
+            const sent = await until(`${said(60)} && ${idle} && ${below} < 2`, 15_000);
+            await send('PIECES 700');
+            const going = await until(comes(20), 10_000);
+            const [x = 0, y = 0] = JSON.parse(String(await run(`(() => { const r = ${B}.getBoundingClientRect(); return JSON.stringify([Math.round(r.left + r.width / 2), Math.round(r.top + r.height / 2)]); })()`))) as number[];
+            for (let i = 0; i < 6; i++) {
+              win?.webContents.sendInputEvent({ type: 'mouseWheel', x, y, deltaX: 0, deltaY: 6, canScroll: true });
+              await wait(60);
+            }
+            await wait(300);
+            const at = Number(await run(`${B}.scrollTop`));
+            const told = await until(`!${button}.hidden`, 3_000);
+            if (name) await shot(name);
+            await wait(200);
+            const stays = Math.abs(Number(await run(`${B}.scrollTop`)) - at) < 2 && Number(await run(below)) > 30;
+            await run(`(${button}.click(), true)`);
+            const back = await until(`${below} < 2 && ${button}.hidden`, 1_000);
+            const along = await until(`${said(700)} && ${idle} && ${below} < 2 && ${button}.hidden`, 15_000);
+            await run(`(${B}.style.maxHeight = '120px', true)`);
+            const sized = await until(`${B}.clientHeight <= 120 && ${below} < 2`, 1_000);
+            await run(`(${B}.style.maxHeight = '', true)`);
+            return { sent: sent && going, stays, told, back, along, sized };
+          };
+          const all = (r: object): boolean => Object.values(r).every((v) => v === true);
+          const sayIn = (input: string) => (text: string): Promise<unknown> =>
+            run(`(() => { const i = document.querySelector('${input}'); i.focus(); i.value = ${JSON.stringify(text)}; i.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })); return true; })()`);
           let nowSaid = '';
           const inLog = await pieces(
             '#bd-term .tb',
@@ -870,16 +925,42 @@ function createWindow(): void {
           );
           const nowWhole = /조각 시험입니다/.test(nowSaid) && /\D1번째 조각입니다/.test(nowSaid) && /\D\d\d번째 조각입니다/.test(nowSaid);
           console.log(`smoke: while a reply of 400 pieces comes, the lines of 기록 stay, a fold opened to read stays where it is, and neither the line being written nor the card is drawn once a piece=${calm(inLog)} (${JSON.stringify(inLog)}), and news of the board in the middle cuts nothing off the words so far=${nowWhole} (${nowSaid.length})`);
+          // (What the person says there is said on the card, so it starts from the end.)
+          const logAlong = await goesAlong(
+            '#bd-term .tb',
+            async (text) => {
+              await run(`(document.querySelector('#bd-term .tb').scrollTop = 1e9, true)`);
+              await wait(100);
+              await core.call('boards.raise', { id: 2, text });
+            },
+            `!!document.querySelector('${P(2)} .foot [data-act="call"]')`,
+          );
           await click(`${P(2)} [data-act="log"]`);
           await click('#newhand');
           await until(`!document.getElementById('iris-main').hidden`, 5_000);
           const inWindow = await pieces('#im-msgs', () => core.call('iris.send', { text: 'PIECES 400' }), `/400번째 조각입니다/.test(document.getElementById('im-msgs').textContent) && document.getElementById('im-send').textContent.includes('보내기')`);
+          const windowAlong = await goesAlong('#im-msgs', sayIn('#im-in'), `document.getElementById('im-send').textContent.includes('보내기')`);
           await click('#im-close');
           await click('#fab');
           await until(`!document.getElementById('chatw').hidden`, 5_000);
           const inChatbot = await pieces('#msgs', () => core.call('iris.send', { text: 'PIECES 401' }), `/401번째 조각입니다/.test(document.getElementById('msgs').textContent) && document.getElementById('cw-stop').hidden`);
+          const chatAlong = await goesAlong('#msgs', sayIn('#irisin'), `document.getElementById('cw-stop').hidden`, 'iris-7-new-words');
+          // The chatbot opens at the newest, left open at its top or not: only 펼치기 goes up to the briefing.
+          const chatEnd = `(() => { const m = document.getElementById('msgs'); return m.scrollHeight - m.clientHeight - m.scrollTop < 2; })()`;
+          const briefSays = (word: string): string => `document.getElementById('cw-brief').textContent.includes('${word}')`;
+          await click('#cw-brief');
+          const unfolds = await until(`document.getElementById('msgs').scrollTop === 0 && ${briefSays('접기')}`, 2_000);
+          await click('#cw-brief');
+          const folds = await until(`${chatEnd} && ${briefSays('펼치기')}`, 2_000);
+          await click('#cw-brief');
+          await click('#cw-close');
+          await wait(100);
+          await click('#fab');
+          await wait(300);
+          const opens = (await run(`${chatEnd} && ${briefSays('펼치기')}`)) === true;
           await click('#cw-close');
           console.log(`smoke: so do the lines of Iris's window=${calm(inWindow)} (${JSON.stringify(inWindow)}), and of the chatbot=${calm(inChatbot)} (${JSON.stringify(inChatbot)})`);
+          console.log(`smoke: the newest stays in view in the chatbot=${all(chatAlong)}, in Iris's window=${all(windowAlong)} and in 기록=${all(logAlong)}, let go as the person moves up however little; the chatbot opens at it, and only 펼치기 goes up to the briefing=${unfolds && folds && opens}: ${JSON.stringify([chatAlong, windowAlong, logAlong, { unfolds, folds, opens }])}`);
           // K-84: a shell to type commands in. 터미널 on the top line, then ＋ 셸: the
           // person's login shell in the work folder, with nothing of the app's own
           // environment (this check runs inside an agent session, so CLAUDECODE is

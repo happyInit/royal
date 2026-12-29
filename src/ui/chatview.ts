@@ -341,6 +341,14 @@ export function putLines(box: Element, items: Item[], o: { again?: boolean; befo
   return true;
 }
 
+// Tells what a conversation says last apart from before: a line more, or more of the last one.
+export function newestLine(items: Item[]): string {
+  const last = items[items.length - 1];
+  const text = last && 'text' in last ? last.text : '';
+  // (Which one: the news of two boards can be in the same words.)
+  return JSON.stringify([items.length, last?.kind, last && 'id' in last ? last.id : 0, text.length, text.slice(-40)]);
+}
+
 // While a reply is under way and nothing shows it (the agent thinks before its
 // next step): '생각 중' and the seconds since the last thing came, so a long
 // think does not look like a stop. A running tool and live text show themselves.

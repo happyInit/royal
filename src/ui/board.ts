@@ -11,11 +11,12 @@ import type { Board, BoardView } from '../core/boards/boards';
 import type { Cleaned } from '../core/boards/clean-said';
 import type { ChatEvent } from '../core/types';
 import { call, onEvent } from './bridge';
-import { applyEvent, askEl, copyText, type Item, itemsFromLog, markdown, PICTURE_TYPES, type Picture, putLines, readPictures, thumbsEl, workingEl } from './chatview';
+import { applyEvent, askEl, copyText, type Item, itemsFromLog, markdown, newestLine, PICTURE_TYPES, type Picture, putLines, readPictures, thumbsEl, workingEl } from './chatview';
 import { withoutBlock } from '../core/boards/block';
 import { aboutBy, calledBy, nameWhyOf } from '../core/boards/names';
 import { channelLabel } from '../core/slackwords';
 import { $, clock, el, errText, load, patchRows, place, save, timeEl } from './dom';
+import { type Follow, follow } from './follow';
 import { icon, named } from './icons';
 import { closeSide, leaveSide, openSide, setBoards, sideAt, sideCard, sideChosen, sideCount, sideLines, sideOpen, sideOpens, sidesKey, sidesMarked, sidesOf, toOldest } from './sides';
 import { modelWindow, openPicker, pickLabel } from './pickmodel';
@@ -1997,7 +1998,7 @@ export function cardKey(key: string): boolean {
 // The 기록 panel: what the chosen board's session did, its tools included. It
 // follows the end only when it was at the end (reading further up stays put).
 let termHead = '';
-let termEnd = true;
+let termWords: Follow | null = null;
 function renderTerm(): void {
   const t = $('bd-term');
   const o = termId !== null ? open.get(termId) : undefined;
@@ -2013,16 +2014,9 @@ function renderTerm(): void {
   const fresh = !body;
   if (!body) {
     body = el('div', 'tb');
-    const b = body;
-    const atEnd = (): void => {
-      termEnd = b.scrollTop + b.clientHeight >= b.scrollHeight - 30;
-    };
-    b.addEventListener('scroll', atEnd);
-    // A fold opened to read is where the person is, though nothing scrolled (toggle does not bubble).
-    b.addEventListener('toggle', atEnd, true);
-    termEnd = true;
     t.dataset.id = String(termId);
     t.replaceChildren(el('div', 'th'), body);
+    termWords = follow(body);
   }
   if (fresh || head !== termHead) {
     termHead = head;
@@ -2035,7 +2029,7 @@ function renderTerm(): void {
     t.querySelector('.th')!.replaceChildren(el('span', undefined, head), close);
   }
   const none = (): HTMLElement[] => (o.items.length ? [] : [el('div', 'muted', '이 앱을 켠 뒤로 이 판 세션이 한 일이 아직 없습니다.')]);
-  if (putLines(body, o.items, { again: fresh, before: none }) && termEnd) body.scrollTop = body.scrollHeight;
+  if (putLines(body, o.items, { again: fresh, before: none })) termWords?.drew(newestLine(o.items));
 }
 
 export function renderBoards(): void {

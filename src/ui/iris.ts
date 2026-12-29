@@ -10,10 +10,11 @@
 // else of hers was on the screen, and as the app starts, the side tasks that
 // still wait for the person's answer.
 import { briefEl, loadNews } from './brief';
-import { askEl, type Item, putLines, workingEl } from './chatview';
+import { askEl, type Item, newestLine, putLines, workingEl } from './chatview';
 import { $, avatar, el, hm, load, onDrag, save } from './dom';
+import { type Follow, follow } from './follow';
 import { icon } from './icons';
-import { irisAnswer, irisAsks, irisBusy, irisItems, irisMainSend, irisMainShown, irisMainStop, onIrisNews } from './irismain';
+import { irisAnswer, irisAsks, irisBusy, irisItems, irisMainSend, irisMainShown, irisMainStop, onIrisNews, onIrisSaid } from './irismain';
 import { talkBox } from './talkbox';
 
 type Mode = 'small' | 'big' | 'full';
@@ -39,7 +40,10 @@ let mode: Mode = 'small';
 let unread = 0;
 let briefOpen = false;
 let drawn = '';
-let shown = 0;
+// Its newest line stays in view (initWindow).
+let words: Follow;
+// The last question she has asked: one that is answered and gone is no news.
+let lastAsk = 0;
 // What goes above the lines (the briefing, Iris's own lines) and below them
 // (her questions), each kept with what it was drawn from: a reply moves none of it.
 let above = { of: '', nodes: [] as HTMLElement[] };
@@ -143,12 +147,18 @@ function lineEl(l: Line): HTMLElement {
   return d;
 }
 
-function toggleBrief(): void {
-  briefOpen = !briefOpen;
+function foldBrief(on: boolean): void {
+  briefOpen = !on;
   $('cw-brief').textContent = briefOpen ? '브리핑 접기' : '오늘 브리핑 펼치기';
+}
+
+// It is at the top: there as it unfolds, and only then. Folded again, back to the newest.
+function toggleBrief(): void {
+  foldBrief(briefOpen);
   drawn = '';
   renderChat();
-  if (briefOpen) $('msgs').scrollTop = 0;
+  if (briefOpen) words.top();
+  else words.end();
 }
 
 export function renderChat(): void {
@@ -167,15 +177,6 @@ export function renderChat(): void {
   const key = JSON.stringify([head, ids, working]);
   const again = key !== drawn;
   const box = $('msgs');
-  const count = lines.length + items.length + asks.length;
-  // Where the person is, looked at only when something is drawn (asking the page for it lays it out).
-  let follow = false;
-  let top = 0;
-  const before = (): HTMLElement[] => {
-    top = box.scrollTop;
-    follow = count > shown && box.scrollHeight - top - box.clientHeight < 40;
-    return above.nodes;
-  };
   // The seconds of a think go on across a redraw.
   const since = box.querySelector<HTMLElement>('.imwork')?.dataset.since;
   const after = (): HTMLElement[] => {
@@ -184,11 +185,10 @@ export function renderChat(): void {
     if (since) w.dataset.since = since;
     return [...asked.nodes, w];
   };
-  if (!putLines(box, items, { again, before, after })) return;
+  if (!putLines(box, items, { again, before: () => above.nodes, after })) return;
   drawn = key;
-  if (follow) box.scrollTop = box.scrollHeight;
-  else if (again) box.scrollTop = top;
-  shown = count;
+  lastAsk = Math.max(lastAsk, ...asks.map((a) => a.id));
+  words.drew(newestLine(items) + lastAsk);
 }
 
 export function refreshBrief(): void {
@@ -207,12 +207,11 @@ export function setOpen(on: boolean): void {
     renderBadge();
     void loadNews();
     drawn = '';
-  }
+  } else foldBrief(true);
   apply();
   if (!open) return;
   renderChat();
-  const box = $('msgs');
-  box.scrollTop = briefOpen ? 0 : box.scrollHeight;
+  words.end();
   setTimeout(() => $<HTMLInputElement>('irisin').focus(), 0);
 }
 
@@ -339,7 +338,9 @@ function initWindow(): void {
       },
     });
   }
-  talkBox({ win: w, input: $<HTMLInputElement>('irisin'), plus: $('cw-plus'), thumbs: $('cw-att'), msgs: $('msgs') }, irisBusy, irisMainSend);
+  words = follow($('msgs'));
+  onIrisSaid(() => words.end());
+  talkBox({ win: w, input: $<HTMLInputElement>('irisin'), plus: $('cw-plus'), thumbs: $('cw-att') }, irisBusy, irisMainSend);
   $('cw-brief').onclick = toggleBrief;
   // ■ before the word (J-94), as on the cards and in the Iris window.
   $('cw-stop').replaceChildren(icon('stop'), '멈춤');
