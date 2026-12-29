@@ -90,7 +90,9 @@ export async function refreshPlugin(id: string, detect: boolean): Promise<Plugin
   changed();
   try {
     if (detect || !v.detection) v.detection = await call<Detection>('agent.detect', { plugin: id });
-    v.auth = v.attached ? await call<AuthStatus>('agent.authStatus', { plugin: id }) : undefined;
+    const auth = v.attached ? await call<AuthStatus>('agent.authStatus', { plugin: id }) : undefined;
+    // No answer this time says nothing new: what it said last stands (the boards show only while it is signed in).
+    if (auth?.state !== 'unknown' || v.auth?.state !== 'loggedIn') v.auth = auth;
     v.error = undefined;
   } catch (e) {
     v.error = errText(e);

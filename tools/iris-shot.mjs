@@ -43,6 +43,22 @@ writeFileSync(
 case "$1" in
   whoami) [ -f '${signed}/'"$2" ]; said=$?; sleep 0.6; exit $said ;;
   login) echo "signing $2 in"; [ "$2" = beta ] && sleep 0.5; sleep 0.5; touch '${signed}/'"$2" ;;
+  slow) echo "waiting for the browser for $2"; sleep 4; touch '${signed}/'"$2" ;;
+  slower) echo "waiting longer for the browser for $2"; sleep 6; touch '${signed}/'"$2" ;;
+  refused) echo "the page said no to $2"; exit 1 ;;
+  refused-late) sleep 2; echo "the page said no to $2 in the end"; exit 1 ;;
+esac
+`,
+  { mode: 0o755 },
+);
+// A program that serves a tool and has commands of its own (J-166): Royal finds them in its help.
+writeFileSync(
+  join(bin, 'acme'),
+  `#!/bin/bash
+case "$1" in
+  --help) printf 'Usage: acme <command>\\n\\n  login    Sign in\\n  whoami   Who is signed in\\n  mcp      Serve\\n' ;;
+  whoami) [ -f '${signed}/acme' ] ;;
+  login) echo "acme opens its page"; sleep 1; touch '${signed}/acme' ;;
 esac
 `,
   { mode: 0o755 },

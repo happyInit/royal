@@ -23,6 +23,8 @@ export interface BriefLogin {
   // How long it stays signed in, or what is wrong.
   left: string;
   login?: () => void;
+  // Its sign-in is under way: to look at it (signin.ts).
+  look?: () => void;
 }
 
 type Start = 'start' | 'last';
@@ -157,12 +159,19 @@ export function briefEl(where: 'modal' | 'side', unfolded: boolean, toggle?: () 
   const lg = section(`lg${out.length ? ' badl' : ''}`, '1. 로그인', el('b', out.length ? 'bad' : 'ok', out.length ? `${out.length}개 끊김` : '모두 살아 있음'));
   for (const l of out) {
     const r = el('div', 'lrow');
-    r.append(el('b', undefined, l.name), el('span', 'bad', l.left));
+    r.append(el('b', undefined, l.name), l.look ? el('span', 'wait', '진행 중') : el('span', 'bad', l.left));
+    const acts = el('span', 'la');
+    if (l.look) {
+      const see = el('button', 'x', '보기');
+      see.onclick = l.look;
+      acts.append(see);
+    }
     if (l.login) {
-      const b = el('button', 'sb', '로그인');
+      const b = el('button', 'sb', l.look ? '다시' : '로그인');
       b.onclick = l.login;
-      r.append(b);
-    } else r.append(el('span'));
+      acts.append(b);
+    }
+    r.append(acts);
     lg.append(r);
   }
   const alive = all.filter((l) => l.state === 'ok');

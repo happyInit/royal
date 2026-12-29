@@ -392,6 +392,8 @@ export class Boards {
     private readonly handTo: (h: Handoff) => void = () => undefined,
     // A call to a tool the person chose ended in an error: it may be signed out (J-148).
     private readonly toolFailed: (server: string) => void = () => undefined,
+    // What a board's conversation says of its tools as it starts, in this folder (J-166).
+    private readonly toolsSeen: (folder: string, tools: FoundTool[]) => void = () => undefined,
   ) {
     // A board that was working when the app closed waits for the person: the
     // stage stays as it was, and the next button goes on with the same conversation.
@@ -1212,13 +1214,6 @@ export class Boards {
     this.stand(id, reportedStep(s, this.lastReport(id)!.id, h, late, word.kind !== 'raise'), this.row(id).stage as Stage | null);
   }
 
-  // What the board conversations last reported about their MCP servers (the login list).
-  seenTools(): FoundTool[] | null {
-    let seen: FoundTool[] | null = null;
-    for (const c of this.chats.values()) seen = c.seenTools() ?? seen;
-    return seen;
-  }
-
   // A Raise: the person's own words, and the pictures they put with them, sent to the board's conversation.
   async raise(id: number, text: string, images: { mediaType: string; data: string }[] = []): Promise<Board> {
     const t = text.trim();
@@ -1627,6 +1622,7 @@ export class Boards {
       finish: (size) => this.finish(id, size),
       settled: () => this.afterReport(id),
       failed: this.toolFailed,
+      saw: this.toolsSeen,
       read: (tokens) => this.tally.read(id, tokens),
       tools: {
         // The map's tools, each question kept as one line of the board's record

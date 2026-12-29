@@ -1,10 +1,12 @@
 // Registering an agent: one button per agent on the first screen (and in the
 // login list). Pressing it registers the agent and does what is missing, each
 // step in a terminal the user can watch: the maker's official installer when
-// the agent is not on this computer, then the agent's own sign-in. If a step
+// the agent is not on this computer, then the agent's own sign-in (behind, as
+// its page opens in the browser: signin.ts). If a step
 // does not finish, a new registration is undone and the button stays.
 import { $, el, errText, patch } from './dom';
 import { changed, isUsable, plugins, refreshPlugin, setRegistered, type PluginView } from './state';
+import { signIn } from './signin';
 import { openTab } from './terminals';
 import { toast } from './toasts';
 
@@ -55,9 +57,10 @@ export async function connect(id: string): Promise<void> {
     }
     if (v.auth?.state !== 'loggedIn') {
       note(id, '로그인 중입니다. 열린 브라우저에서 로그인을 마치세요.', 'wait');
-      await openTab('login', id, `${name} 로그인`, home);
-      v = await refreshPlugin(id, false);
-      if (v?.auth?.state !== 'loggedIn') {
+      const signedIn = async (): Promise<boolean> => (v = await refreshPlugin(id, false))?.auth?.state === 'loggedIn';
+      const worked = await signIn(`agent:${id}`, { kind: 'login', plugin: id, title: `${name} 로그인`, cwd: home, worked: signedIn });
+      // (Closed before it ended, it may have signed in all the same.)
+      if (!worked && !(await signedIn())) {
         await stop('로그인이 끝나지 않았습니다. 다시 누르세요.');
         return;
       }

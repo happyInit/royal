@@ -1,6 +1,7 @@
 // A tool's own two commands (J-148, 12-28): a small window its row in the login
 // list opens. One tells by its exit code whether the tool is signed in, the
-// other signs it in; the person writes both, and they stay on this computer
+// other signs it in. Royal finds them where it can (J-166); here the person
+// sees them, writes their own, or has none used. They stay on this computer
 // (toolsignins.ts). Saving asks the first at once and says here what it said.
 import type { LoginRow } from '../core/types';
 import { call } from './bridge';
@@ -24,7 +25,24 @@ function say(): void {
   const e = document.getElementById('tl-state');
   if (!e || !shown) return;
   e.className = LOGIN_LOOK[shown.state].cls;
-  e.textContent = `${LOGIN_LOOK[shown.state].text}${shown.note ? ` · ${shown.note}` : ''}`;
+  e.textContent = `${shown.says ?? LOGIN_LOOK[shown.state].text}${shown.note ? ` · ${shown.note}` : ''}`;
+}
+
+// Whose the commands are, and a way back to those Royal found.
+function whose(c: Commands | undefined, check: HTMLInputElement, login: HTMLInputElement): void {
+  const line = document.getElementById('tl-whose');
+  if (!line) return;
+  const found = c?.found;
+  line.hidden = !found;
+  if (!found) return;
+  if (c.by === 'royal') return void line.replaceChildren('Royal이 이 도구의 프로그램에서 찾은 명령입니다. 둘 다 비워 저장하면 쓰지 않습니다.');
+  const take = el('button', 'x', '이것으로');
+  take.id = 'tl-take';
+  take.onclick = () => {
+    check.value = found.check;
+    login.value = found.login;
+  };
+  line.replaceChildren(`Royal이 찾은 명령: ${found.check} · ${found.login} `, take);
 }
 
 export const toolLoginOpen = (): boolean => !$('tool-scrim').hidden;
@@ -47,9 +65,11 @@ export async function openToolLogin(row: LoginRow): Promise<void> {
   const check = textInput('tl-check', 'text', '예: mytool whoami (끝 코드 0 = 로그인됨)', now?.check);
   check.title = '로그인됐는지 알려 주는 명령. 작업 폴더에서 돌려 끝 코드만 읽습니다(찍는 글은 읽지 않음)';
   const login = textInput('tl-login', 'text', '예: mytool login', now?.login);
-  login.title = '로그인을 누르면 터미널 탭에서 도는 명령. 작업 폴더에서 돕니다';
+  login.title = '로그인을 누르면 뒤에서 도는 명령. 작업 폴더에서 돌고, 되지 않으면 그 터미널 탭이 올라옵니다';
   for (const i of [check, login]) i.classList.add('mono');
 
+  const from = el('div', 'sknote');
+  from.id = 'tl-whose';
   const note = el('div', 'sknote');
   note.id = 'tl-note';
   const save = el('button', 'sb pri', '저장');
@@ -61,7 +81,10 @@ export async function openToolLogin(row: LoginRow): Promise<void> {
     note.textContent = '';
     try {
       const r = await keep(row.name, { check: check.value, login: login.value });
-      if (r && shown?.id === r.id) shown = r;
+      if (r && shown?.id === r.id) {
+        shown = r;
+        whose(r.commands, check, login);
+      }
     } catch (e) {
       note.textContent = errText(e);
     }
@@ -80,8 +103,9 @@ export async function openToolLogin(row: LoginRow): Promise<void> {
   const btns = el('div', 'rowb');
   btns.append(close, save);
 
-  $('tool-modal').replaceChildren(head, labelled('확인 명령', check), labelled('로그인 명령', login), note, btns);
+  $('tool-modal').replaceChildren(head, labelled('확인 명령', check), labelled('로그인 명령', login), from, note, btns);
   say();
+  whose(now, check, login);
   $('tool-scrim').hidden = false;
   check.focus();
 }

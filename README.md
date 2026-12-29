@@ -93,6 +93,12 @@ tools/install-local.sh
 node dist/core/clean.js ~/.royal/boards/b1 --dry
 ```
 
+### 로그인
+
+Royal은 로그인 상태를 스스로 봅니다. 앱을 켤 때, 하루 인사가 뜰 때, 판이 열릴 때(1분에 한 번까지이고 판은 기다리지 않습니다), 판이 부른 도구가 실패했을 때입니다. 풀린 것은 맨 위 로그인 단추에 숫자로 보이고, '모두 로그인'을 한 번 누르면 스스로 로그인하는 것은 모두 뒤에서 돕니다. 앞에 뜨는 것은 브라우저의 승인 화면뿐입니다. 되지 않거나 2분이 지나도 끝나지 않으면 그 터미널 탭이 올라옵니다. GitHub는 복사할 코드를 보여 주므로 처음부터 탭이 보입니다.
+
+이 컴퓨터의 프로그램으로 뜨는 MCP 도구는 로그인이 풀려도 연결된 것처럼 보입니다. 그래서 Royal은 에이전트가 이미 띄우는 그 프로그램에 `--help`를 한 번 물어, `login`과 `whoami`가 둘 다 있으면 그 둘로 확인하고 로그인합니다. 스스로 돌리는 것은 확인뿐이고(끝 코드만 읽고 찍는 글은 버립니다), 로그인은 누를 때만 돕니다. 도구 줄의 '설정'에서 명령을 바꾸거나, 둘 다 비워 저장해 쓰지 않을 수 있습니다. 명령이 없는 도구는 마지막 판이 본 상태와 그때를 보여 줍니다.
+
 ### 슬랙에서 Iris 부르기(선택)
 
 슬랙 글타래에 `@iris`를 달면 Royal이 그 글타래를 읽어 Iris에게 넘기고, Iris가 판을 엽니다. 태그와 함께 쓴 문장이 요청이고, 글타래의 나머지는 남이 쓴 자료로 표시해 넘깁니다. 슬랙에는 아무것도 쓰지 않습니다.
@@ -215,16 +221,20 @@ Scripts, results and repositories with work not pushed stay where they are, and 
 node dist/core/clean.js ~/.royal/boards/b1 --dry
 ```
 
-#### Tools that sign in with their own command (optional)
+#### Signing in
 
-The login list shows each MCP tool you chose as the agent reports it. A tool started as a local program can look connected while it is signed out, because it signs in with its own command, not through MCP. Press 설정 beside such a tool and give it its commands:
+Royal looks at the sign-ins by itself: when it starts, when the day's greeting comes, when a board opens (at most once a minute, and the board does not wait for it), and when a board's call to a tool fails. What is signed out counts on the Login button. 모두 로그인 signs in with one press, behind, all that has a sign-in of its own: only the browser's page to approve comes up. (A tool that only the agent's own MCP menu signs in has its button on its row.) A sign-in that does not work, or has not ended in two minutes, brings up its terminal tab. GitHub's is up from the start, since it gives a code to copy.
 
-- 확인 명령 (check): exits with 0 when the tool is signed in, for example `mytool whoami`. The list then says whether it is, and a tool that is signed out counts on the Login button.
-- 로그인 명령 (sign in): opens in a terminal tab, for example `mytool login`. With both commands, 모두 로그인 signs the tool in with the others. With this one alone Royal cannot tell whether the tool is signed in, so its 로그인 button is always there.
+The list has each MCP tool you chose. A tool started as a local program can look connected while it is signed out, because it signs in with its own command, not through MCP. Royal asks that program, the one your agent already starts for the tool, for its `--help` once, and again when it was updated. When the help lists both `login` and `whoami`, Royal tells by `whoami` whether the tool is signed in, and signs it in with `login`. By itself it runs only the check, reads its exit code and drops what it prints; the sign-in runs when you press for it. Both show on the tool's row. A new installation finds them once a board has started the tool.
 
-The check runs in your work folder when you save it, when Royal starts, when the day's greeting comes, when you open the list (within a minute, only for a tool that was signed out) or press 다시 확인, after a sign-in, and when a board's call to the tool fails; never on a timer. Royal reads its exit code and drops what it prints. The commands stay in the app's data on this computer, and one with a key or a token written in it is refused.
+Press 설정 beside a tool to see its commands, to write your own, or to have none used (save both empty). Yours come first. Do so for a tool whose `whoami` does not tell by its exit code, or whose server is given its key in the agent's settings and needs no sign-in.
 
-A check that also fails when the network or the tool's server is down shows the tool as signed out then. To tell the two apart, let it look for the tool's own words: `! mytool whoami 2>&1 | grep -q 'not signed in'`.
+- 확인 명령 (check): exits with 0 when the tool is signed in, for example `mytool whoami`.
+- 로그인 명령 (sign in): for example `mytool login`. With this one alone Royal cannot tell whether the tool is signed in, so its 로그인 button is always there.
+
+They stay in the app's data on this computer, and one with a key or a token written in it is refused. The check also runs when you save it, when you open the list (within a minute, only for a tool that was signed out) or press 다시 확인, and after a sign-in; never on a timer. A check that fails as well when the network or the tool's server is down shows the tool as signed out then. To tell the two apart, let it look for the tool's own words: `! mytool whoami 2>&1 | grep -q 'not signed in'`.
+
+A tool with no such commands, such as one reached over HTTP, is shown as the last board's conversation found it, with when: signed in, signed out, or 연결 안 됨 (not connected), which does not count on the button, since a network that was down for a moment looks the same. Royal does not start such a tool to ask: some have the computer ask for your password each time they start.
 
 #### Calling Iris from Slack (optional)
 

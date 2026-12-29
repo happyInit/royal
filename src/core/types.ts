@@ -52,6 +52,9 @@ export interface RoyalTools {
 export interface FoundTool {
   name: string;
   state: 'ok' | 'auth' | 'failed' | 'pending' | 'off' | 'unknown';
+  // The program that serves it, when it is one started on this computer, as the
+  // agent has it (a name or a path). Nothing else of its settings is read.
+  program?: string;
 }
 
 // The two kinds of work the model window sets. Royal sorts its own work into
@@ -390,14 +393,26 @@ export interface LoginRow {
   group: 'github' | 'aws' | 'mcp';
   name: string;
   state: 'ok' | 'out' | 'unknown';
+  // The word for the state when it is not the usual one ('연결 안 됨').
+  says?: string;
   note?: string;
   // How to sign in again from Royal: the gh or aws tool's own sign-in, the
-  // command the person wrote for the tool, or the agent's own screen in the
-  // work folder (its MCP menu signs a tool in).
+  // tool's sign-in command, or the agent's own screen in the work folder (its
+  // MCP menu signs a tool in).
   login?: { kind: 'gh-login' | 'aws-login' | 'tool-login' | 'session'; arg: string };
-  // The person's own two commands for this tool (toolsignins.ts), empty when
-  // none; left out where there can be none.
-  commands?: { check: string; login: string };
+  // The two commands used for this tool (toolsignins.ts), empty when none;
+  // left out where there can be none.
+  commands?: ToolCommands;
+}
+
+// A tool's two commands: one that tells by its exit code whether it is signed
+// in, one that signs it in. by: whose they are; found: what Royal found in the
+// words of the tool's own program (J-166), also when the person's are used.
+export interface ToolCommands {
+  check: string;
+  login: string;
+  by?: 'person' | 'royal';
+  found?: { check: string; login: string };
 }
 
 export interface TerminalOpenParams {

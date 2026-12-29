@@ -1537,7 +1537,7 @@ function createWindow(): void {
           // counts on the top button, and 모두 로그인 signs it in with the others.
           const signed = process.env.ROYAL_SMOKE_TOOL ?? '';
           const byId = (id: string): string => `[id="${id}"]`;
-          const toolRow = (n: string): string => `(document.querySelector('${byId(`ls-mcp:${n}`)}')?.closest('.lrow')?.innerText ?? '').replace(/\\s+/g, ' ').trim()`;
+          const toolRow = (n: string): string => `(document.querySelector('${byId(`ls-mcp:${n}`)}')?.closest('.lrow')?.innerText ?? '').replace(/\\s+/g, ' ').replace(/\\b\\d\\d:\\d\\d\\b/g, 'HH:MM').trim()`;
           const loginTop = `(document.getElementById('loginbtn').textContent + (document.getElementById('loginbtn').classList.contains('lg-ok') ? ' ok' : ''))`;
           const chooseTools = async (on: boolean): Promise<void> => {
             for (const name of ['alpha', 'beta']) await core.call('ssot.choose', { kind: 'mcp', name, on });
@@ -1547,7 +1547,7 @@ function createWindow(): void {
             await click('#loginbtn');
             await until(`/설정$/.test(${toolRow('alpha')}) && /설정$/.test(${toolRow('beta')})`, 10_000);
             const asReported = String(await run(`${toolRow('alpha')} + ' | ' + ${toolRow('beta')} + ' | ' + ${loginTop}`));
-            console.log(`smoke: a tool with no command of its own stands as the board's session said, its 설정 beside it=${asReported === 'alpha 로그인됨 설정 | beta 로그인 필요 로그아웃 로그인 설정 | 로그인 1'}: ${asReported}`);
+            console.log(`smoke: a tool with no command of its own stands as the board's session said, its 설정 beside it=${asReported === 'alpha HH:MM 판에서 봄 로그인됨 설정 | beta HH:MM 판에서 봄 로그아웃 로그인 설정 | 로그인 1'}: ${asReported}`);
             const write = (check: string, login: string): Promise<unknown> =>
               run(`(() => { for (const [id, x] of ${JSON.stringify([['tl-check', check], ['tl-login', login]])}) document.getElementById(id).value = x; document.getElementById('tl-login').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); return true; })()`);
             const said = `(document.querySelector('#tool-modal .skh')?.lastChild?.textContent ?? '')`;
@@ -1573,7 +1573,7 @@ function createWindow(): void {
             await write('signer whoami beta', 'signer login beta');
             await until(`${said} === '로그아웃'`, 10_000);
             await click('#tl-close');
-            const counted = await until(`${toolRow('alpha')} === 'alpha 로그아웃 로그인 설정' && ${toolRow('beta')} === 'beta 판에서 로그인 필요 로그아웃 로그인 설정' && ${loginTop} === '로그인 2'`, 10_000);
+            const counted = await until(`${toolRow('alpha')} === 'alpha 로그아웃 로그인 설정' && ${toolRow('beta')} === 'beta HH:MM 판에서 로그인 필요 로그아웃 로그인 설정' && ${loginTop} === '로그인 2'`, 10_000);
             const fits = (await run(`(() => { const box = document.getElementById('loginlist').getBoundingClientRect(); return [...document.querySelectorAll('#loginlist .lrow button')].every((b) => { const r = b.getBoundingClientRect(); return r.right <= box.right && r.left >= box.left && r.height < 40; }); })()`)) === true;
             await shot('login-2-out');
             console.log(`smoke: a tool that is out counts on the top button, its sign-in to press beside it=${counted && fits}: ${String(await run(`${toolRow('alpha')} + ' | ' + ${toolRow('beta')} + ' | ' + ${loginTop}`))}`);
@@ -1591,24 +1591,138 @@ function createWindow(): void {
             await write('signer whoami alpha', 'signer login alpha');
             await until(`${said} === '로그아웃'`, 5_000);
             await click('#tl-close');
+            // Behind (J-166): the list stays and says each is under way, no terminal
+            // comes up, and each tab goes once its tool is in.
+            const dockDown = `document.getElementById('termp').hidden`;
+            const loginTabs = `[...document.querySelectorAll('#ttabs .ttab .t')].map((t) => t.textContent).filter((t) => / 로그인$/.test(t)).join()`;
+            if (!(await run(dockDown))) await click('#termhide');
             await click('#loginlist .lh .sb.pri');
-            const names = `[...document.querySelectorAll('#ttabs .ttab .t')].map((t) => t.textContent).filter((t) => / 로그인$/.test(t)).join()`;
-            const opened = await until(`${names} === 'alpha 로그인,beta 로그인' && ${screenText}.includes('$ signer login beta')`, 10_000);
+            const under = await until(`${toolRow('alpha')} === 'alpha 진행 중 보기 다시 설정' && ${toolRow('beta')} === 'beta HH:MM 판에서 로그인 필요 진행 중 보기 다시 설정' && ${loginTabs} === 'alpha 로그인,beta 로그인' && ${dockDown}`, 5_000);
             await shot('login-3-all');
-            const allIn = await until(`${loginTop} === '로그인 ok'`, 15_000);
+            const inNow = await until(`${loginTop} === '로그인 ok' && ${toolRow('alpha')} === 'alpha 로그인됨 설정' && ${toolRow('beta')} === 'beta HH:MM 판에서 로그인 필요 로그인됨 설정'`, 15_000);
+            const goneTabs = await until(`${loginTabs} === '' && ${dockDown} && document.getElementById('loginlist').classList.contains('show')`, 3_000);
+            console.log(`smoke: 모두 로그인 signs every tool in behind: each row says it is under way, no terminal comes up, and each is in and its tab gone, also of two that end close together=${under && inNow && goneTabs}: ${JSON.stringify({ under, inNow, goneTabs, top: await run(loginTop) })}`);
+            // One that does not work comes up with its words, and the keys stay where the person writes.
+            const setTool = async (login: string): Promise<void> => {
+              fs.rmSync(path.join(signed, 'alpha'), { force: true });
+              await core.call('logins.setCommands', { name: 'alpha', check: 'signer whoami alpha', login });
+              await click('#loginlist .lh .sb');
+              await until(`${toolRow('alpha')} === 'alpha 로그아웃 로그인 설정' && !document.querySelector('#loginlist .lh .sb').disabled`, 10_000);
+            };
+            await setTool('signer refused alpha');
+            await click(byId('lt-mcp:alpha'));
+            await run(`(document.getElementById('hn-in').focus(), true)`);
+            const failedUp = await until(`!${dockDown} && ${screenText}.includes('the page said no to alpha') && ${screenText}.includes('끝남 · 코드 1')`, 10_000);
+            const keysStay = (await run(`document.activeElement?.id`)) === 'hn-in' && (await run(toolRow('alpha'))) === 'alpha 로그아웃 로그인 설정';
+            await shot('login-5-refused');
+            await click('#ttabs .ttab.on .x');
+            const downAgain = await until(`${dockDown} && ${loginTabs} === ''`, 3_000);
+            console.log(`smoke: a sign-in that did not work comes up with its words, and the keys stay where the person writes=${failedUp && keysStay && downAgain}: ${JSON.stringify({ failedUp, keysStay, downAgain })}`);
+            // 보기: the tab with all it said while it was out of sight; one the person looked at stays when it is over.
+            await setTool('signer slow alpha');
+            await click(byId('lt-mcp:alpha'));
+            await until(`${toolRow('alpha')} === 'alpha 진행 중 보기 다시 설정'`, 5_000);
+            await wait(500);
+            await click(byId('lv-mcp:alpha'));
+            const looked = await until(`!${dockDown} && ${screenText}.includes('waiting for the browser for alpha')`, 5_000);
+            const wide = Number(await run(`document.querySelector('#tpanes .tpane:not([hidden]) .xterm-screen')?.getBoundingClientRect().width ?? 0`)) > 300;
+            await shot('login-6-look');
+            const stays = await until(`${loginTop} === '로그인 ok' && ${loginTabs} === 'alpha 로그인' && ${screenText}.includes('끝남 · 코드 0')`, 10_000);
+            await click('#ttabs .ttab.on .x');
+            console.log(`smoke: 보기 shows a sign-in's tab with all it said so far, and one looked at stays when it is over=${looked && wide && stays}: ${JSON.stringify({ looked, wide, stays })}`);
+            // Not over in two minutes (made short here): it comes up by itself, and goes by itself once it worked.
+            await run(`(() => { const t = window.setTimeout; window.setTimeout = (f, ms, ...a) => t(f, ms === 120000 ? 900 : ms, ...a); window.royalTimeout = t; return true; })()`);
+            await setTool('signer slow alpha');
+            await click(byId('lt-mcp:alpha'));
+            await run(`(window.setTimeout = window.royalTimeout, document.getElementById('hn-in').focus(), true)`);
+            const lateDown = Boolean(await run(dockDown));
+            const lateUp = await until(`!${dockDown} && ${screenText}.includes('waiting for the browser for alpha')`, 5_000);
+            const lateKeys = (await run(`document.activeElement?.id`)) === 'hn-in';
+            const lateGone = await until(`${loginTop} === '로그인 ok' && ${dockDown} && ${loginTabs} === ''`, 10_000);
+            console.log(`smoke: a sign-in that takes long comes up by itself, the keys left alone, and goes with the terminal once it worked=${lateDown && lateUp && lateKeys && lateGone}: ${JSON.stringify({ lateDown, lateUp, lateKeys, lateGone })}`);
+            // Two that take long: the terminal goes when the last of them has worked, not before.
+            fs.rmSync(path.join(signed, 'beta'), { force: true });
+            await core.call('logins.setCommands', { name: 'beta', check: 'signer whoami beta', login: 'signer slower beta' });
+            await setTool('signer slow alpha');
+            await until(`${loginTop} === '로그인 2'`, 10_000);
+            await run(`(() => { const t = window.setTimeout; window.setTimeout = (f, ms, ...a) => t(f, ms === 120000 ? 900 : ms, ...a); return true; })()`);
+            await click('#loginlist .lh .sb.pri');
+            await run(`(window.setTimeout = window.royalTimeout, true)`);
+            const bothUp = await until(`!${dockDown} && ${loginTabs} === 'alpha 로그인,beta 로그인'`, 4_000);
+            const oneLeft = await until(`${loginTabs} === 'beta 로그인' && !${dockDown} && ${screenText}.includes('waiting longer for the browser for beta')`, 8_000);
+            const noneLeft = await until(`${loginTabs} === '' && ${dockDown} && ${loginTop} === '로그인 ok'`, 8_000);
+            // Approved in the browser and its tab closed before it ended: the row is read again all the same.
+            await setTool('signer slow alpha');
+            await click(byId('lt-mcp:alpha'));
+            await until(`${toolRow('alpha')} === 'alpha 진행 중 보기 다시 설정'`, 5_000);
+            await click(byId('lv-mcp:alpha'));
+            await until(`!${dockDown}`, 3_000);
+            fs.writeFileSync(path.join(signed, 'alpha'), '');
+            await click('#ttabs .ttab.on .x');
+            const closedIn = await until(`${loginTop} === '로그인 ok' && ${toolRow('alpha')} === 'alpha 로그인됨 설정' && ${dockDown}`, 5_000);
+            console.log(`smoke: of two sign-ins that take long the terminal goes after the last, and one closed after its approval is read again=${bothUp && oneLeft && noneLeft && closedIn}: ${JSON.stringify({ bothUp, oneLeft, noneLeft, closedIn })}`);
+            // The person types in a tab of their own as one fails: it stays before
+            // them with the keys, which would answer the boards from the page, and
+            // the other's name calls from the bar.
+            await setTool('signer refused-late alpha');
+            await click('#termbtn');
+            await click('#ns-shell');
+            await until(`document.querySelector('#ttabs .ttab.on')?.dataset.kind === 'shell' && ${screenText}.trim().length > 0`, 15_000);
+            await click(byId('lt-mcp:alpha'));
+            await run(`(document.querySelector('.tpane:not([hidden]) textarea').focus(), true)`);
+            const calls = await until(`/alpha 로그인/.test(document.querySelector('#ttabs .ttab.calls')?.textContent ?? '')`, 8_000);
+            const keysKept = Boolean(await run(`document.querySelector('#ttabs .ttab.on')?.dataset.kind === 'shell' && document.activeElement === document.querySelector('.tpane:not([hidden]) textarea')`));
+            await shot('login-8-calls');
+            await click('#ttabs .ttab.calls');
+            const saysWhy = await until(`${screenText}.includes('the page said no to alpha in the end') && !document.querySelector('#ttabs .ttab.calls')`, 3_000);
+            for (let i = 0; i < 2; i++) await click('#ttabs .ttab.on .x').then(() => wait(300));
+            console.log(`smoke: a sign-in that fails as the person types in a tab of their own leaves it before them with the keys, and calls from the bar=${calls && keysKept && saysWhy}: ${JSON.stringify({ calls, keysKept, saysWhy, down: await run(dockDown) })}`);
+            // Found by Royal (J-166): the tool is served by a program of this computer,
+            // whose help has both. A board opens, and what is out shows on the button.
+            await core.call('logins.setCommands', { name: 'alpha', check: '', login: '' });
+            fs.writeFileSync(path.join(process.env.ROYAL_SMOKE_REC ?? '', 'programs'), JSON.stringify({ alpha: 'acme' }));
             await click('#loginbtn');
-            const inNow = await until(`${toolRow('alpha')} === 'alpha 로그인됨 설정' && ${toolRow('beta')} === 'beta 판에서 로그인 필요 로그인됨 설정'`, 10_000);
+            await run(`(() => { const n = Date.now; Date.now = () => n.call(Date) + 120000; window.royalNow = n; return true; })()`);
+            const finder = (await core.call('boards.open', { task: 'BOARD 도구를 띄우는 판' })) as { id: number };
+            const foundOut = await until(`${loginTop} === '로그인 1'`, 20_000);
+            await run(`(Date.now = window.royalNow, true)`);
             await click('#loginbtn');
-            console.log(`smoke: 모두 로그인 opens every tool's own sign-in, and each is in once its tab ends, also of two that end close together=${opened && allIn && inNow}: ${JSON.stringify({ opened, allIn, inNow, top: await run(loginTop) })}`);
+            const foundRow = await until(`${toolRow('alpha')} === 'alpha acme whoami · acme login 로그아웃 로그인 설정'`, 10_000);
+            await click(byId('ls-mcp:alpha'));
+            const foundSays = await until(`document.getElementById('tl-check')?.value === 'acme whoami' && /찾은 명령입니다/.test(document.getElementById('tl-whose').textContent)`, 5_000);
+            await shot('login-7-found');
+            await click('#tl-close');
+            await click('#loginlist .lh .sb.pri');
+            const foundIn = await until(`${loginTop} === '로그인 ok' && ${loginTabs} === '' && ${dockDown}`, 15_000);
+            // Turned off, and back by 이것으로.
+            await click(byId('ls-mcp:alpha'));
+            await until(`document.activeElement?.id === 'tl-check'`, 5_000);
+            await write('', '');
+            const off = await until(`!!document.getElementById('tl-take') && /판에서 봄/.test(${said})`, 5_000);
+            await click('#tl-take');
+            await click('#tl-save');
+            const back = await until(`/찾은 명령입니다/.test(document.getElementById('tl-whose').textContent) && ${said} === '로그인됨'`, 5_000);
+            await click('#tl-close');
+            console.log(`smoke: as a board opens, a tool's commands found in its program's help tell that it is out, nobody writing any, one press signs it in, and they can be turned off and back=${foundOut && foundRow && foundSays && foundIn && off && back}: ${JSON.stringify({ foundOut, foundRow, foundSays, foundIn, off, back, row: await run(toolRow('alpha')) })}`);
+            await core.call('boards.press', { id: finder.id, button: 'fold' });
+            // (The person's own again, for the scenes after this one.)
+            fs.rmSync(path.join(process.env.ROYAL_SMOKE_REC ?? '', 'programs'));
+            fs.writeFileSync(path.join(signed, 'alpha'), '');
+            await core.call('logins.setCommands', { name: 'alpha', check: 'signer whoami alpha', login: 'signer login alpha' });
+            await click('#loginlist .lh .sb');
+            await until(`${toolRow('alpha')} === 'alpha 로그인됨 설정' && !document.querySelector('#loginlist .lh .sb').disabled`, 10_000);
+            await click('#loginbtn');
             // GitHub's sign-in ends while the list, opened meanwhile, is being read.
             fs.writeFileSync(path.join(signed, 'gh-on'), '');
             await core.call('ssot.choose', { kind: 'github', name: 'octo', on: true });
             await click('#loginbtn');
             const ghOut = await until(`${loginTop} === '로그인 1'`, 10_000);
             await click(byId('lt-gh:github.com/octo'));
-            await click('#loginbtn');
+            // Its words have to be read: its tab is up from the start.
+            const ghUp = await until(`!${dockDown} && document.querySelector('#ttabs .ttab.on .t')?.textContent === 'GitHub 로그인'`, 3_000);
+            await click('#loginlist .lh .sb');
             const ghIn = await until(`${loginTop} === '로그인 ok'`, 12_000);
-            console.log(`smoke: a sign-in that ends while the list is being read shows once it is read again=${ghOut && ghIn}: ${JSON.stringify({ ghOut, ghIn, top: await run(loginTop) })}`);
+            console.log(`smoke: a sign-in that ends while the list is being read shows once it is read again, and GitHub's tab is up from the start=${ghOut && ghUp && ghIn}: ${JSON.stringify({ ghOut, ghUp, ghIn, top: await run(loginTop) })}`);
             await click('#loginbtn');
             await core.call('ssot.choose', { kind: 'github', name: 'octo', on: false });
             fs.rmSync(path.join(signed, 'gh-on'));

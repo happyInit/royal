@@ -319,10 +319,13 @@ const boards = new Boards(
   (h) => iris.receive(handoffMessage(h)),
   // A tool whose call failed is asked whether it is signed out (J-148).
   (name) => void tools.failed(name),
+  (folder, seen) => tools.saw(folder, seen),
 );
-// The sign-ins of the tools the person chose, by the commands they wrote (J-148).
+// The sign-ins of the tools the person chose, by their commands (J-148), and as the boards see them.
 const tools = new ToolSignIns(db, userEnv, () => workFolder(), () => catalog.chosen('mcp'), (name) => send({ event: 'logins.changed', params: { name } }));
-const loginSources = (again: unknown): LoginSources => ({ chosen: (kind) => catalog.chosen(kind), env: userEnv, workFolder: () => iris.state().folder, seenTools: () => boards.seenTools(), tools, again: again === true });
+// Those whose programs are known already: looked into again when one was changed since (an update).
+tools.look();
+const loginSources = (again: unknown): LoginSources => ({ chosen: (kind) => catalog.chosen(kind), env: userEnv, workFolder: () => iris.state().folder, tools, again: again === true });
 // One tool's row by itself: a slow one of the others does not hold it.
 const loginOf = async (name: string, again: unknown): Promise<LoginRow | undefined> => (await chosenLogins({ ...loginSources(again), chosen: (kind) => catalog.chosen(kind).filter((n) => kind === 'mcp' && n === name) }))[0];
 // Slack (J-112): the person's tag in a Slack thread goes to Iris, as a request
@@ -514,7 +517,11 @@ const handlers: Record<string, (p: Params) => unknown> = {
   },
   // Chooses a found thing or takes it back. Nothing is read here: what was
   // chosen is read later, all together (a repo folder already in the SSOT is taken out).
-  'ssot.choose': (p) => catalog.choose(text(p.kind, 'kind'), text(p.name, 'name'), typeof p.address === 'string' ? p.address : undefined, p.on === true, optional(p.way)),
+  'ssot.choose': (p) => {
+    const done = catalog.choose(text(p.kind, 'kind'), text(p.name, 'name'), typeof p.address === 'string' ? p.address : undefined, p.on === true, optional(p.way));
+    if (p.kind === 'mcp') tools.look();
+    return done;
+  },
   // The repos under a chosen GitHub account or organization, and turning one on or off.
   'ssot.repos': (p) => reposOf(text(p.login, 'login'), p.again === true),
   'ssot.chooseRepo': (p) => catalog.chooseRepo(text(p.identity, 'identity'), p.on === true),

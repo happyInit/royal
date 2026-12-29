@@ -731,10 +731,12 @@ export class ClaudePlugin extends CliAgent implements AgentPlugin {
         // The answer to a change on a running conversation (chatControl): whether it held.
         if (typeof r?.request_id === 'string' && r.request_id.startsWith(CONTROL_ID)) return [{ type: 'control', id: r.request_id.slice(CONTROL_ID.length), ok: r.subtype === 'success', ...(r.subtype === 'success' ? {} : { error: String(r.error ?? r.subtype ?? 'error').slice(0, 200) }) }];
         if (r?.request_id !== TOOLS_REQUEST || r.subtype !== 'success' || !Array.isArray(r.response?.mcpServers)) return [];
-        // Name and state only: the rest (settings, tools) is not read.
-        const tools = (r.response.mcpServers as { name?: unknown; status?: unknown }[])
+        // Name, state and the program that serves it only: the rest of its
+        // settings (arguments, environment, headers), which may hold a key, is
+        // not read, nor are its tools.
+        const tools = (r.response.mcpServers as { name?: unknown; status?: unknown; config?: { command?: unknown } | null }[])
           .filter((s) => typeof s.name === 'string')
-          .map((s): FoundTool => ({ name: s.name as string, state: SERVER_STATE[String(s.status)] ?? 'unknown' }));
+          .map((s): FoundTool => ({ name: s.name as string, state: SERVER_STATE[String(s.status)] ?? 'unknown', ...(typeof s.config?.command === 'string' && s.config.command ? { program: s.config.command } : {}) }));
         return [{ type: 'tools', tools }];
       }
       default:

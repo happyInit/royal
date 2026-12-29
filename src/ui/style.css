@@ -98,6 +98,10 @@ button:disabled { cursor: default; opacity: .55; }
 .termp { height: var(--termh, 360px); background: #1d1f23; color: #d7dae0; display: grid; grid-template-rows: auto auto 1fr; min-height: 0; }
 .trz { height: 5px; cursor: ns-resize; background: #15171a; border-top: 1px solid var(--line); }
 .trz:hover { background: var(--accent); }
+/* It asks to be looked at, though it is over: plain to see. */
+.ttab.calls, .ttab.calls.exited, .ttab.calls.exited .t { color: var(--amber); font-weight: 600; opacity: 1; text-decoration: none; }
+/* A sign-in's tab that has to be seen comes up over the day's greeting. */
+body:has(#scrim:not([hidden])) .termp.over { position: relative; z-index: 45; }
 .termp .th { display: flex; justify-content: space-between; gap: 12px; padding: 4px 12px; background: #15171a; font-family: "SF Mono", Menlo, monospace; font-size: 12px; color: #9aa0a6; }
 .termp .th button { background: transparent; border: 0; color: #9aa0a6; padding: 0; }
 .termp .th button:hover { color: #e6e6ea; }

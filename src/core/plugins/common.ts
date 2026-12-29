@@ -87,6 +87,12 @@ export abstract class CliAgent {
       const r = await run(c.p, ['--version'], env, 8000);
       const m = VERSION_RE.exec(r.stdout);
       if (r.code === 0 && m) installs.push({ path: c.p, realPath, version: m[0], source: c.source });
+      else if (r.code === null) {
+        // It gave no answer in time (the computer was busy): one that was here
+        // before is still here. Taken for gone, it would hide every board.
+        const before = this.installs.find((i) => i.realPath === realPath);
+        if (before) installs.push(before);
+      }
     }
     this.installs = installs;
     this.detected = true;

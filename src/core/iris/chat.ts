@@ -136,6 +136,8 @@ export interface ChatWho {
   settled?: () => void;
   // Told of a chosen server whose tool's call ended in an error (J-148).
   failed?: (server: string) => void;
+  // Told what the conversation reports about its servers as it starts (J-166).
+  saw?: (folder: string, tools: FoundTool[]) => void;
   // A place of its own for what the work makes (a board's folder, J-119):
   // asked as the conversation's process starts, before its instructions.
   // null: none.
@@ -167,8 +169,6 @@ export class AgentChat {
   // The changes asked of the running process and not answered yet, by id.
   private changes = new Map<string, ChatControl>();
   private nextChange = 1;
-  // What the last conversation reported about its MCP servers (names and states).
-  private seen: FoundTool[] | null = null;
   // The work the session has running in the background (its last whole list,
   // J-93). A reply can end with work still there; when that work ends, the
   // session starts a turn of its own (checked on 2.1.353, 12-22).
@@ -321,7 +321,6 @@ export class AgentChat {
     if (real !== this.get('workFolder')) {
       this.end();
       this.set(`${this.who.key}.session`, null);
-      this.seen = null;
     }
     this.set('workFolder', real);
     this.changed();
@@ -1030,11 +1029,6 @@ export class AgentChat {
     return this.busy;
   }
 
-  // What the last conversation in this run of the app reported about its MCP servers.
-  seenTools(): FoundTool[] | null {
-    return this.seen;
-  }
-
   // The servers that are the work folder's: not Royal's own, and not the
   // agent's own that a board has (boardServers, the browser), which are
   // neither chosen nor left out.
@@ -1068,8 +1062,9 @@ export class AgentChat {
   // the same conversation with that server named.
   private onTools(folder: string, tools: FoundTool[]): void {
     if (this.who.front) return; // a front desk has Royal's server only
-    this.seen = tools.filter((t) => t.name !== OWN_SERVER);
-    const names = this.folderServers(this.agent, this.seen.map((t) => t.name));
+    const seen = tools.filter((t) => t.name !== OWN_SERVER);
+    this.who.saw?.(folder, seen);
+    const names = this.folderServers(this.agent, seen.map((t) => t.name));
     let known: string[] = [];
     try {
       known = JSON.parse(this.get(`mcp.known:${folder}`) ?? '[]') as string[];

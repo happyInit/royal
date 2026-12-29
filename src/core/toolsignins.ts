@@ -6,21 +6,42 @@
 // Such a server starts and lists its tools while the tool is signed out, so
 // the agent calls it connected; only the tool's own command can tell.
 //
-// The person writes two lines for a tool: one that tells by its exit code
-// whether it is signed in (0: it is), and one that signs it in. They stay in
-// this computer's app data. What the first prints goes nowhere: Royal reads
-// its exit code and nothing else. The second runs in a terminal tab.
+// A tool has two lines: one that tells by its exit code whether it is signed in
+// (0: it is), and one that signs it in. Royal finds them in the words of the
+// tool's own program where it can (J-166, toolprogram.ts), and those the person
+// writes come first. They stay in this computer's app data. What the first
+// prints goes nowhere: Royal reads its exit code and nothing else. The second
+// runs in a terminal tab, and only when the person presses for it.
+//
+// A tool with no such line (one reached over HTTP, whose key is kept elsewhere)
+// is as the last conversation said it was (J-167): each says so as it starts,
+// and that is kept, with when.
 import { spawn } from 'node:child_process';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { keyIn } from './ai/net';
 import { quietLine } from './loginshell';
+import { endHelp, type Found, findCommands, programFile } from './toolprogram';
+import type { FoundTool, ToolCommands } from './types';
 
 type Env = Record<string, string>;
+type Lines = Pick<ToolCommands, 'check' | 'login'>;
 
-export interface ToolCommands {
-  check: string;
-  login: string;
+// What the last conversation in the work folder said of a tool, and when.
+export interface ToolSeen {
+  state: FoundTool['state'];
+  at: string;
 }
+interface SeenTools {
+  at: string;
+  tools: Record<string, ToolSeen & { program?: string }>;
+}
+// What the tool's program had, as it was then (stamp); no lines: it has not
+// both. late: how many times its help did not come; it is asked again until
+// LATE (one that takes no --help starts as the server it is, each time).
+type FoundLines = Partial<Found> & { program: string; stamp: string; late?: number };
+const LATE = 2;
 
 // What a tool's check said, and when. unknown: it gave no answer (why).
 export interface ToolSaid {
@@ -30,6 +51,9 @@ export interface ToolSaid {
 }
 
 const KEPT = 'logins.commands';
+// By the work folder: the agent's tools are the folder's.
+const SEEN = 'logins.seen';
+const FOUND = 'logins.found';
 const LONGEST = 1000;
 // A check that has not ended by then gives no answer (a check of this gives a
 // shorter time from the shell: ROYAL_CHECK_MS).
@@ -58,6 +82,7 @@ export class ToolSignIns {
   private readonly asking = new Map<string, Asking>();
   // When a call that failed last had a tool asked.
   private readonly failedAt = new Map<string, number>();
+  private readonly finding = new Map<string, Promise<void>>();
   private turn = 0;
 
   constructor(
@@ -70,20 +95,111 @@ export class ToolSignIns {
     private readonly changed: (name: string) => void,
   ) {}
 
+  // The two lines used for a tool: the person's, else those Royal found.
   commands(name: string): ToolCommands {
-    const all = this.all();
-    return Object.hasOwn(all, name) ? all[name]! : { check: '', login: '' };
+    const own = this.all();
+    const found = this.foundOf(name);
+    if (Object.hasOwn(own, name)) return { ...own[name]!, by: 'person', ...(found ? { found } : {}) };
+    return found ? { ...found, by: 'royal', found } : { check: '', login: '' };
   }
 
-  // The person's two lines for a tool; both empty: it has none, as before.
+  // The person's two lines for a tool. Those Royal found, saved as they are, stay
+  // Royal's (they follow the tool's program); both empty: none is used, and with
+  // none found it is as if nothing was ever written.
   // What the line before said, or is about to say, counts no more.
   set(name: string, c: { check: unknown; login: unknown }): void {
     if (!this.chosen().includes(name)) throw new Error('고른 도구가 아닙니다');
     const next = { check: oneLine(c.check), login: oneLine(c.login) };
+    const found = this.foundOf(name);
     const all = this.all();
-    if (next.check || next.login) all[name] = next;
+    if (found ? next.check !== found.check || next.login !== found.login : next.check || next.login) all[name] = next;
     else delete all[name];
-    this.db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value').run(KEPT, JSON.stringify(all));
+    this.keep(KEPT, all);
+    this.forget(name);
+  }
+
+  // ---- What the conversations say of the tools (J-167), and their programs (J-166)
+
+  // A conversation in this folder says, as it starts, how each of its tools is.
+  // One still connecting stays as it was seen before.
+  saw(folder: string, tools: FoundTool[]): void {
+    const at = new Date().toISOString();
+    const had = this.seenIn(folder)?.tools ?? {};
+    const now: SeenTools = { at, tools: {} };
+    for (const t of tools) now.tools[t.name] = { ...(t.state === 'pending' && had[t.name] ? { state: had[t.name]!.state, at: had[t.name]!.at } : { state: t.state, at }), ...(t.program && plain(t.program, folder) ? { program: t.program } : {}) };
+    this.keep(`${SEEN}:${folder}`, now);
+    for (const name of this.chosen()) if (now.tools[name]?.state !== had[name]?.state) this.changed(name);
+    this.look();
+  }
+
+  // null: no conversation in the work folder has said anything yet; 'gone': the last one had no such tool.
+  seen(name: string): ToolSeen | 'gone' | null {
+    const s = this.seenIn(this.where());
+    return s && (Object.hasOwn(s.tools, name) ? s.tools[name]! : 'gone');
+  }
+
+  // The work folder; null: it cannot be read now (what is kept of it is not known then).
+  private where(): string | null {
+    try {
+      return this.folder();
+    } catch {
+      return null;
+    }
+  }
+
+  // Looks for the two lines of the chosen tools in their programs' words: once
+  // for each, and again when the program was changed since.
+  look(): void {
+    for (const name of this.chosen()) {
+      if (this.finding.has(name)) continue;
+      const f = this.find(name)
+        .catch((e: unknown) => console.error(`[tools] ${(e as Error).message.slice(0, 120)}`))
+        .finally(() => this.finding.delete(name));
+      this.finding.set(name, f);
+    }
+  }
+
+  private async find(name: string): Promise<void> {
+    const folder = this.where();
+    if (!folder) return;
+    const tool = this.seenIn(folder)?.tools[name];
+    // Turned off in the agent: nothing of it is started.
+    if (tool?.state === 'off') return;
+    const program = tool?.program;
+    const env = program ? await this.env() : {};
+    const at = program ? programFile(program, env, folder) : null;
+    const had = this.foundIn(folder)[name];
+    if (had?.stamp === at?.stamp && !(had?.late && had.late < LATE)) return;
+    const lines = at && (await findCommands(program!, at.file, env, folder));
+    const before = JSON.stringify(this.commands(name));
+    const all = this.foundIn(folder);
+    if (!at) delete all[name];
+    // What an earlier one of the same program had is used meanwhile.
+    else if (lines === 'late') all[name] = { ...(had?.program === program ? had : {}), program: program!, stamp: at.stamp, late: (had?.stamp === at.stamp ? (had.late ?? 0) : 0) + 1 };
+    else all[name] = { program: program!, stamp: at.stamp, ...(lines ?? {}) };
+    this.keep(`${FOUND}:${folder}`, all);
+    if (JSON.stringify(this.commands(name)) === before) return;
+    this.forget(name);
+    this.changed(name);
+  }
+
+  private foundOf(name: string): Found | null {
+    const at = this.where();
+    const f = this.foundIn(at)[name];
+    return f?.check && f.login && this.seenIn(at)?.tools[name]?.state !== 'off' ? { check: f.check, login: f.login } : null;
+  }
+
+  private foundIn(folder: string | null): Record<string, FoundLines> {
+    return (folder && this.read<Record<string, FoundLines>>(`${FOUND}:${folder}`)) || {};
+  }
+
+  private seenIn(folder: string | null): SeenTools | null {
+    const s = folder ? this.read<SeenTools>(`${SEEN}:${folder}`) : null;
+    return s?.tools ? s : null;
+  }
+
+  // What a check said, or is about to say, counts no more.
+  private forget(name: string): void {
     this.asking.get(name)?.stop();
     this.asking.delete(name);
     this.said.delete(name);
@@ -115,15 +231,25 @@ export class ToolSignIns {
 
   shutdown(): void {
     for (const u of this.asking.values()) u.stop();
+    endHelp();
   }
 
-  private all(): Record<string, ToolCommands> {
+  private all(): Record<string, Lines> {
+    return this.read<Record<string, Lines>>(KEPT) ?? {};
+  }
+
+  // null: nothing kept there, or nothing that can be read.
+  private read<T>(key: string): T | null {
     try {
-      const r = this.db.prepare('SELECT value FROM settings WHERE key = ?').get(KEPT) as unknown as { value: string } | undefined;
-      return JSON.parse(r?.value ?? '{}') as Record<string, ToolCommands>;
+      const r = this.db.prepare('SELECT value FROM settings WHERE key = ?').get(key) as unknown as { value: string } | undefined;
+      return JSON.parse(r?.value ?? 'null') as T | null;
     } catch {
-      return {}; // unreadable: as if none were kept
+      return null;
     }
+  }
+
+  private keep(key: string, value: unknown): void {
+    this.db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value').run(key, JSON.stringify(value));
   }
 
   private ask(name: string, line: string): Promise<ToolSaid> {
@@ -143,6 +269,13 @@ export class ToolSignIns {
     this.asking.set(name, u);
     return u.said;
   }
+}
+
+// A program's name, or a path where there is one: a line with more in it (which
+// may hold a key) is none, and is not kept.
+function plain(program: string, folder: string): boolean {
+  if (/^[\w@.+-]+$/.test(program)) return true;
+  return program.includes('/') && !/[\p{Cc}]/u.test(program) && fs.existsSync(path.resolve(folder, program));
 }
 
 // Runs a check once. It always gives an answer: one that cannot start, is cut

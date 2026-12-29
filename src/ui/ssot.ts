@@ -8,7 +8,7 @@ import type { CatalogSummary, SourceSummary } from '../core/ssot/catalog';
 import { coveredBy } from '../core/ssot/cover';
 import type { Found, FoundGroup, FoundRepo } from '../core/ssot/finders';
 import { call, onEvent, pathOf } from './bridge';
-import { openTab } from './terminals';
+import { lookAtSignIn, signIn, signingIn } from './signin';
 import { ask } from './ask';
 import { $, el, errText, load, patch, save } from './dom';
 import { changed, reopenedStep, reopenStep } from './state';
@@ -123,8 +123,13 @@ const counts = (s: SourceSummary): string =>
 
 // Looks once when the step first shows, and again on "다시 찾기". Nothing is
 // read from what is found here: what was chosen is read later, all together.
+// Asked for while it looks: something changed that the look under way may not have seen.
+let findAgain = false;
 async function find(): Promise<void> {
-  if (finding) return;
+  if (finding) {
+    findAgain = true;
+    return;
+  }
   finding = true;
   foundOnce = true;
   found = new Map();
@@ -136,6 +141,10 @@ async function find(): Promise<void> {
   } finally {
     finding = false;
     changed();
+    if (findAgain) {
+      findAgain = false;
+      void find();
+    }
   }
 }
 
@@ -232,9 +241,12 @@ function awsLogin(it: Found): HTMLDivElement {
   const accounts = it.parts ?? [];
   head.append(el('span', undefined, it.state === 'ready' ? `${it.name} · 로그인됨 · 계정 ${n(accounts.length)}개` : it.state === 'signed-out' ? `${it.name} · 로그인이 필요합니다` : `${it.name} · ${it.note ?? ''}`));
   if (it.state !== 'ready' && it.login) {
+    const key = `aws:${it.login}`;
+    const now = signingIn(key);
+    if (now) head.append(el('span', 'wait', '진행 중'), button(`aws-look-${it.login}`, '보기', 'x', () => lookAtSignIn(key)));
     head.append(
-      button(`aws-login-${it.login}`, '로그인', 'x', () => {
-        void openTab('aws-login', '', 'AWS 로그인', '', it.login).then(() => find());
+      button(`aws-login-${it.login}`, now ? '다시' : '로그인', 'x', () => {
+        void signIn(key, { kind: 'aws-login', title: 'AWS 로그인', login: it.login, worked: (code) => Promise.resolve(code === 0) }).then((r) => (r === null ? undefined : find()));
       }),
     );
   }

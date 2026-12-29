@@ -20,6 +20,7 @@ import { initSound } from './sound';
 import { initSsot, loadSsot, renderSsot, ssotShown } from './ssot';
 import { initPlace, placeRows } from './place';
 import { busy, down, loadPlugins, onChange, plugins, refreshAll, registered, setRegistered, statusOf, usable, type PluginView } from './state';
+import { lookAtSignIn, signIn, signingIn } from './signin';
 import { initTerminals, openTab, setDock, toggleDock } from './terminals';
 import { closeToolLogin, initToolLogin, LOGIN_LOOK, openToolLogin, toolLoginOpen } from './toollogin';
 import { initBell, renderBellList, toast } from './toasts';
@@ -39,7 +40,7 @@ let loginRows: LoginRow[] = [];
 let loginRowsBusy = false;
 // Asked for while the rows were being read, which may not hold it yet (a
 // sign-in that ended meanwhile, 다시 확인): read once more after.
-let loginsNext: { again: boolean } | null = null;
+let loginsNext: { again: boolean; read: Promise<void>; end: () => void } | null = null;
 // Readings are numbered as they are asked for. A tool's row read by itself
 // (J-148) stands until a reading of all of them that was asked for later.
 let loginsAsked = 0;
@@ -57,10 +58,17 @@ const signedOut = (): number => down().length + toolsDown().length + slackDown()
 // look: the list was only opened; a reading under way answers it too.
 // since: something has happened that one under way may not hold.
 // again: the tools' own checks are asked anew as well.
+// Over once the rows hold what was asked for.
 async function refreshLogins(why: 'look' | 'since' | 'again'): Promise<void> {
   if (loginRowsBusy) {
-    if (why !== 'look') loginsNext = { again: why === 'again' || !!loginsNext?.again };
-    return;
+    if (why === 'look') return;
+    if (!loginsNext) {
+      let end = (): void => undefined;
+      const read = new Promise<void>((r) => (end = r));
+      loginsNext = { again: false, read, end };
+    }
+    loginsNext.again ||= why === 'again';
+    return loginsNext.read;
   }
   loginRowsBusy = true;
   loginsAskedAt = Date.now();
@@ -79,7 +87,7 @@ async function refreshLogins(why: 'look' | 'since' | 'again'): Promise<void> {
     const next = loginsNext;
     loginsNext = null;
     render();
-    if (next) void refreshLogins(next.again ? 'again' : 'since');
+    if (next) void refreshLogins(next.again ? 'again' : 'since').then(next.end);
   }
 }
 
@@ -96,17 +104,41 @@ async function readTool(method: 'logins.tool' | 'logins.setCommands', params: { 
   return row;
 }
 
-// A sign-in again: the gh or aws tool's own, the command the person wrote for
-// the tool (J-148), or the agent's screen in the work folder for an MCP tool
-// (its MCP menu signs the tool in). Read again after.
+// A sign-in again, behind (signin.ts): the gh or aws tool's own, or the tool's
+// command (J-148). An MCP tool with no command is signed in from the agent's own
+// screen in the work folder (its MCP menu), which has to be seen. Read again after.
 async function loginTo(r: LoginRow): Promise<void> {
   const l = r.login;
   if (!l) return;
-  setPop(null);
-  if (l.kind === 'session') await openTab('session', 'claude', `Claude · ${baseName(l.arg)}`, l.arg);
-  else await openTab(l.kind, '', l.kind === 'gh-login' ? 'GitHub 로그인' : l.kind === 'aws-login' ? 'AWS 로그인' : `${r.name} 로그인`, '', l.arg);
-  if (l.kind === 'tool-login') await readTool('logins.tool', { name: l.arg, again: true }).catch(() => undefined);
-  else void refreshLogins('since');
+  if (l.kind === 'session') {
+    setPop(null);
+    await openTab('session', 'claude', `Claude · ${baseName(l.arg)}`, l.arg);
+    return refreshLogins('since');
+  }
+  await signIn(r.id, {
+    kind: l.kind,
+    title: l.kind === 'gh-login' ? 'GitHub 로그인' : l.kind === 'aws-login' ? 'AWS 로그인' : `${r.name} 로그인`,
+    login: l.arg,
+    up: l.kind === 'gh-login',
+    worked: async (code) => {
+      if (l.kind === 'tool-login') {
+        const now = await readTool('logins.tool', { name: l.arg, again: true });
+        // With no check nothing says whether it is in: its own word for it counts.
+        return now?.commands?.check ? now.state === 'ok' : code === 0;
+      }
+      await refreshLogins('since');
+      return !loginRows.some((x) => x.id === r.id && x.state !== 'ok');
+    },
+  });
+}
+
+// Before a board's work, whoever opened it (J-166): what is signed out shows on
+// the button. The board does not wait for it, and what was asked within a
+// minute is not asked again. (Its own agent is not asked: without it no board
+// runs, and the board says so.)
+const LOOKED = 60_000;
+function lookAtSignIns(): void {
+  if (Date.now() - loginsAskedAt >= LOOKED) void refreshLogins('look');
 }
 
 const short = (p: string): string => (home && p.startsWith(home) ? '~' + p.slice(home.length) : p);
@@ -159,10 +191,10 @@ function renderLoginList(): void {
     void refreshLogins('again');
   };
   const all = el('button', 'sb pri', '모두 로그인');
-  const tools = toolsDown().filter((r) => r.login && r.login.kind !== 'session');
+  // Those under way go on; the list stays, and says how each is.
+  const tools = toolsDown().filter((r) => r.login && r.login.kind !== 'session' && !signingIn(r.id));
   all.disabled = down().length === 0 && tools.length === 0;
   all.onclick = () => {
-    setPop(null);
     for (const v of down()) void connect(v.id);
     for (const r of tools) void loginTo(r);
   };
@@ -179,7 +211,10 @@ function renderLoginList(): void {
     if (v.error) name.append(el('div', 'sc', `오류: ${v.error}`));
     const st = statusOf(v);
     const acts = el('span', 'la');
-    if (isRunning(v.id)) acts.append(el('span', 'wait', '진행 중'));
+    if (isRunning(v.id)) {
+      acts.append(el('span', 'wait', '진행 중'));
+      if (signingIn(`agent:${v.id}`)) acts.append(button(`lv-${v.id}`, '보기', 'x', () => lookAtSignIn(`agent:${v.id}`)));
+    }
     else if (!v.attached) acts.append(button(`lr-${v.id}`, '등록하기', 'sb pri', () => startConnect(v)));
     else {
       if (st.cls !== 'ok' && !v.busy) acts.append(button(`lr-${v.id}`, sel ? '로그인' : '설치', 'sb', () => startConnect(v)));
@@ -196,9 +231,16 @@ function renderLoginList(): void {
     const name = el('div');
     name.append(el('b', undefined, r.name));
     if (r.note) name.append(el('div', 'sc', r.note));
-    const st = LOGIN_LOOK[r.state];
+    if (r.commands?.by === 'royal') {
+      const found = el('div', 'sc mono', `${r.commands.check} · ${r.commands.login}`);
+      found.title = 'Royal이 이 도구의 프로그램에서 찾은 명령입니다(확인 · 로그인). 설정에서 바꾸거나 쓰지 않을 수 있습니다';
+      name.append(found);
+    }
+    const now = signingIn(r.id);
+    const st = now ? { cls: 'wait', text: '진행 중' } : { cls: LOGIN_LOOK[r.state].cls, text: r.says ?? LOGIN_LOOK[r.state].text };
     const acts = el('span', 'la');
-    if (r.login) acts.append(button(`lt-${r.id}`, '로그인', 'sb', () => void loginTo(r)));
+    if (now) acts.append(button(`lv-${r.id}`, '보기', 'x', () => lookAtSignIn(r.id)));
+    if (r.login) acts.append(button(`lt-${r.id}`, now ? '다시' : '로그인', 'sb', () => void loginTo(r)));
     if (r.commands) acts.append(button(`ls-${r.id}`, '설정', 'x', () => void openToolLogin(r)));
     row.append(name, el('span', st.cls, st.text), acts);
     box.append(row);
@@ -348,10 +390,10 @@ async function beginDay(how: 'start' | 'last', picks: number[]): Promise<void> {
 function briefLogins(): BriefLogin[] {
   const agents = registered().map((v): BriefLogin => {
     const st = statusOf(v);
-    return { name: v.name, state: st.cls === 'ok' ? 'ok' : st.cls === 'bad' ? 'out' : 'wait', left: st.text, login: () => startConnect(v) };
+    return { name: v.name, state: st.cls === 'ok' ? 'ok' : st.cls === 'bad' ? 'out' : 'wait', left: st.text, login: isRunning(v.id) ? undefined : () => startConnect(v), look: signingIn(`agent:${v.id}`) ? () => lookAtSignIn(`agent:${v.id}`) : undefined };
   });
   const tools = loginRows.map(
-    (r): BriefLogin => ({ name: r.name, state: r.state === 'ok' ? 'ok' : r.state === 'out' ? 'out' : 'wait', left: r.state === 'ok' ? '로그인됨' : r.state === 'out' ? '로그아웃' : '모름', login: r.login ? () => void loginTo(r) : undefined }),
+    (r): BriefLogin => ({ name: r.name, state: r.state === 'ok' ? 'ok' : r.state === 'out' ? 'out' : 'wait', left: r.says ?? LOGIN_LOOK[r.state].text, login: r.login ? () => void loginTo(r) : undefined, look: signingIn(r.id) ? () => lookAtSignIn(r.id) : undefined }),
   );
   return [...agents, ...tools];
 }
@@ -442,6 +484,7 @@ async function init(): Promise<void> {
   // A tool a board called turned out signed in or out (J-148).
   onEvent((event, p) => {
     if (event === 'logins.changed') void readTool('logins.tool', { name: (p as { name: string }).name }).catch(() => undefined);
+    if (event === 'board.opened') lookAtSignIns();
   });
   onChange(render);
 
