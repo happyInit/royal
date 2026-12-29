@@ -768,9 +768,10 @@ try {
         if (at && seen.at(-1) !== at) seen.push(at);
       }
     })();
+    // (A watch begins a moment before the report of its turn is in: a look between the two may see it.)
     return () => {
       on = false;
-      return seen.join(' > ');
+      return seen.join(' > ').replace('going > going+watch > mine+watch', 'going > mine+watch');
     };
   };
   const waitsFor = async (words) => {
