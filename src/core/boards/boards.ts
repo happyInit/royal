@@ -234,9 +234,10 @@ export interface BoardNews {
   text: string;
 }
 
-// How a Call goes on: with one of the report's options (its number) or the person's own plan.
+// How a Call goes on: with one of the report's options (its number) or the
+// person's own plan. 'end': it ends a board at Showdown, whatever its report offers.
 export interface CallHow {
-  pick?: number | 'own';
+  pick?: number | 'own' | 'end';
   text?: string;
   note?: string;
   // Pictures that go with the person's own plan (a Call with their words).
@@ -1146,8 +1147,15 @@ export class Boards {
 
   // What a Call does, for the card to say before it is pressed and for press
   // to do: an option of the last report by its place, or null for the person's
-  // own words, which Royal does not read. A board at Showdown ends, but by an
-  // option that starts a step. says: what the card says of it (Board.calls).
+  // own words, which Royal does not read. says: what the card says of it (Board.calls).
+  //
+  // At Showdown a Call ends the board only when its report offers nothing. An
+  // option there is work still to do, and so may the person's words be (12-29
+  // user: "하나가 남아서 거기서 call을 하는데 그냥 끝나버려"): taken for the end,
+  // what they chose was never done, and an ended board takes no word. Gone on
+  // with for nothing, it costs them one Call more. Ending what still has an
+  // option is a choice of its own there (press, 'end'). (A board that a reply cut
+  // short has taken on to its next step is not at Showdown any more.)
   private callOf(r: Row, last: LastCard | null, option: number | null, kept = this.steps(r.id)): CallGoes {
     const again = option !== null && !!last && kept?.before?.report === last.report;
     const had = again ? kept.before!.steps : kept;
@@ -1156,7 +1164,7 @@ export class Boards {
     const to = option === null || !last ? null : calledSteps(had, { report: last.report, given: last.card?.steps ?? null, step: last.step, next, stage, under: !had && !!last.card?.steps && !!last.step && this.wentOn(r.id, last.report) }, new Date().toISOString());
     // Already in the step it would start: its report is about an earlier one, or that step was stopped before it did anything.
     const there = next && !!had && !isNext(had, last!.report);
-    if (stage === 'Showdown' && !to?.starts && !there) return { ends: true, starts: false, settled: false, moves: null, says: { ends: true, step: null, to: null } };
+    if (stage === 'Showdown' && r.stage === 'Showdown' && option !== null && !last?.card?.options[option]) return { ends: true, starts: false, settled: false, moves: null, says: { ends: true, step: null, to: null } };
     const starts = !!to?.starts;
     const now: Standing | null = to ?? had;
     const at = to?.starts ? stageAtStart(stage, !!had && next) : stage;
@@ -1240,6 +1248,13 @@ export class Boards {
       this.record(id, 'button', `${button === 'check' ? 'Check' : 'Fold'}${note ? ` · ${note}` : ''}`);
       if (button === 'check') this.setState(id, 'later');
       else this.end(id, 'folded');
+      return this.board(this.row(id));
+    }
+    if (how.pick === 'end') {
+      if (b.stage !== 'Showdown') throw new Error('the board is not at Showdown');
+      this.record(id, 'button', 'Call · 여기서 끝내기');
+      this.nowSaid(id, { kind: 'call', back: null, step: 0 });
+      this.end(id, 'done');
       return this.board(this.row(id));
     }
     let said = 'Call';
@@ -1652,8 +1667,8 @@ export class Boards {
   // A report's header on the board (J-82, 12-22 user). The importance is
   // taken as written. The stage moves only as the person's last word allows:
   // a reply to a Raise keeps it, at any stage; a reply to a Call moves it
-  // forward, and back only to the earlier stage of the option Called (the card
-  // names it); the request's first reply sets it. What the session does by
+  // forward, and back only as far as the earlier stage of the option Called (the
+  // card names it); the request's first reply sets it. What the session does by
   // itself goes on from the word its work was started under (wordNow). A stage
   // not taken is said once on the board's screen; the board's stage stays.
   //
@@ -1686,11 +1701,17 @@ export class Boards {
       const ahead = STAGES.indexOf(stage) > STAGES.indexOf(now);
       // Never back to Preflop (J-115, 12-24): a board is one piece of work.
       const toPreflop = stage === 'Preflop';
-      const taken = !toPreflop && (said.kind === 'task' || (said.kind === 'call' && (ahead || said.back === stage)));
+      // Gone back by the option Called, it may have come some way forward again
+      // before it reports: back to Turn from Showdown, done and checked, is River.
+      // Not by a Call the person has gone on from since: what it left running
+      // may report late, on a board that is past it.
+      const latest = said === this.lastSaid(id);
+      const onWay = said.kind === 'call' && !!said.back && latest && STAGES.indexOf(stage) >= STAGES.indexOf(said.back);
+      const taken = !toPreflop && (said.kind === 'task' || (said.kind === 'call' && (ahead || onWay)));
       if (!taken) {
         if (!this.kept.has(id)) {
           this.kept.add(id);
-          const why = toPreflop ? '판은 Preflop으로 돌아가지 않습니다. 다른 일은 곁가지로 Iris에게 넘깁니다' : said.kind === 'raise' ? 'Raise에 답한 보고는 단계를 바꾸지 않습니다' : '뒤로 가는 선택지를 Call했을 때만 뒤로 갑니다';
+          const why = toPreflop ? '판은 Preflop으로 돌아가지 않습니다. 다른 일은 곁가지로 Iris에게 넘깁니다' : said.kind === 'raise' ? 'Raise에 답한 보고는 단계를 바꾸지 않습니다' : said.kind === 'call' && said.back ? (latest ? `고르신 안은 ${said.back}까지만 돌아갑니다` : '앞서 Call한 일에서 이제 온 보고입니다') : '뒤로 가는 선택지를 Call했을 때만 뒤로 갑니다';
           this.chats.get(id)?.notice({ type: 'notice', text: `판 단계는 ${now} 그대로입니다(${why}).` });
         }
         stage = now;

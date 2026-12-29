@@ -8,7 +8,7 @@
 import type { Board, DayEnd } from '../core/boards/boards';
 import { aboutBy, calledBy } from '../core/boards/names';
 import type { DayRow } from '../core/boards/tally';
-import { boardList, label, putAway, rankText, stageText, stepsLeft } from './board';
+import { boardList, label, putAway, rankText, stageText, stepsLeft, unsent } from './board';
 import { dayEnded } from './brief';
 import { call, onEvent } from './bridge';
 import { $, avatar, el, errText, patch } from './dom';
@@ -102,9 +102,10 @@ function table(days: DayRow[]): HTMLElement {
 // ---- The window
 
 // Not one that waits for a step of the person's (J-141), watched or not, nor
-// one with steps of its own still to do, or whose Call would start one (J-159):
-// it is not over.
-const over = (b: Board): boolean => b.stage === 'Showdown' && b.state === 'mine' && !b.hand && !b.bg.length && !stepsLeft(b) && b.calls.every((c) => c.ends);
+// one with steps of its own still to do, or whose Call would start one (J-159),
+// nor one whose card holds words the person has not sent: a Call sends them.
+// It is not over.
+const over = (b: Board): boolean => b.stage === 'Showdown' && b.state === 'mine' && !b.hand && !b.bg.length && !stepsLeft(b) && !unsent(b.id) && b.calls.every((c) => c.ends);
 const atShowdown = (): Board[] => boardList().filter((b) => over(b) && !b.archivedAt);
 const rest = (): Board[] => boardList().filter((b) => !b.archivedAt && ['going', 'mine', 'later'].includes(b.state) && !over(b));
 
@@ -145,7 +146,7 @@ function windowEl(): HTMLElement {
     const ul = el('ul', 'bl');
     const line = (t: string): void => void ul.append(el('li', undefined, t));
     if (end.ended.length) line(`끝낸 판 ${end.ended.length}개: ${end.ended.map((id) => names.get(id) ?? id).join(' · ')}`);
-    for (const f of end.failed) line(`못 끝낸 판: ${names.get(f.id) ?? f.id}(${f.why === 'not waiting at Showdown' ? '이제 Showdown에서 기다리지 않음' : f.why === 'the board is working' ? '일하는 중' : f.why === 'steps are left' ? '남은 스텝이 있음' : f.why})`);
+    for (const f of end.failed) line(`못 끝낸 판: ${names.get(f.id) ?? f.id}(${f.why === 'not waiting at Showdown' ? '이제 Showdown에서 기다리지 않음' : f.why === 'the board is working' ? '일하는 중' : f.why === 'steps are left' ? '할 일이 남아 있음' : f.why})`);
     line(left ? `내일로 넘긴 판 ${left}개` : '내일로 넘긴 판 없음');
     line(end.closed ? `쉬는 세션 ${end.closed}개를 닫았습니다. 다음에 말을 걸면 같은 대화로 이어집니다.` : '닫을 쉬는 세션이 없었습니다.');
     if (end.working.length) line(`일하는 중이거나 답을 기다려 그대로 둔 세션 ${end.working.length}개: ${end.working.map((id) => names.get(id) ?? id).join(' · ')}`);
@@ -188,7 +189,7 @@ function windowEl(): HTMLElement {
       const l = label(b);
       const r = el('div', 'srow2');
       r.dataset.board = String(b.id);
-      r.append(el('span', `dot ${l.dot || 'd-mut'}`), el('span', 't', calledBy(b)), el('span', 'bfmut', `${l.text} · ${stageText(b)}${b.stage === 'Showdown' && stepsLeft(b) ? ` · 남은 스텝 ${stepsLeft(b)}개` : ''} · ${rankText(b)}${b.state === 'going' || b.asks.length || b.bg.length ? ' · 세션도 그대로 둠' : ''}`));
+      r.append(el('span', `dot ${l.dot || 'd-mut'}`), el('span', 't', calledBy(b)), el('span', 'bfmut', `${l.text} · ${stageText(b)}${b.stage === 'Showdown' && stepsLeft(b) ? ` · 남은 스텝 ${stepsLeft(b)}개` : ''}${unsent(b.id) ? ' · 보내지 않은 글이 있음' : ''} · ${rankText(b)}${b.state === 'going' || b.asks.length || b.bg.length ? ' · 세션도 그대로 둠' : ''}`));
       n.append(r);
     }
     if (later.length > SHOWN) n.append(el('div', 'bfmut', `그 밖에 ${later.length - SHOWN}개`));

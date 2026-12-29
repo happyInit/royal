@@ -572,7 +572,7 @@ const handlers: Record<string, (p: Params) => unknown> = {
   'boards.raise': (p) => boards.raise(rowId(p.id), typeof p.text === 'string' ? p.text.slice(0, 200_000) : '', images(p.images)),
   'boards.press': (p) =>
     boards.press(rowId(p.id), button(p.button), {
-      pick: p.pick === 'own' ? 'own' : typeof p.pick === 'number' && Number.isInteger(p.pick) && p.pick > 0 ? p.pick : undefined,
+      pick: p.pick === 'own' || p.pick === 'end' ? p.pick : typeof p.pick === 'number' && Number.isInteger(p.pick) && p.pick > 0 ? p.pick : undefined,
       text: optional(p.text),
       note: optional(p.note),
       images: images(p.images),

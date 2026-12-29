@@ -246,7 +246,7 @@ try {
       ['여기서 끝낸다', ''],
     ],
   });
-  expect('at Showdown the option of the next step goes on, any other ends the board', `${at(v)} | ${does(v)}`, '3/4 Showdown | 4, end');
+  expect('at Showdown each option goes on, the next step to its step', `${at(v)} | ${does(v)}`, '3/4 Showdown | 4, -');
   const day = await call('boards.endDay', { call: [b] });
   expect("the day's end leaves it", `${day.ended.length} ${day.failed.map((f) => f.why).join()} ${(await view(b)).state}`, '0 steps are left mine');
   v = await press(b, 1, 'River · One Pair · 스텝 4/4', {
@@ -269,16 +269,79 @@ try {
   });
   const heard = got();
   const more = await call('boards.endDay', { call: [b] });
-  expect("the day's end only ends: one whose Call would start another step is left, and its session hears nothing", `${does(v)} | ${more.ended.length} ${more.failed.map((f) => f.why).join()} ${(await view(b)).state} ${got() === heard}`, '5, end | 0 steps are left mine true');
+  expect("the day's end only ends: one whose Call would start another step is left, and its session hears nothing", `${does(v)} | ${more.ended.length} ${more.failed.map((f) => f.why).join()} ${(await view(b)).state} ${got() === heard}`, '5, - | 0 steps are left mine true');
   v = await raise(b, '아니 여기까지', 'Showdown · One Pair · 스텝 4/4', {
     steps: [
       ['라 넣기', ''],
       ['마 넣기', ''],
     ],
   });
-  expect('a list at Showdown with no option of the next step is not offered: a Call there ends', `${v.offered} ${does(v)}`, 'null end');
+  expect('a list at Showdown with no option is not offered: a Call there ends', `${v.offered} ${does(v)}`, 'null end');
   v = await raise(b, '끝', 'Showdown · One Pair · 스텝 4/4');
   expect("with none left the day's end takes it", `${at(v)} ${(await call('boards.endDay', { call: [b] })).ended.join()} ${(await view(b)).state}`, `4/4 Showdown ${b} done`);
+
+  // 5b. What is Called at Showdown is done, not taken for the end (12-29 user:
+  // "하나가 남아서 거기서 call을 하는데 그냥 끝나버려"). A board with no steps.
+  {
+    const LEFT = {
+      options: [
+        ['커밋하고 올린다', '', 'Turn'],
+        ['더 본다', ''],
+      ],
+    };
+    const word = (id) => got(id).split('\n\n')[0];
+    const refused = (how) => call('boards.press', { button: 'call', ...how }).then(() => 'taken', (err) => err.message);
+    const z = await open('끝에서 고름', 'River · High Card', { options: [['마친다', '']] });
+    expect('the end is a choice at Showdown only', await refused({ id: z, pick: 'end' }), 'the board is not at Showdown');
+    v = await press(z, 1, 'Showdown · High Card');
+    expect('a Showdown report that offers nothing: a Call ends', `${at(v)} ${does(v)}`, '- Showdown end');
+    v = await raise(z, '이것도', 'Showdown · High Card', LEFT);
+    expect('one with options: each goes on, to the stage it goes back to when it names one', `${at(v)} ${does(v)}`, '- Showdown Turn, -');
+    const leaves = await call('boards.endDay', { call: [z] });
+    expect("the day's end leaves it", `${leaves.ended.length} ${leaves.failed.map((f) => f.why).join()} ${(await view(z)).state}`, '0 steps are left mine');
+    v = await press(z, 1, 'River · High Card', { options: [['마친다', '']] });
+    expect('Called, its session is told; done and checked, it comes back at River', `${v.state} ${at(v)} | ${word(z)}`, 'mine - River | Call: 1. 커밋하고 올린다');
+    await press(z, 1, 'Showdown · High Card', LEFT);
+    v = await press(z, 1, 'Flop · High Card', LEFT);
+    expect('a stage before the one it goes back to is not taken', at(v), '- Showdown');
+    v = await press(z, 2, 'Turn · High Card', LEFT);
+    expect('nor any, by an option that names none; it is told all the same', `${v.state} ${at(v)} | ${word(z)}`, 'mine - Showdown | Call: 2. 더 본다');
+    v = await press(z, 'own', 'Showdown · High Card', LEFT, '이렇게 해 줘');
+    expect("so are the person's own words", `${v.state} ${at(v)} | ${word(z)}`, 'mine - Showdown | Call: 이렇게 해 줘');
+    const told = got(z);
+    v = await call('boards.press', { id: z, button: 'call', pick: 'end' });
+    expect('the end picked by itself ends it, and its session hears nothing', `${v.state} ${got(z) === told} ${(await view(z)).records.at(-1).text}`, 'done true Call · 여기서 끝내기');
+    const y = await open('끝에서 말함', 'River · High Card', { options: [['마친다', '']] });
+    await press(y, 1, 'Showdown · High Card');
+    v = await press(y, 'own', 'Showdown · High Card', {}, '이것만 더');
+    expect('own words go on where the report offers nothing too', `${v.state} | ${word(y)}`, 'mine | Call: 이것만 더');
+    expect('and a plain Call ends it as ever', (await call('boards.press', { id: y, button: 'call' })).state, 'done');
+    // Taken on to its next step by own words and cut short there, it is not at Showdown any more.
+    const cut = await open('다음 스텝에서 끊김', 'Flop · High Card', PLAN);
+    await press(cut, 1, 'River · High Card · 스텝 1/3', DONE);
+    await press(cut, 1, 'River · High Card · 스텝 2/3', { options: [['마무리', '']] });
+    await press(cut, 1, 'Showdown · High Card · 스텝 2/3');
+    writeFileSync(join(rec, 'hang-after'), '1');
+    next('Turn · High Card · 스텝 3/3', { options: [['넣고 본다', '']] }, `next-reply.b${cut}`);
+    await call('boards.press', { id: cut, button: 'call', pick: 'own', text: '다음 스텝도' });
+    await until('the next step', async () => at(await view(cut)) === '3/3 Turn');
+    await call('boards.stop', { id: cut });
+    rmSync(join(rec, 'hang-after'));
+    await until('the stop', async () => (await view(cut)).state === 'mine');
+    v = await view(cut);
+    // (Pressed again on the same report, a Call goes on from how the board stood when it came: 6.)
+    expect('a board cut short in the step its own words took it to does not end by a Call', `${at(v)} ${does(v)}`, '3/3 Turn 2');
+    // What a Call back left running reports late, on a board the person has gone on with.
+    const late = await open('늦은 보고', 'Showdown · High Card', { options: [['BGWATCH 2 FOR-PERSON 고친다', '', 'Turn']] });
+    await press(late, 1, 'Turn · High Card', { options: [['이어 간다', '']], waits: ['person', 'PR 1 머지'] });
+    writeFileSync(join(rec, `own-reply.b${late}`), '[River · High Card] 확인했습니다.\n\n```royal\n' + JSON.stringify({ analysis: [['지금', '확인함']] }) + '\n```');
+    v = await press(late, 1, 'Showdown · High Card');
+    const past = `${at(v)} ${does(v)}`;
+    const n = await reportsOf(late);
+    await until('the late report', async () => (await reportsOf(late)) > n && (await view(late)).state === 'mine', 15000);
+    v = await view(late);
+    expect('a late report of a Call back moves no board that is past it', `${past} | ${at(v)} ${does(v)}`, '- Showdown end | - Showdown end');
+  }
 
   // 6. Pressed again on the same report: from how the board stood when it came.
   const c = await atRiver('두 번 누르기');
@@ -415,7 +478,7 @@ try {
     const n = await reportsOf(x);
     await until('its report', async () => (await reportsOf(x)) === n + 1 && (await view(x)).state === 'mine');
     const v = await view(x);
-    expect('at Showdown the next step of a late report goes on in the step the board is in', `${at(v)} ${v.about} ${does(v)}`, '2/3 Showdown 1 2, end, end');
+    expect('at Showdown the next step of a late report goes on in the step the board is in', `${at(v)} ${v.about} ${does(v)}`, '2/3 Showdown 1 2, Turn, -');
   });
   late.push(async () => {
     const x = await atRiver('스스로 이어 간 답');

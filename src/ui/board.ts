@@ -42,7 +42,9 @@ const ZONE_TEXT: Record<Zone, string> = { left: '왼쪽에 열기', right: '오�
 
 // What the person has on a card and has not sent yet.
 interface CardUi {
-  pick: string; // an option's number, or 'own'
+  pick: string; // an option's number, 'own', or 'end' (여기서 끝내기)
+  // The report it was picked on.
+  on: string | null;
   own: string;
   // Pictures put with the own words (pasted, dropped or picked with +).
   pics: Picture[];
@@ -108,7 +110,7 @@ let late = false;
 
 const uiOf = (id: number): CardUi => {
   let u = uis.get(id);
-  if (!u) uis.set(id, (u = { pick: '1', own: '', pics: [], ask: '', archive: false, note: '', more: false, prompt: false, result: '', steps: false, keep: false }));
+  if (!u) uis.set(id, (u = { pick: '1', on: null, own: '', pics: [], ask: '', archive: false, note: '', more: false, prompt: false, result: '', steps: false, keep: false }));
   return u;
 };
 const openIds = (): number[] => cols.flat();
@@ -396,6 +398,11 @@ function took(id: number, view: BoardView): void {
     u.pick = '1';
     u.keep = !sent.has(id) && (!!u.own.trim() || u.pics.length > 0 || writingIn(id));
   }
+  // What was picked is of the report it was picked on: when another has come,
+  // while the card was closed too, the recommended option is chosen again.
+  const report = view.records.filter((r) => r.kind === 'report').at(-1)?.at ?? '';
+  if (u.on !== null && u.on !== report) u.pick = '1';
+  u.on = report;
   // The conversation drawn so far stays when the core's copy is not newer.
   const items = view.log.length ? itemsFromLog(view.log) : had && had.items.length ? had.items : fromRecords(view);
   // Words still coming are not in the core's copy (it keeps them once they are
@@ -434,6 +441,12 @@ async function look(id: number): Promise<void> {
   } finally {
     looks.delete(id);
   }
+}
+
+// Whether a card, open or not, holds words or pictures the person has not sent.
+export function unsent(id: number): boolean {
+  const u = uis.get(id);
+  return !!u && (!!u.own.trim() || u.pics.length > 0);
 }
 
 // Whether the person is in a card's box for their own words.
@@ -1129,13 +1142,13 @@ function wordsEl(words: string | null): HTMLElement[] {
 }
 
 // How a board goes on once the step it waits for is done. A Call at Showdown
-// ends the board: the session would not be told there.
+// may end the board (callOn): the session would not be told then.
 function handSays(b: Board, h: NonNullable<Board['hand']>, u: CardUi): string {
   const mine = h.words === null;
   if (h.watched) return mine ? '하시면 판이 알아채고 스스로 이어 갑니다. Call을 누르지 않아도 됩니다.' : `그 사람이 아직 모르면 ${h.words ? '이 말을 보내' : '알려'} 주세요. 그 일이 되면 판이 알아채고 스스로 이어 갑니다. 전했거나 이미 아는 일이면 보류해 두셔도 이어 갑니다.`;
   const none = `지금은 지켜보지 않습니다. ${mine ? '하신 뒤' : '그 일이 되면'} `;
-  if (b.stage !== 'Showdown') return `${none}Call을 누르세요.`;
-  return `${none}Raise로 '${mine ? '했습니다' : '됐습니다'}'라고 알려 주세요.${callOn(b, u).ends ? ' 여기서 Call은 판을 끝냅니다.' : ''}`;
+  if (!callOn(b, u).ends) return `${none}Call을 누르세요.`;
+  return `${none}Raise로 '${mine ? '했습니다' : '됐습니다'}'라고 알려 주세요. 여기서 Call은 판을 끝냅니다.`;
 }
 
 const waitsOnWork = (b: Board): boolean => b.bg.length > 0 && !b.replying;
@@ -1220,7 +1233,7 @@ function cardEl(b: Board, items: Item[]): HTMLElement {
   if (stop) {
     stop.append(icon('stop'), '멈춤');
     stop.dataset.act = 'stop';
-    stop.title = going ? '도는 답과 뒤에서 도는 일을 모두 멈춥니다(판은 그대로, 다음 단추에서 같은 대화를 이어 감)' : `${onlyWatch(b) ? '지켜보기를' : '뒤에서 도는 일을 모두'} 멈춥니다. 판은 그대로 있${b.hand ? `고, ${b.hand.words === null ? '하신 뒤에' : '그 일이 되면'} ${b.stage === 'Showdown' ? 'Raise' : 'Call'}로 알려 주시면 이어 갑니다` : '습니다'}`;
+    stop.title = going ? '도는 답과 뒤에서 도는 일을 모두 멈춥니다(판은 그대로, 다음 단추에서 같은 대화를 이어 감)' : `${onlyWatch(b) ? '지켜보기를' : '뒤에서 도는 일을 모두'} 멈춥니다. 판은 그대로 있${b.hand ? `고, ${b.hand.words === null ? '하신 뒤에' : '그 일이 되면'} 카드에 적힌 대로 알려 주시면 이어 갑니다` : '습니다'}`;
     stop.onclick = () => void stopBoard(b.id);
   }
   w.append(state, ...(stop ? [stop] : []), stageWord(b), rank, el('span', 'mono', who(b)), mc);
@@ -1350,7 +1363,7 @@ function cardEl(b: Board, items: Item[]): HTMLElement {
         `${b.hand.words === null ? '내가' : '다른 사람이'} 할 일 · ${who(b)}`,
         el('div', 'handwhat', b.hand.what || (b.card?.run.length ? "아래 '손으로 할 것'에 있습니다" : '보고에 적혀 있습니다')),
         ...wordsEl(b.hand.words),
-        el('div', 'muted', handSays(b, b.hand, u)),
+        el('div', 'muted handsays', handSays(b, b.hand, u)),
         ...bgEl(b),
       ),
     );
@@ -1470,6 +1483,11 @@ function optionsEl(b: Board, u: CardUi, working = false): HTMLElement {
     if (why) t.append(el('div', 'why', why));
     s.append(pickRow(n, u.pick === n, t));
   });
+  if (opts.length && offersEnd(b)) {
+    const t = el('div');
+    t.append(el('b', undefined, '여기서 끝내기'), el('div', 'why', '남은 것은 하지 않고 판을 끝냅니다.'));
+    s.append(pickRow('end', u.pick === 'end', t));
+  }
   // The own words: a box like the Iris window's (12-21 user: "지금 내가 쓰는 이런
   // 창 같으면 좋겠어 이건 사진첨부도 되니까"): several lines (Enter = Raise,
   // Shift+Enter = a new line), and pictures pasted, dropped or picked with +,
@@ -1573,9 +1591,15 @@ function optionsEl(b: Board, u: CardUi, working = false): HTMLElement {
 // Whether a Call goes in the person's own words: that row is chosen, or the
 // report has no options and they wrote some (callBoard).
 const inOwnWords = (b: Board, u: CardUi): boolean => (b.card?.options.length ? u.pick === 'own' : !!u.own.trim());
+// Whether the card shows the end as a choice of its own: at Showdown an option
+// of the report is work still to do, and its Call goes on (Boards.callOf).
+const offersEnd = (b: Board): boolean => b.stage === 'Showdown' && !!b.card?.options.length;
 // What a Call does on the chosen option, as the core will do it (Board.calls).
-// Of the person's own words it is known only that they end a board at Showdown.
-const callOn = (b: Board, u: CardUi): Board['calls'][number] => (inOwnWords(b, u) ? null : b.calls[b.card?.options.length ? Number(u.pick) - 1 : 0]) ?? { ends: b.stage === 'Showdown', step: null, to: nextStage(b) };
+// Of the person's own words it is known only that they go on.
+const callOn = (b: Board, u: CardUi): Board['calls'][number] =>
+  u.pick === 'end' && offersEnd(b)
+    ? { ends: true, step: null, to: null }
+    : ((inOwnWords(b, u) ? null : b.calls[b.card?.options.length ? Number(u.pick) - 1 : 0]) ?? { ends: false, step: null, to: nextStage(b) });
 
 // Where a Call takes the board: the step it starts or goes back to (J-159),
 // the earlier stage (J-82), or the next one.
@@ -1599,6 +1623,8 @@ function callSays(pane: Element | null, b: Board, u: CardUi): void {
   if (small && small.textContent !== text) small.textContent = text;
   const warn = pane?.querySelector<HTMLElement>('.result.warn');
   if (warn) warn.hidden = !callOn(b, u).ends;
+  const says = pane?.querySelector('.handsays');
+  if (says && b.hand) says.textContent = handSays(b, b.hand, u);
 }
 
 function footEl(b: Board, u: CardUi, going: boolean): HTMLElement {
@@ -1865,7 +1891,7 @@ export function cardKey(key: string): boolean {
   const b = o.view;
   const opts = b.card?.options ?? [];
   if (!opts.length || b.state !== 'mine' || b.asks.length) return false;
-  const order = [...opts.map((_, i) => String(i + 1)), 'own'];
+  const order = [...opts.map((_, i) => String(i + 1)), ...(offersEnd(b) ? ['end'] : []), 'own'];
   const u = uiOf(id);
   const at = Math.max(0, order.indexOf(u.pick));
   u.pick = order[Math.max(0, Math.min(order.length - 1, at + (key === 'ArrowDown' ? 1 : -1)))]!;
@@ -1956,7 +1982,7 @@ async function callBoard(b: Board): Promise<void> {
     changed();
     return;
   }
-  const pick: number | 'own' | undefined = own ? (u.own.trim() ? 'own' : undefined) : Number(u.pick);
+  const pick: number | 'own' | 'end' | undefined = own ? (u.own.trim() ? 'own' : undefined) : u.pick === 'end' ? 'end' : Number(u.pick);
   sent.add(b.id);
   try {
     const images = pick === 'own' ? u.pics.map(({ mediaType, data }) => ({ mediaType, data })) : undefined;

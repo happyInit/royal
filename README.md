@@ -80,7 +80,7 @@ tools/install-local.sh
 
 그 안에서 돌고 있는 것이 있거나, 다른 디스크가 걸려 있거나, 커밋을 건져 둘 자리가 없으면 한 시간마다 다시 보고, 판이 끝난 지 하루가 지나면 그대로 지웁니다. 하루 넘게 남은 것이 몇 개인지는 카드에, 디스크가 하루 사이 20GB 넘게 줄었으면 아침 인사에 보입니다.
 
-그 밖에서는 판이 끝날 때(Showdown의 Call, Fold) 다시 받을 수 있는 것만 지웁니다.
+그 밖에서는 판이 끝날 때(Showdown에서 끝내기, Fold) 다시 받을 수 있는 것만 지웁니다.
 
 - 설치하거나 내려받은 것: `package.json`과 잠금 파일이 옆에 있는 `node_modules`, 필요한 꾸러미 목록이 옆에 있는 Python 가상 환경, npm · Yarn · pnpm의 내려받기 캐시, `__pycache__`, `.terraform/providers`. 설치가 끝난 뒤 고쳤거나 손으로 넣은 꾸러미는 그것만 그 자리에 남기고, Python 가상 환경은 그런 것이 있으면 통째로 남깁니다. 설치와 거의 동시에(2초 안에) 고친 것과 같은 판 번호로 통째로 바꿔 넣은 꾸러미는 가려내지 못할 수 있으니, 꾸러미를 고쳤다면 패치 파일로도 남겨 두세요.
 - 레포 복사본: 파일이 모두 git에 든 그대로이고, 그 복사본이 아는 모든 커밋과 태그를 지우기 직전에 원격에서 다시 받을 수 있을 때. 임시 보관(stash)이나 git이 무시하는 파일(꾸러미는 빼고), `.git`에만 있는 것이 하나라도 있으면 남깁니다.
@@ -208,7 +208,7 @@ What is made only to try something out (copies to change, what stands in for a r
 
 While something in it is in use, a disk is mounted in it, or there is no room to save its commits, Royal looks again every hour, and a day after the board's end it goes all the same. The card says how many things have been there for over a day, and the next day's greeting says so when the disk lost more than 20 GB since the day before.
 
-From the rest of the folder, the board's end (a Call at Showdown, or Fold) deletes only what can be had again.
+From the rest of the folder, the board's end (at Showdown, or by Fold) deletes only what can be had again.
 
 - What was installed or downloaded: `node_modules` with its `package.json` and lock file beside it, Python virtual environments with the list of what they need beside them, the download caches of npm, Yarn and pnpm, `__pycache__`, and `.terraform/providers`. A package changed after the install, or put in by hand, stays where it is while the others go; a Python environment with such a thing in it stays whole. A change made in the same breath as the install (within two seconds), and one's own copy put in whole under the same version number, may not be told from what was installed, so keep a change to a package as a patch file too.
 - Copies of repositories, when every file is as git keeps it and every commit and tag the copy knows of can be had again from its remote just before it goes. One with a stash, a file git ignores (besides packages) or anything that is in its `.git` alone stays.

@@ -131,7 +131,7 @@ export function boardInstructions(flow: Flow, name: string | null = null, folder
     'Close each report with a block Royal draws the board card from, fenced as ```royal, holding one JSON object: {"analysis": [["label", "text"], ...], "options": [["what to do", "why, in short"], ...], "run": [["what it does", "the command"], ...]}.',
     '- steps: only for work that goes in steps, as said above, and only until a Call settles them or when they change: [["the step, in a few words", "what shows that it is over"], ...], in order, in the person\'s language, without numbers.',
     '- analysis: two to six short rows in the person\'s language, such as what you understood, how heavy it is, what you found.',
-    '- options: what the person can choose next, your recommendation first: as many as there really are, one to five. Do not make options up to fill a number. None at Showdown.',
+    '- options: what the person can choose next, your recommendation first: as many as there really are, one to five. Do not make options up to fill a number. At Showdown give options only for what is still to do (a Raise there may ask for more), each with its third item (below), the stage it goes back to or "next step"; with nothing to do, none. Never offer to end the board there: Royal shows that choice itself.',
     // 12-24 (user 14:47 · 15:03 via planning: "직접 수정해야할 부분이나 아니면 cli
     // 명령어 쳐야하는 것들은 전부 다 복사할 수 있는 형태로" · "머지하거나 이런것들도
     // 기본적으로 cli 명령어를 주거나"): all the person does by hand, copyable.

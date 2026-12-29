@@ -1430,11 +1430,24 @@ function createWindow(): void {
           const downTitle = String(await run(`document.querySelector('${P(bd)} [data-act="stop"]')?.title ?? ''`));
           await click(`${P(bd)} [data-act="stop"]`);
           const downSays = await until(`/^지금은 지켜보지 않습니다. 하신 뒤 Raise로 .* Call은 판을 끝냅니다.$/.test(document.querySelector('${P(bd)} .cs.hand .muted')?.textContent ?? '')`, 5_000);
+          // Words typed go to the board there, and the line says so with the button; taken out again, it ends it again.
+          const typeAt = (id: number, words: string): Promise<unknown> => run(`(() => { const f = document.querySelector('${P(id)} .free'); f.focus(); f.value = ${JSON.stringify(words)}; f.dispatchEvent(new Event('input')); return true; })()`);
+          await typeAt(bd, '했습니다');
+          const lineFollows = (await run(`/하신 뒤 Call을 누르세요.$/.test(document.querySelector('${P(bd)} .handsays')?.textContent ?? '') && document.querySelector('${P(bd)} [data-act="call"] span').textContent === '입력한 안으로 이어 가기'`)) === true;
+          await typeAt(bd, '');
+          const lineBack = (await run(`/Call은 판을 끝냅니다.$/.test(document.querySelector('${P(bd)} .handsays')?.textContent ?? '')`)) === true;
           await run(`document.querySelector('${P(bd)}').scrollIntoView({ inline: 'nearest', block: 'nearest' }); true`);
           await wait(600);
           const downCard = JSON.parse(String(await run(`(() => { const c = document.querySelector('${P(bd)}'); return JSON.stringify({ label: c.querySelector('.lbl').textContent, what: c.querySelector('.cs.hand .handwhat').textContent, call: c.querySelector('[data-act="call"] span').textContent, stop: !!c.querySelector('[data-act="stop"]') }); })()`))) as { label: string; what: string; call: string; stop: boolean };
           await shot('board-hand-alone');
-          console.log(`smoke: 멈춤 on a board that waits for the person's step at Showdown stops the watch, keeps the step, and says to tell it with a Raise, as Call ends it there=${/^지켜보기를 멈춥니다.*Raise로/.test(downTitle) && downSays && /^할 일 기다림/.test(downCard.label) && downCard.what === 'PR 1 머지' && downCard.call === '끝내기' && !downCard.stop}: ${JSON.stringify({ downTitle, ...downCard })}`);
+          // With an option there the Call goes on, and tells the board.
+          const bopt = ((await core.call('boards.open', { task: 'BOARD BGWATCH 60 FOR-PERSON AT-SHOWDOWN WITH-OPTION' })) as { id: number }).id;
+          await until(`/스스로 이어 갑니다/.test(document.querySelector('${P(bopt)} .cs.hand .muted')?.textContent ?? '')`, 15_000);
+          await click(`${P(bopt)} [data-act="stop"]`);
+          const callSaysIt = await until(`/^지금은 지켜보지 않습니다. 하신 뒤 Call을 누르세요.$/.test(document.querySelector('${P(bopt)} .cs.hand .muted')?.textContent ?? '') && document.querySelector('${P(bopt)} [data-act="call"] span').textContent === '1번으로 이어 가기'`, 5_000);
+          await core.call('boards.press', { id: bopt, button: 'fold' });
+          await click(`${P(bopt)} [data-act="close"]`);
+          console.log(`smoke: 멈춤 on a board that waits for the person's step at Showdown stops the watch, keeps the step, and says to tell it with a Raise, as Call ends it there=${/^지켜보기를 멈춥니다.*카드에 적힌 대로/.test(downTitle) && downSays && lineFollows && lineBack && /^할 일 기다림/.test(downCard.label) && downCard.what === 'PR 1 머지' && downCard.call === '끝내기' && !downCard.stop && callSaysIt}: ${JSON.stringify({ downTitle, ...downCard })}`);
           // A watch that dies with its session's process: the person was told that the
           // board goes on by itself, so they are told once that it does not.
           const bk = ((await core.call('boards.open', { task: 'BOARD BGWATCH 61 FOR-PERSON' })) as { id: number }).id;
@@ -1942,18 +1955,20 @@ function createWindow(): void {
           await click(`${C} .wsn`);
           const folded2 = await until(`!document.querySelector('${C} .ws .wsr')`, 3_000);
           console.log(`smoke: the next step starts at the Call=${said2}; a press shows the whole list, done, now and to come=${whole && folded2}, and the line keeps to a narrow card=${narrowFits === true}`);
-          says('Showdown · One Pair · 스텝 2/3', { options: [['나머지를 옮긴다', '', 'next step'], ['여기서 끝낸다', '']] }, `.b${st.id}`);
+          says('Showdown · One Pair · 스텝 2/3', { options: [['나머지를 옮긴다', '', 'next step'], ['옮긴 것을 고친다', '', 'Turn']] }, `.b${st.id}`);
           await click(`${C} [data-act="call"]`);
           await reported(st.id, 'Showdown · One Pair · 스텝 2/3까지');
-          const goesOn = await until(`(${line}).includes('남은 스텝 1개') && ${small} === '1번으로 스텝 3' && document.querySelector('${C} .result.warn')?.hidden === true`, 5_000);
-          // Words typed there make it a Call of their own, which ends the board: said at once, under the caret.
+          // What is Called at Showdown is done, an option or words of the person's own
+          // (12-29 user: "하나가 남아서 거기서 call을 하는데 그냥 끝나버려"). The end is a
+          // choice of its own there, which says first that a step is left.
+          const noWarn = `document.querySelector('${C} .result.warn')?.hidden === true`;
+          const goesOn = await until(`(${line}).includes('남은 스텝 1개') && ${small} === '1번으로 스텝 3' && ${noWarn}`, 5_000);
           const typeIn = (t: string): Promise<unknown> => run(`(() => { const f = document.querySelector('${C} .free'); f.focus(); f.value = ${JSON.stringify(t)}; f.dispatchEvent(new Event('input')); return true; })()`);
-          const warnedNow = `${small}.endsWith('끝내기') && document.querySelector('${C} .result.warn')?.hidden === false && /^남은 스텝이 1개 있습니다/.test(document.querySelector('${C} .result.warn').textContent)`;
-          await typeIn('여기까지');
-          const typedEnds = (await run(warnedNow)) === true;
+          await typeIn('이것도 해 주세요');
+          const typedGoes = (await run(`${small} === '입력한 안으로 이어 가기' && ${noWarn}`)) === true;
           await typeIn('');
-          await pickOne(2);
-          const warned = typedEnds && (await until(warnedNow, 3_000));
+          await run(`document.querySelector('${C} .opt input[value="end"]')?.click(); true`);
+          const warned = await until(`${small} === '끝내기' && document.querySelector('${C} .result.warn')?.hidden === false && /^남은 스텝이 1개 있습니다/.test(document.querySelector('${C} .result.warn').textContent) && /여기서 끝내기/.test(document.querySelector('${C} .opt.sel')?.textContent ?? '')`, 3_000);
           await seen();
           await shot('steps-3-left');
           if (await run(`document.getElementById('chatw').hidden`)) await click('#fab');
@@ -1961,6 +1976,64 @@ function createWindow(): void {
           const notOver = await until(`/스텝 2\\/3 · Showdown · 남은 스텝 1개/.test(document.querySelector('#day-modal .srow2[data-board="${st.id}"]')?.textContent ?? '') && !document.querySelector('#day-modal .dayrow[data-board="${st.id}"]')`, 10_000);
           await click('#day-close');
           console.log(`smoke: Showdown with a step still to do says so before a Call ends the board=${goesOn && warned}, and 하루 마무리 does not offer to end it=${notOver}`);
+          says('River · One Pair · 스텝 2/3', { options: [['나머지를 옮긴다', '', 'next step']] }, `.b${st.id}`);
+          await pickOne(2);
+          const backTo = await until(`${small} === '2번으로 Turn'`, 3_000);
+          await click(`${C} [data-act="call"]`);
+          const wentBack = await until(`/^2번으로 Turn에 갔습니다/.test(document.querySelector('${C} .result')?.textContent ?? '')`, 5_000);
+          await reported(st.id, 'River · One Pair · 스텝 2/3까지');
+          const worked = await until(`document.querySelector('${C} .st.cur')?.title === 'River' && !document.querySelector('${C} .opt input[value="end"]')`, 3_000);
+          // And ended by its own choice, reached with ↓ like the others.
+          says('Showdown · High Card', { options: [['커밋하고 올린다', '', 'Turn']] });
+          const en = (await core.call('boards.open', { task: 'BOARD 끝에서 고르기' })) as { id: number };
+          await reported(en.id, 'Showdown · High Card까지');
+          const E = card(en.id);
+          const smallE = `document.querySelector('${E} [data-act="call"] span')?.textContent`;
+          const threeOf = await until(`${smallE} === '1번으로 Turn' && document.querySelectorAll('${E} .opt').length === 3`, 3_000);
+          const reportsAt = async (id: number): Promise<number> => ((await core.call('boards.view', { id })) as { records: { kind: string }[] }).records.filter((r) => r.kind === 'report').length;
+          // Asks it again, its next report written here, and waits for that.
+          const againAt = async (block: object, send: () => Promise<unknown> = () => core.call('boards.raise', { id: en.id, text: '다시' })): Promise<void> => {
+            const had = await reportsAt(en.id);
+            says('Showdown · High Card', block, `.b${en.id}`);
+            await send();
+            for (let n = 0; n < 60 && (await reportsAt(en.id)) === had; n++) await wait(200);
+            await until(`/결정 기다림/.test(document.getElementById('board-${en.id}')?.textContent ?? '')`, 5_000);
+            await wait(300);
+          };
+          await typeAt(en.id, '이것도 해 주세요');
+          const wordsSay = (await run(`${smallE} === '입력한 안으로 이어 가기'`)) === true;
+          await againAt({ options: [['올린다', '', 'Turn'], ['더 본다', '']] }, () => click(`${E} [data-act="call"]`));
+          const wordsGo = wordsSay && (await until(`/^입력한 안으로 이어 갑니다/.test(document.querySelector('${E} .result')?.textContent ?? '') && document.querySelectorAll('${E} .opt').length === 4 && document.querySelector('${E} .free')?.value === ''`, 5_000));
+          // The end picked and not pressed is of that report: with another come while
+          // the card was closed, the recommended option is the one chosen.
+          await run(`document.querySelector('${E} .opt input[value="end"]')?.click(); true`);
+          const endPicked = await until(`${smallE} === '끝내기'`, 3_000);
+          await click(`${E} [data-act="close"]`);
+          await againAt({ options: [['남은 것을 한다', '', 'Turn']] });
+          await click(`#board-${en.id}`);
+          const ofThatReport = endPicked && (await until(`${smallE} === '1번으로 Turn' && document.querySelector('${E} .opt input[value="1"]')?.checked === true`, 5_000));
+          // Words not sent keep it from the day's end, which would drop them: a Call sends them.
+          await againAt({});
+          await typeAt(en.id, '아직 보내지 않은 말');
+          if (await run(`document.getElementById('chatw').hidden`)) await click('#fab');
+          await click('#cw-end');
+          const unsentStays = await until(`/보내지 않은 글이 있음/.test(document.querySelector('#day-modal .srow2[data-board="${en.id}"]')?.textContent ?? '') && !document.querySelector('#day-modal .dayrow[data-board="${en.id}"]')`, 10_000);
+          await click('#day-close');
+          await typeAt(en.id, '');
+          await againAt({ options: [['커밋하고 올린다', '', 'Turn']] });
+          await click(`${E} .title`);
+          await run(`(document.activeElement?.blur(), true)`);
+          win?.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Down' });
+          win?.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Down' });
+          const down = await until(`${smallE} === '끝내기' && document.querySelector('${E} .opt input[value="end"]')?.checked === true`, 3_000);
+          if (!(await run(`document.getElementById('chatw').hidden`))) await click('#cw-close');
+          await run(`(document.querySelector('${E}').scrollIntoView({ block: 'nearest', inline: 'end' }), true)`);
+          await shot('steps-4-end');
+          await click(`${E} [data-act="call"]`);
+          const endedByIt = await until(`/Showdown: 끝남/.test(document.querySelector('${E}')?.textContent ?? '')`, 5_000);
+          console.log(`smoke: at Showdown what is Called is done, an option and the person's own words=${typedGoes && wordsGo && backTo && wentBack && worked}, and 여기서 끝내기 ends the board=${threeOf && down && endedByIt}; what was picked is of its report=${ofThatReport}, and words not sent keep it from the day's end=${unsentStays}: ${JSON.stringify({ typedGoes, wordsGo, backTo, wentBack, worked, threeOf, down, endedByIt, ofThatReport, unsentStays })}`);
+          await core.call('boards.archive', { id: en.id });
+          await core.call('boards.remove', { id: en.id });
           await core.call('boards.press', { id: st.id, button: 'fold' });
           await until(`document.getElementById('day-scrim').hidden`, 3_000);
           const ends: number[] = [];
