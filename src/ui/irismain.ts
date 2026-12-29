@@ -17,6 +17,7 @@ import { applyEvent, askEl, fromItem, type Item, itemsFromLog, type Picture, put
 import { $, el, errText, load, onDrag, save } from './dom';
 import { icon } from './icons';
 import { modelWindow, openPicker, pickLabel } from './pickmodel';
+import { setSides } from './sides';
 import { changed, changedSoon } from './state';
 import { talkBox } from './talkbox';
 import { openTab } from './terminals';
@@ -39,6 +40,8 @@ let floating = false;
 let floatRect: Rect | null = load<Rect | null>(FLOAT, null);
 let menuAt = 0;
 let stick = true;
+// Iris's turn under way is on a side task a board handed on.
+let ofSide = false;
 let drawn = '';
 
 // Commands that change the agent's own settings when typed in a session go to the window's model chip instead.
@@ -314,8 +317,7 @@ function pickModel(): Promise<void> {
   }, { who: 'Iris', busy: () => !!st?.busy });
 }
 
-// Gives how many side tasks wait for the person's answer (their number is on the circle, iris.ts).
-export function initIrisMain(): Promise<number> {
+export function initIrisMain(): void {
   const input = $<HTMLTextAreaElement>('im-in');
   initFloat();
   input.addEventListener('input', () => {
@@ -381,7 +383,9 @@ export function initIrisMain(): Promise<number> {
       apply(ev);
       changedSoon();
       // A finished reply or a board's news: the chatbot counts it while it is out of sight.
-      if (ev.type === 'text' || ev.type === 'board') news();
+      // Not what she says of a side task: those wait in the list on the left (sides.ts).
+      if (ev.type === 'done') ofSide = false;
+      if ((ev.type === 'text' && !ofSide) || ev.type === 'board') news();
     } else if (name === 'iris.inbound') {
       // A message the person did not type here: their tag in a Slack thread
       // (J-112), or a side task a board handed on (12-24).
@@ -391,13 +395,16 @@ export function initIrisMain(): Promise<number> {
       const id = e.from?.kind === 'board' ? e.from.handoff : 0;
       if (id) items = items.filter((i) => i.kind !== 'handoff' || i.from.handoff !== id);
       if (e.from) items.push(fromItem(e.text, e.from));
+      ofSide = e.from?.kind === 'board';
       changed();
-      news();
+      if (!ofSide) news();
     } else if (name === 'handoff.changed') {
       void loadHandoffs();
     } else if (name === 'iris.state') {
       const s = params as Omit<IrisState, 'log'>;
       st = { ...s, log: st?.log ?? [] };
+      // (A new conversation in the middle of that turn says no 'done'.)
+      if (!s.busy) ofSide = false;
       changed();
     } else if (name === 'iris.ask') {
       news();
@@ -419,32 +426,31 @@ export function initIrisMain(): Promise<number> {
       .catch((e: unknown) => toast('Iris', errText(e), 'red'))
       .finally(() => void loadHandoffs());
   });
-  const loaded = (async () => {
+  void (async () => {
     try {
       st = await call<IrisState>('iris.state');
       fromLog(st);
     } catch {
       st = null;
     }
-    return loadHandoffs(true);
+    await loadHandoffs(true);
+    void modelWindow();
   })();
-  void loaded.then(() => modelWindow());
-  return loaded;
 }
 
-// The side tasks boards handed on, as they stand, for their lines here (12-24).
-// back: the window was emptied (a start, 새 대화), so those that wait for the
-// person and have no line come back above the others. Gives how many wait.
-async function loadHandoffs(back = false): Promise<number> {
+// The side tasks boards handed on, as they stand, for their lines here (12-24)
+// and in the list on the left (sides.ts). back: the window was emptied (a start,
+// 새 대화), so those that wait for the person and have no line come back above
+// the others.
+async function loadHandoffs(back = false): Promise<void> {
   try {
     const list = await call<Handoff[]>('boards.handoffs');
     setHandoffs(list);
+    setSides(list);
     if (back) items = [...waitingHandoffs(list, items), ...items];
     changed();
-    return list.filter((h) => h.state === 'asking').length;
   } catch {
     // The lines keep their buttons; the next change loads them again.
-    return 0;
   }
 }
 

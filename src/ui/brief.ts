@@ -14,7 +14,8 @@ import { DAY_STARTS } from '../core/boards/tally';
 import { boardList, gb, heldCount, label, rankText, stageText, waits } from './board';
 import { call, onEvent } from './bridge';
 import { openDayEnd, todayLine } from './dayend';
-import { $, ago, avatar, clock, el, hm, load, patch, save } from './dom';
+import { $, ago, avatar, clock, el, hm, load, patch, save, timeEl } from './dom';
+import { waitingSides } from './sides';
 import { changed } from './state';
 
 export interface BriefLogin {
@@ -209,6 +210,13 @@ export function briefEl(where: 'modal' | 'side', unfolded: boolean, toggle?: () 
     r.dataset.board = String(b.id);
     if (!modal) r.onclick = () => openCard(b.id);
     r.append(el('span', `dot ${l.dot || 'd-mut'}`), el('span', 't', calledBy(b)), el('span', 'bfmut', `${l.text} · ${stageText(b)} · ${rankText(b)} · ${ago(b.updatedAt)}`));
+    my.append(r);
+  }
+  // The side tasks boards handed on wait in the same list (sides.ts).
+  const sides = waitingSides();
+  if (sides.length) {
+    const r = el('div', 'bfmut sidesum');
+    r.append(`곁가지 ${sides.length} · 가장 오래된 것 `, timeEl('ago', sides[0]!.at), ' 전');
     my.append(r);
   }
   card.append(my);

@@ -194,8 +194,14 @@ shot royal-iris-6b-handoff-answered.png
 shot royal-board-9-handoff.png
 the cards say it, the board that handed them on (opened · not opened) and the new one (where it came from)
 shot royal-iris-6c-handoff-back.png
-a side task that waits comes back after 새 대화 and a start, with when it was handed on and both buttons, the answered ones do not, and the circle counts it
+a side task that waits comes back after 새 대화 and a start, with when it was handed on and both buttons, the answered ones do not, and the list on the left counts it, not the circle
 a side task that waited its turn has one line when it is said, and none comes back once answered
+shot royal-board-10-sides.png
+a board's side tasks are one folded line under its row, counted in the head of 내 차례 and not by Iris's circle, with one sound as they come
+at a side task's card the number keys press no board's buttons
+shot royal-board-11-sides-going.png
+shot royal-board-12-sides-ended.png
+a folded group says how many wait under its boards
 shot royal-board-10-mark.png
 a card says what the person corrected, 떼기 takes the mark off and a press puts it back
 shot royal-steps-1-offered.png

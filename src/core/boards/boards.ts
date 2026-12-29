@@ -1000,10 +1000,11 @@ export class Boards {
     return r ? this.handoffOf(r) : null;
   }
 
-  // The hand-offs of late, newest last, for the Iris window's lines.
+  // The hand-offs of late, and every one that waits, newest last, for the list
+  // on the left and the Iris window's lines.
   handoffList(limit = 200): Handoff[] {
-    const rows = this.db.prepare('SELECT * FROM handoffs ORDER BY id DESC LIMIT ?').all(limit) as unknown as HandoffRow[];
-    return rows.reverse().map((r) => this.handoffOf(r));
+    const rows = this.db.prepare("SELECT * FROM handoffs WHERE state = 'asking' OR id > (SELECT max(id) FROM handoffs) - ? ORDER BY id").all(limit) as unknown as HandoffRow[];
+    return rows.map((r) => this.handoffOf(r));
   }
 
   // The person said no (the Iris window's button, or Iris when they say so in
@@ -1048,7 +1049,7 @@ export class Boards {
       return [`${called(b)} · ${this.standing(b)} · ${whereNow(b)} · changed ${clock(b.updatedAt)}`, last ? `  last report: ${firstLine(last.text)}` : ''].filter(Boolean).join('\n');
     });
     // The side tasks boards handed on that wait for the person's answer (12-24).
-    for (const h of asking) lines.push(`Hand-off ${h.id}, waiting for the person's answer: from ${called({ id: h.board, name: h.boardName, title: h.boardTitle })} · ${handLine(h.request)}`);
+    for (const h of asking) lines.push(`Hand-off ${h.id}, waiting for the person's answer: from ${called({ id: h.board, name: h.boardName, title: h.boardTitle })} · ${handLine(h.request)} · why it is not that board's work: ${h.why}`);
     return lines.join('\n');
   }
 
@@ -1073,7 +1074,7 @@ export class Boards {
       ...ended.map((e) => ({ id: e.id, name: e.name, title: e.title, at: e.ended_at, text: e.state === 'done' ? '끝남' : '접음' })),
       ...handed.map((h) => {
         const nb = h.new_board === null ? null : this.label(h.new_board);
-        const said = h.state === 'asking' ? 'Iris가 묻는 중' : h.state === 'declined' ? '열지 않음' : nb ? `새 판 '${nb}'` : '새 판 열림';
+        const said = h.state === 'asking' ? '답을 기다림' : h.state === 'declined' ? '열지 않음' : nb ? `새 판 '${nb}'` : '새 판 열림';
         return { id: h.id, name: h.name, title: h.title, at: h.at, text: `곁가지 넘김 · ${said}` };
       }),
     ]
@@ -1095,7 +1096,7 @@ export class Boards {
       b.steps ? `The steps of its work:\n${stepsText(b.steps)}` : '',
       mat ? `It opened with material others wrote: ${materialName(mat.id)}, a Slack thread of ${mat.messages} messages.` : '',
       b.from ? `It opened for a side task that ${called({ id: b.from.board, name: b.from.name, title: b.from.title })} handed on (hand-off ${b.from.handoff}).` : '',
-      ...b.handoffs.map((h) => `It handed on a side task (hand-off ${h.id}), ${h.state === 'asking' ? "waiting for the person's answer" : h.state === 'declined' ? 'which the person declined' : h.opened ? `opened as ${called(h.opened)}` : 'opened as a board since deleted'}: ${h.request}`),
+      ...b.handoffs.map((h) => `It handed on a side task (hand-off ${h.id}), ${h.state === 'asking' ? "waiting for the person's answer" : h.state === 'declined' ? 'which the person declined' : h.opened ? `opened as ${called(h.opened)}` : 'opened as a board since deleted'}: ${h.state === 'asking' ? (this.handoff(h.id)?.request ?? h.request) : h.request}`),
       ...reports.map((r) => `Report at ${clock(r.at)}:\n${r.text.slice(0, 1500)}`),
       person.length ? `The person: ${person.map((r) => `${clock(r.at)} ${r.kind === 'button' ? r.text : `Raise "${r.text.slice(0, 200)}"`}`).join(' · ')}` : '',
     ]

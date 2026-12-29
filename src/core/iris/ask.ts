@@ -110,7 +110,7 @@ const ROYAL_TOOLS = [
     inputSchema: {
       type: 'object',
       properties: {
-        request: { type: 'string', description: "What the new board would do, in the person's language: one paragraph, at most 2000 characters, enough for a board that knows nothing of this one." },
+        request: { type: 'string', description: "What the new board would do, in the person's language: a first line by itself that names the work in at most 30 characters (the person sees it in a list), then one paragraph, enough for a board that knows nothing of this one. At most 2000 characters in all." },
         why: { type: 'string', description: "Why it is not this board's work: one line, at most 200 characters." },
       },
       required: ['request', 'why'],

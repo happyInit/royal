@@ -15,8 +15,9 @@ import { applyEvent, askEl, copyText, type Item, itemsFromLog, markdown, PICTURE
 import { withoutBlock } from '../core/boards/block';
 import { aboutBy, calledBy, nameWhyOf } from '../core/boards/names';
 import { channelLabel } from '../core/slackwords';
-import { $, clock, el, errText, load, patch, place, save, timeEl } from './dom';
+import { $, clock, el, errText, load, patchRows, place, save, timeEl } from './dom';
 import { icon, named } from './icons';
+import { closeSide, leaveSide, openSide, setBoards, sideAt, sideCard, sideChosen, sideCount, sideLines, sideOpen, sideOpens, sidesKey, sidesMarked, sidesOf, toOldest } from './sides';
 import { modelWindow, openPicker, pickLabel } from './pickmodel';
 import { ding } from './sound';
 import { changed, changedSoon } from './state';
@@ -97,7 +98,10 @@ const missed = new Map<number, string>();
 // Boards the person has just sent a word: they go on by that, not by themselves (took).
 const sent = new Set<number>();
 const uis = new Map<number, CardUi>();
-const unfolded = new Set<string>();
+// The groups of the list opened, kept for the next start (12-29 user, with the
+// side tasks under the boards' rows): every one was folded again at each start.
+const UNFOLDED = 'royal.boards.unfolded';
+const unfolded = new Set<string>([load<unknown>(UNFOLDED, [])].flat().filter((k): k is string => typeof k === 'string'));
 let termId: number | null = null;
 let drawn = '';
 // Each card as drawn, with what it was drawn from: the board's side and the
@@ -119,7 +123,7 @@ const byId = (id: number): Board | undefined => open.get(id)?.view ?? boards.fin
 
 // Whether any card is open (the middle is then the cards, not Iris).
 export function anyOpen(): boolean {
-  return cols.length > 0;
+  return cols.length > 0 || sideOpen();
 }
 
 // The boards as the list has them (today's briefing reads them).
@@ -140,6 +144,7 @@ export const heldCount = (): number => (held ?? cols).flat().length;
 // fit), or with the cards of last time in their places. A card opened while
 // the greeting was up stays, at the end.
 export async function startDay(how: 'start' | 'last', picks: number[]): Promise<number> {
+  leaveSide();
   const extra = openIds();
   // The app was left open: they are in their places already.
   if (how === 'last' && !held) return extra.length;
@@ -186,6 +191,7 @@ export async function putAway(): Promise<void> {
   focusId = null;
   previewId = null;
   mini.clear();
+  closeSide();
   drawn = '';
   changed();
 }
@@ -247,7 +253,12 @@ function placeAt(id: number, target: number | null, zone: Zone): void {
 // that has ended (끝남 · 접음 · 보관함) opens as the preview card instead: in
 // place of the preview there is, else at the end; with Shift (add) it opens as
 // a card of its own.
-async function openBoard(id: number, add: boolean): Promise<void> {
+// beside: it opens by itself while the person reads a side task (sides.ts). Its
+// card comes at the end, and they stay where they are: the number keys would
+// be the new card's, and the cards would slide under the mouse.
+async function openBoard(id: number, add: boolean, beside = false): Promise<void> {
+  const was = focusId;
+  if (!beside) leaveSide();
   if (isOpen(id)) {
     focusId = id;
     // Asked for from the list (or by Iris, or for its Fold box): a small card opens.
@@ -258,24 +269,33 @@ async function openBoard(id: number, add: boolean): Promise<void> {
     if (was !== null) forget(was);
     previewId = id;
   } else placeAt(id, null, 'end');
+  if (beside && was !== null && isOpen(was)) focusId = was;
   keep();
   // Asked for again: why it did not come before is over.
   if (!open.has(id)) missed.delete(id);
   // Drawn once it has come, in a few ms as a rule; one that takes longer shows
   // its place meanwhile, so that the press is seen (blankFor).
-  const slow = setTimeout(() => slideTo(id), 300);
+  const show = (): void => {
+    if (!beside) return slideTo(id);
+    drawn = '';
+    changed();
+  };
+  const slow = setTimeout(show, 300);
   await loadView(id);
   clearTimeout(slow);
   await loadList();
-  slideTo(id);
+  show();
 }
 
 // Draws the cards and slides them to one.
 function slideTo(id: number): void {
   drawn = '';
   changed();
+  intoView(`#board-main .pane[data-id="${id}"]`, 'nearest');
+}
+function intoView(what: string, block: ScrollLogicalPosition): void {
   const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
-  document.querySelector(`#board-main .pane[data-id="${id}"]`)?.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: still ? 'auto' : 'smooth' });
+  document.querySelector(what)?.scrollIntoView({ block, inline: 'nearest', behavior: still ? 'auto' : 'smooth' });
 }
 
 // A board that has ended: done, folded or put away.
@@ -305,7 +325,8 @@ function closeCard(id: number): void {
 }
 
 function setFocus(id: number): void {
-  if (focusId === id) return;
+  if (focusId === id && !sideAt()) return;
+  leaveSide();
   focusId = id;
   keep();
   drawn = '';
@@ -351,7 +372,7 @@ let waitedBefore: Map<number, boolean> | null = null;
 // open and on the screen.
 function turns(): void {
   const now = new Map(boards.filter(waits).map((b) => [b.id, !!b.hand && !b.hand.watched]));
-  const seen = (id: number): boolean => document.hasFocus() && isOpen(id) && focusId === id && !mini.has(id) && onScreen(id);
+  const seen = (id: number): boolean => document.hasFocus() && isOpen(id) && focusId === id && !sideAt() && !mini.has(id) && onScreen(id);
   const before = waitedBefore;
   if (before && [...now].some(([id, alone]) => (!before.has(id) || (alone && !before.get(id))) && !seen(id))) ding();
   waitedBefore = now;
@@ -510,7 +531,7 @@ export const stageText = (b: Board): string => `${b.steps ? `스텝 ${b.steps.at
 // ---- The lists on the left
 
 function li(b: Board): HTMLElement {
-  const sel = isOpen(b.id) && b.id === focusId;
+  const sel = isOpen(b.id) && b.id === focusId && !sideAt();
   const r = el('div', `li${sel ? ' sel' : isOpen(b.id) ? ' open' : ''}`);
   r.id = `board-${b.id}`;
   r.dataset.id = String(b.id);
@@ -541,7 +562,7 @@ function li(b: Board): HTMLElement {
 // closing drops: words, pictures, an open Check or Fold box.
 function rowPress(id: number, e: MouseEvent): void {
   if (e.detail > 1) return;
-  if (isOpen(id) && focusId === id && !mini.has(id) && onScreen(id)) {
+  if (isOpen(id) && focusId === id && !sideAt() && !mini.has(id) && onScreen(id)) {
     const u = uiOf(id);
     if (u.own.trim() || u.pics.length || u.ask || u.note.trim()) {
       toast('판', '이 카드에 보내지 않은 글 · 사진이나 열어 둔 Check · Fold 상자가 있어 닫지 않았습니다. 보내거나 지운 뒤 다시 누르세요.', 'amber');
@@ -554,8 +575,9 @@ function rowPress(id: number, e: MouseEvent): void {
 }
 
 // Whether a card shows now: a good part of it inside the cards' area.
-function onScreen(id: number): boolean {
-  const p = document.querySelector<HTMLElement>(`#board-main .pane[data-id="${id}"]`);
+const onScreen = (id: number): boolean => inSight(`.pane[data-id="${id}"]`);
+function inSight(card: string): boolean {
+  const p = document.querySelector<HTMLElement>(`#board-main ${card}`);
   const m = document.getElementById('board-main');
   if (!p || !m || m.hidden) return false;
   const r = p.getBoundingClientRect();
@@ -572,19 +594,66 @@ function group(box: HTMLElement, key: string, name: string, list: Board[], alway
     const c = el('span', 'cnt');
     const decide = list.filter((b) => !byHand(b)).length;
     const hand = list.length - decide;
+    const sides = sideCount(goToSide);
     if (decide) c.append(el('span', 'dot d-amber'), `결정 ${decide}`);
-    if (hand) c.append(el('span', 'dot d-blue'), `사람 차례 ${hand}`);
+    // All three in one line only with the shorter word.
+    if (hand) c.append(el('span', 'dot d-blue'), `${decide && sides.length ? '사람' : '사람 차례'} ${hand}`);
+    c.append(...sides);
     head.append(c);
   } else {
-    head.onclick = () => {
-      if (unfolded.has(key)) unfolded.delete(key);
-      else unfolded.add(key);
-      drawn = '';
-      changed();
-    };
+    // Folded, it says how many side tasks wait under its boards.
+    const ids = list.map((b) => b.id);
+    const n = unfolded.has(key) ? 0 : sidesOf(ids);
+    if (n) {
+      const c = el('span', `cnt${sidesMarked(ids) ? ' new' : ''}`);
+      c.append(el('span', 'dot d-side'), `곁가지 ${n}`);
+      head.append(c);
+    }
+    head.onclick = () => foldGroup(key, !unfolded.has(key));
   }
   box.append(head);
-  if (always || unfolded.has(key)) for (const b of list) box.append(key === 'archive' ? arcLi(b) : li(b));
+  if (always || unfolded.has(key)) for (const b of list) box.append(...(key === 'archive' ? [arcLi(b)] : [li(b), ...sideLines(b.id, pressSide)]));
+}
+
+function foldGroup(key: string, open: boolean): void {
+  if (open) unfolded.add(key);
+  else unfolded.delete(key);
+  save(UNFOLDED, [...unfolded]);
+  drawn = '';
+  changed();
+}
+
+// ---- The side tasks (sides.ts), where they meet the boards
+
+// A side task's card, from its row or from the card of the board that handed it on.
+function showSide(id: number): void {
+  openSide(id);
+  drawn = '';
+  changed();
+  intoView('#board-main .pane.side', 'nearest');
+}
+
+// A press on its row: as on a board's, once more on the one chosen and in sight closes the card.
+function pressSide(id: number): void {
+  if (sideAt() && sideChosen() === id && inSight('.pane.side')) {
+    closeSide();
+    drawn = '';
+    changed();
+  } else showSide(id);
+}
+
+// To the oldest one that waits: its line opened, and the group of its board. It
+// goes nowhere by itself: a list that moves under the mouse opens another board.
+function goToSide(): void {
+  const to = toOldest();
+  if (!to) return;
+  const b = to.board === null ? undefined : boards.find((x) => x.id === to.board);
+  if (b && !waits(b)) foldGroup(b.state === 'later' ? 'later' : 'going', true);
+  else {
+    drawn = '';
+    changed();
+  }
+  intoView(`#boards-side .sline[data-hand="${to.hand}"]`, 'center');
 }
 
 // The archive (보관함, 12-22 user): rows asked to be deleted, waiting for a second press.
@@ -666,16 +735,18 @@ function renderList(): void {
   const box = el('div');
   // The lists hold what is not in the archive (보관함, 12-22 user).
   const live = boards.filter((b) => !b.archivedAt);
+  setBoards(boards.map((b) => ({ id: b.id, called: calledBy(b), over: b.state === 'done' || b.state === 'folded' || !!b.archivedAt })));
   const mine = live.filter(waits).sort((a, b) => a.updatedAt.localeCompare(b.updatedAt));
   group(box, 'mine', '내 차례', mine, true);
   if (!mine.length) box.append(el('div', 'emptyl', '지금 내 차례인 판이 없습니다.'));
+  box.append(...sideLines('ended', pressSide));
   group(box, 'going', '진행 중', live.filter((b) => b.state === 'going' && !b.asks.length), false);
   group(box, 'later', '보류', live.filter((b) => b.state === 'later' && !b.asks.length), false);
   // Every board that ended, not only today's (the archive takes the old ones away now).
   group(box, 'done', '끝남', live.filter((b) => b.state === 'done'), false);
   group(box, 'folded', '접음', live.filter((b) => b.state === 'folded'), false);
   group(box, 'archive', '보관함', boards.filter((b) => !!b.archivedAt), false);
-  patch($('boards-side'), [...box.childNodes]);
+  patchRows($('boards-side'), [...box.children] as HTMLElement[], (e) => e.id || [e.classList[0], e.dataset.key ?? e.dataset.side ?? e.dataset.hand ?? ''].join(' '));
 }
 
 // ---- A card
@@ -1336,10 +1407,15 @@ function cardEl(b: Board, items: Item[]): HTMLElement {
     ps.append(line);
   }
   for (const h of b.handoffs) {
-    const said = h.state === 'asking' ? 'Iris가 묻는 중' : h.state === 'declined' ? '열지 않음' : h.opened ? `새 판 ${calledBy(h.opened)}` : '새 판 열림(지운 판)';
+    const said = h.state === 'asking' ? '답을 기다림' : h.state === 'declined' ? '열지 않음' : h.opened ? `새 판 ${calledBy(h.opened)}` : '새 판 열림(지운 판)';
     const line = el('div', `prompt hand ${h.state}`, `곁가지 넘김 · ${said} · ${h.request}`);
     line.dataset.handoff = String(h.id);
     if (h.opened) goTo(line, h.opened.id);
+    else if (h.state === 'asking') {
+      const look = el('button', 'x', '보기');
+      look.onclick = () => showSide(h.id);
+      line.append(look);
+    }
     ps.append(line);
   }
   const over = overEl(b);
@@ -1830,7 +1906,12 @@ function renderPanes(): void {
   const have = [...main.children] as HTMLElement[];
   const olds = have.filter((n) => n.classList.contains('colx'));
   const sashes = have.filter((n) => n.classList.contains('sash'));
-  const many = openIds().length > 1;
+  // A side task's card is at the right end, in a place of its own.
+  const side = sideCard((id) => {
+    const b = boards.find((x) => x.id === id);
+    return b ? { ended: b.state === 'done' || b.state === 'folded', look: () => void showBoard(id) } : null;
+  });
+  const many = openIds().length + (side ? 1 : 0) > 1;
   const kids: HTMLElement[] = [];
   cols.forEach((c, ci) => {
     if (ci) {
@@ -1850,7 +1931,7 @@ function renderPanes(): void {
     for (const id of c) {
       const node = cardFor(id);
       if (!node) continue;
-      node.classList.toggle('focus', many && focusId === id && !mini.has(id));
+      node.classList.toggle('focus', many && focusId === id && !sideAt() && !mini.has(id));
       node.classList.toggle('preview', previewId === id);
       node.classList.toggle('mini', mini.has(id));
       cards.push(node);
@@ -1858,8 +1939,18 @@ function renderPanes(): void {
     place(col, cards);
     kids.push(col);
   });
+  if (side) {
+    side.classList.toggle('focus', many && sideAt());
+    const col = main.querySelector<HTMLElement>(':scope > .sidecol') ?? el('div', 'sidecol');
+    place(col, [side]);
+    kids.push(col);
+  }
+  // A card that comes before it (a board Iris opened) does not push it away from
+  // under the mouse of the person who reads it.
+  const stays = side && sideAt() && side.isConnected && olds.length !== cols.length ? side.getBoundingClientRect().left : null;
   place(main, kids);
-  main.classList.toggle('one', cols.length <= 1 && openIds().length <= 1);
+  if (stays !== null) main.scrollLeft += side!.getBoundingClientRect().left - stays;
+  main.classList.toggle('one', cols.length <= 1 && openIds().length <= 1 && !side);
   back?.();
 }
 
@@ -1879,6 +1970,9 @@ function pressOn(id: number, act: string): boolean {
 }
 
 export function cardKey(key: string): boolean {
+  // At a side task's card they are for no board's: a digit there would press a
+  // button of the board beside it.
+  if (sideAt()) return false;
   const ids = openIds();
   const id = focusId !== null && ids.includes(focusId) ? focusId : ids.length === 1 ? ids[0]! : null;
   const o = id === null ? undefined : open.get(id);
@@ -1945,7 +2039,7 @@ function renderTerm(): void {
 }
 
 export function renderBoards(): void {
-  const key = JSON.stringify([boards, cols, focusId, [...unfolded]]);
+  const key = JSON.stringify([boards, cols, focusId, [...unfolded], sidesKey()]);
   if (key !== drawn) {
     drawn = key;
     renderList();
@@ -2149,7 +2243,7 @@ function initDrag(): void {
     const area = dropArea(e.target);
     if (!area || dragId === null) return;
     e.preventDefault();
-    const pane = (e.target as HTMLElement).closest('#board-main .pane') as HTMLElement | null;
+    const pane = (e.target as HTMLElement).closest('#board-main .pane:not(.side)') as HTMLElement | null;
     if (pane) {
       const z = zoneOf(pane, e);
       if (pane.dataset.dz !== z || !pane.querySelector('.dzov')) {
@@ -2175,13 +2269,14 @@ function initDrag(): void {
     if (!area) return;
     e.preventDefault();
     const id = Number(e.dataTransfer?.getData('text/plain') || dragId);
-    const pane = (e.target as HTMLElement).closest('#board-main .pane') as HTMLElement | null;
+    const pane = (e.target as HTMLElement).closest('#board-main .pane:not(.side)') as HTMLElement | null;
     const z = pane ? zoneOf(pane, e) : 'end';
     clearZones();
     dragId = null;
     if (!Number.isInteger(id) || id < 1 || !byId(id)) return;
     // A board put somewhere by hand stays there: the preview card dropped is kept.
     if (id === previewId) previewId = null;
+    leaveSide();
     placeAt(id, pane ? Number(pane.dataset.id) : null, z);
     keep();
     void refresh(id);
@@ -2260,7 +2355,10 @@ export function initBoards(hold = false): void {
   onEvent((name, params) => {
     if (name === 'board.opened') {
       // A new board (from '새 작업' or opened by Iris): its card opens at the end.
-      void openBoard((params as { id: number }).id, true);
+      // One Iris opens while the person reads another side task comes beside.
+      const p = params as { id: number; by: 'person' | 'iris' };
+      const writes = document.activeElement instanceof HTMLTextAreaElement || document.activeElement instanceof HTMLInputElement;
+      void openBoard(p.id, true, p.by === 'iris' && sideAt() && !sideOpens() && !writes);
       return;
     }
     if (name === 'board.event') {

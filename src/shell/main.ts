@@ -1845,7 +1845,8 @@ function createWindow(): void {
           // One that waits for the person outlives the window's lines (12-28: a
           // restart had left three with no button): 새 대화 and a start bring its
           // line back from Royal's record, when it was handed on and both buttons
-          // with it, and not the answered ones; the circle counts it at the start.
+          // with it, and not the answered ones. The list on the left counts it, the
+          // circle does not (12-29).
           const asking = (box: string): string => `[...document.querySelectorAll('#${box} .imhand')].filter((l) => l.querySelector('[data-act="handoff-open"]') && l.querySelector('[data-act="handoff-no"]'))`;
           const circle = `(document.getElementById('fabbadge').hidden ? '0' : document.getElementById('fabbadge').textContent)`;
           const windowAgain = async (): Promise<void> => {
@@ -1861,13 +1862,14 @@ function createWindow(): void {
           // The core has no line of it left, as after a restart of the app.
           const coreLines = ((await core.call('iris.state', {})) as { log: unknown[] }).log.length;
           await windowAgain();
-          const counted = await until(`${circle} === '2'`, 5_000);
+          const inHead = (n: number): string => `(document.querySelector('#boards-side .gl[data-key="mine"] .sn')?.textContent ?? '') === '${n ? `곁가지 ${n}` : ''}'`;
+          const counted = await until(`${circle} === '1' && ${inHead(1)}`, 5_000);
           await click('#fab');
           const inChat = await until(`${asking('msgs')}.length === 1 && document.querySelectorAll('#msgs .imhand').length === 1`, 5_000);
           const backText = String(await run(`(document.querySelector('#msgs .imhand')?.innerText ?? '').replace(/\\n+/g, ' / ')`));
           await shot('iris-6c-handoff-back');
           await click('#cw-close');
-          console.log(`smoke: a side task that waits comes back after 새 대화 and a start, with when it was handed on and both buttons, the answered ones do not, and the circle counts it=${cameOne && afterNew && coreLines === 0 && counted && inChat && /판에서 넘김 · \d\d:\d\d \/ /.test(backText)}: ${JSON.stringify({ cameOne, afterNew, coreLines, counted, inChat, backText: backText.slice(0, 120) })}`);
+          console.log(`smoke: a side task that waits comes back after 새 대화 and a start, with when it was handed on and both buttons, the answered ones do not, and the list on the left counts it, not the circle=${cameOne && afterNew && coreLines === 0 && counted && inChat && /판에서 넘김 · \d\d:\d\d \/ /.test(backText)}: ${JSON.stringify({ cameOne, afterNew, coreLines, counted, inChat, backText: backText.slice(0, 120) })}`);
           // One that waits its turn while Iris answers has its line from the record
           // when the window loads again; said at last, it moves there, not twice.
           await core.call('iris.send', { text: 'SLOW 곁가지가 차례를 기다림' });
@@ -1883,7 +1885,7 @@ function createWindow(): void {
           const twoWait = await inRecord(2);
           await windowAgain();
           await click('#newhand');
-          const bothBack = await until(`${asking('im-msgs')}.length === 2 && ${circle} === '3'`, 5_000);
+          const bothBack = await until(`${asking('im-msgs')}.length === 2 && ${circle} === '1' && ${inHead(2)}`, 5_000);
           await core.call('iris.stop', {});
           const saidAtLast = (await until(`/^board turn/.test([...document.querySelectorAll('#im-msgs > *')].at(-1)?.textContent ?? '')`, 20_000)) && (await irisQuiet());
           const handIds = String(await run(`JSON.stringify(${asking('im-msgs')}.map((l) => l.dataset.handoff))`));
@@ -1893,9 +1895,166 @@ function createWindow(): void {
           await click('#im-close');
           await windowAgain();
           await click('#newhand');
-          const noneBack = await until(`${circle} === '1' && ${asking('im-msgs')}.length === 0`, 5_000);
+          const noneBack = await until(`${circle} === '1' && ${asking('im-msgs')}.length === 0 && ${inHead(0)}`, 5_000);
           await click('#im-close');
           console.log(`smoke: a side task that waited its turn has one line when it is said, and none comes back once answered=${twoWait && bothBack && saidAtLast && movedDown && noneWait && noneBack}: ${JSON.stringify({ twoWait, bothBack, saidAtLast, movedDown, noneWait, noneBack, handIds })}`);
+          // The side tasks where the boards are (sides.ts, 12-29 user: "그 판이 접히는
+          // 모양으로 밑에 붙으면 좀 덜깨지지 않을까?"): one folded line under the row of the
+          // board that handed them on, with one sound as they come, and a card of their
+          // own at the right end.
+          await run(`(() => { const make = AudioContext.prototype.createOscillator; AudioContext.prototype.createOscillator = function () { window.__rung = (window.__rung ?? 0) + 1; return make.call(this); }; window.__rung = 0; return true; })()`);
+          const rung = async (): Promise<number> => Number(await run('window.__rung'));
+          const foldAt = (key: number | string): string => `document.querySelector('#boards-side .sfold[data-side="${key}"]')`;
+          const handsOf = async (id: number): Promise<number[]> => ((await core.call('boards.handoffs', {})) as { id: number; board: number; state: string }[]).filter((h) => h.board === id && h.state === 'asking').map((h) => h.id);
+          const sideCard = `document.querySelector('#board-main > .sidecol:last-child > .pane.side')`;
+          const sideText = async (): Promise<string> => String(await run(`(${sideCard}?.innerText ?? '').replace(/\\n+/g, ' / ')`));
+          const recordsOf = async (id: number): Promise<number> => ((await core.call('boards.view', { id })) as { records: unknown[] }).records.length;
+          // The board's own turn makes no sound here (its card is looked at), and what
+          // its news adds to Iris's circle is the same with side tasks and without:
+          // the sound is theirs, and the circle counts none of them nor her words on them.
+          await run('document.hasFocus = () => true; true');
+          const sd = (await core.call('boards.open', { task: 'BOARD 곁가지를 목록에서' })) as { id: number };
+          const turnOfSd = `/결정 기다림/.test(document.getElementById('board-${sd.id}')?.textContent ?? '') && document.getElementById('board-${sd.id}').classList.contains('sel')`;
+          await until(turnOfSd, 15_000);
+          const counts = async (text: string): Promise<string> => {
+            if (await run(`document.getElementById('chatw').hidden`)) await click('#fab');
+            await click('#cw-close');
+            await run(`(document.querySelector('#board-main .pane[data-id="${sd.id}"]').scrollIntoView({ block: 'nearest', inline: 'end' }), true)`);
+            await wait(4200);
+            await run('window.__rung = 0; true');
+            const had = await recordsOf(sd.id);
+            await core.call('boards.raise', { id: sd.id, text });
+            for (let n = 0; n < 60 && (await recordsOf(sd.id)) < had + 2; n++) await wait(250);
+            await until(turnOfSd, 5_000);
+            await irisQuiet();
+            await wait(300);
+            return String(await run(circle));
+          };
+          const without = await counts('그냥 물음');
+          const silentTurn = (await rung()) === 0;
+          const arrives = until(`${foldAt(sd.id)}?.classList.contains('new')`, 20_000);
+          const withThem = await counts('HANDOFF3 곁가지');
+          const markedAs = await arrives;
+          const oneLine = await until(`document.getElementById('board-${sd.id}')?.nextElementSibling === ${foldAt(sd.id)} && /^곁가지 3 ▸/.test(${foldAt(sd.id)}?.textContent ?? '') && ${inHead(3)} && !document.querySelector('#boards-side .sline')`, 5_000);
+          const rangOnce = silentTurn && (await rung()) === 2;
+          const notCounted = without === withThem && Number(without) > 0;
+          const fades = await until(`!${foldAt(sd.id)}.classList.contains('new')`, 6_000);
+          const [hand1 = 0, hand2 = 0, hand3 = 0] = await handsOf(sd.id);
+          const sideRow = (h: number): string => `#boards-side .sline[data-hand="${h}"]`;
+          await click(`#boards-side .sfold[data-side="${sd.id}"]`);
+          const opened2 = await until(`document.querySelectorAll('#boards-side .sline').length === 3 && /^↳ /.test(document.querySelector('${sideRow(hand1)}')?.textContent ?? '')`, 3_000);
+          await click(sideRow(hand1));
+          const cardUp = await until(`!!${sideCard} && document.querySelector('${sideRow(hand1)}').classList.contains('sel') && !document.querySelector('#boards-side .li.sel')`, 3_000);
+          const cardSays = await sideText();
+          await run(`(document.getElementById('board-${sd.id}').scrollIntoView({ block: 'center' }), true)`);
+          await wait(800);
+          await shot('board-10-sides');
+          console.log(`smoke: a board's side tasks are one folded line under its row, counted in the head of 내 차례 and not by Iris's circle, with one sound as they come=${markedAs && oneLine && rangOnce && notCounted && fades}: ${JSON.stringify({ markedAs, oneLine, rangOnce, without, withThem, fades })}; a press shows them, and one on a side task its card=${opened2 && cardUp && /곁가지/.test(cardSays) && /부탁한 일/.test(cardSays) && /따로 하는 까닭/.test(cardSays) && /판에서 넘김/.test(cardSays)}: ${cardSays.slice(0, 140)}`);
+          // The number keys are for no board's card meanwhile: the one beside it is
+          // open, and a 1 there would be its Call.
+          const before1 = await recordsOf(sd.id);
+          await run(`(document.activeElement?.blur(), true)`);
+          for (const k of ['1', '3']) {
+            win?.webContents.sendInputEvent({ type: 'keyDown', keyCode: k });
+            win?.webContents.sendInputEvent({ type: 'keyUp', keyCode: k });
+          }
+          await wait(600);
+          const keysOff = (await recordsOf(sd.id)) === before1 && !!(await run(`!document.getElementById('ask-${sd.id}')`));
+          // Nor is that board what they look at: as it comes back to them it sounds.
+          await wait(1500);
+          await run('window.__rung = 0; true');
+          const hadOf = await recordsOf(sd.id);
+          await core.call('boards.raise', { id: sd.id, text: '옆의 판' });
+          for (let n = 0; n < 60 && (await recordsOf(sd.id)) < hadOf + 2; n++) await wait(250);
+          await wait(600);
+          const ringsBeside = (await rung()) === 2;
+          await click(sideRow(hand1));
+          const shutByRow = await until(`!document.querySelector('#board-main .pane.side')`, 3_000);
+          // From the card of the board that handed it on, too (chosen again now).
+          await until(`document.getElementById('board-${sd.id}').classList.contains('sel')`, 3_000);
+          await run(`(document.querySelector('#board-main .pane[data-id="${sd.id}"] .prompt.hand.asking .x')?.click(), true)`);
+          const fromCard = await until(`${sideCard}?.dataset.hand === '${hand1}'`, 3_000);
+          await wait(800);
+          // 열지 않기 leaves its card a moment longer: the second press of a double click
+          // lands on it, not on the card that comes in its place.
+          const [noX = 0, noY = 0] = JSON.parse(String(await run(`(() => { const r = document.querySelector('#board-main .pane.side [data-act="side-no"]').getBoundingClientRect(); return JSON.stringify([r.left + r.width / 2, r.top + r.height / 2]); })()`))) as number[];
+          await click('#board-main .pane.side [data-act="side-no"]');
+          await wait(200);
+          const onIts = (await run(`(() => { const e = document.elementFromPoint(${noX}, ${noY}); e?.click?.(); return /열지 않기로 했습니다/.test(e?.closest('.pane.side')?.textContent ?? ''); })()`)) === true;
+          const saidNo = onIts && (await until(`!document.querySelector('#board-main .pane.side') && document.querySelectorAll('#boards-side .sline').length === 2 && ${inHead(2)} && !document.querySelector('.toast.red')`, 5_000));
+          // 새 판 열기 on one and the other read meanwhile: the new board's card comes
+          // beside it, and neither the card read nor the keys go to the new one.
+          const boardCards = `document.querySelectorAll('#board-main .pane[data-id]')`;
+          await click(sideRow(hand2));
+          await until(`${sideCard}?.dataset.hand === '${hand2}'`, 3_000);
+          const cardsWere = Number(await run(`${boardCards}.length`));
+          await click('#board-main .pane.side [data-act="side-open"]');
+          const openingNow = await until(`(() => { const b = document.querySelector('#board-main .pane.side [data-act="side-open"]'); return b?.disabled && b.textContent === '여는 중'; })()`, 1_500);
+          await click(sideRow(hand3));
+          await until(`${sideCard}?.dataset.hand === '${hand3}'`, 3_000);
+          const leftOf = async (): Promise<number> => Number(await run(`${sideCard}?.getBoundingClientRect().left ?? -1`));
+          await until(`${boardCards}.length === ${cardsWere + 1} && document.querySelectorAll('#boards-side .sline').length === 1 && ${inHead(1)}`, 20_000);
+          const readAt = await leftOf();
+          await irisQuiet();
+          await wait(600);
+          const leftAlone = readAt > 0 && Math.abs((await leftOf()) - readAt) < 3 && (await run(`${sideCard}.dataset.hand === '${hand3}' && ${sideCard}.classList.contains('focus') && ![...${boardCards}].some((p) => p.classList.contains('focus')) && !document.querySelector('#boards-side .li.sel')`)) === true;
+          // (The list was read anew under this card as the other opened: its buttons still work.)
+          await click('#board-main .pane.side [data-act="side-no"]');
+          const noAfter = await until(`!${foldAt(sd.id)} && ${inHead(0)} && !document.querySelector('#board-main .pane.side')`, 5_000);
+          // Its line was open: the next one that comes does not open by itself. And one
+          // waited for at its own card gives its place to the board that opens for it.
+          await core.call('boards.raise', { id: sd.id, text: 'HANDOFF1 하나 더' });
+          const foldedAgain = await until(`/^곁가지 1 ▸/.test(${foldAt(sd.id)}?.textContent ?? '') && !document.querySelector('#boards-side .sline')`, 15_000);
+          await until(`/결정 기다림/.test(document.getElementById('board-${sd.id}')?.textContent ?? '')`, 10_000);
+          await irisQuiet();
+          await click(`#boards-side .sfold[data-side="${sd.id}"]`);
+          await click('#boards-side .sline');
+          await until(`!!${sideCard}`, 3_000);
+          await click('#board-main .pane.side [data-act="side-open"]');
+          const takesPlace = await until(`!document.querySelector('#board-main .pane.side') && ${inHead(0)} && (() => { const n = Math.max(...[...${boardCards}].map((p) => Number(p.dataset.id))); return n > ${sd.id} && document.getElementById('board-' + n)?.classList.contains('sel') === true; })()`, 20_000);
+          console.log(`smoke: at a side task's card the number keys press no board's buttons=${keysOff}, and the board beside it sounds as it comes=${ringsBeside}; a second press on its row closes it=${shutByRow}, and the card of its board opens it=${fromCard}; 열지 않기 and 새 판 열기 answer it there, a double click too=${saidNo && openingNow && noAfter && takesPlace}; a board that opens meanwhile leaves the card read where it is=${leftAlone}; the next one comes folded=${foldedAgain}`);
+          await irisQuiet();
+          // Under a folded group the head of the group says how many wait; a press on
+          // the count goes to the oldest, its group and its line opened, which is kept.
+          const se = (await core.call('boards.open', { task: 'HANDOFF1 접힌 묶음 안의 곁가지' })) as { id: number };
+          await until(`/결정 기다림/.test(document.getElementById('board-${se.id}')?.textContent ?? '') && ${inHead(1)}`, 15_000);
+          await irisQuiet();
+          if (await run(`/▾/.test(document.querySelector('#boards-side .gl[data-key="going"]').textContent)`)) await click('#boards-side .gl[data-key="going"]');
+          void core.call('boards.raise', { id: se.id, text: 'SLOW 일하는 중' });
+          const inFolded = await until(`/^진행 중 \\d+ ▸곁가지 1$/.test(document.querySelector('#boards-side .gl[data-key="going"]')?.textContent ?? '') && !${foldAt(se.id)}`, 5_000);
+          await click('#boards-side .gl[data-key="mine"] .sn');
+          const [handE = 0] = await handsOf(se.id);
+          const wentTo = await until(`document.getElementById('board-${se.id}')?.nextElementSibling === ${foldAt(se.id)} && !!document.querySelector('${sideRow(handE)}') && !document.querySelector('#board-main .pane.side')`, 3_000);
+          const keptOpen = /"going"/.test(String(await run(`localStorage.getItem('royal.boards.unfolded')`)));
+          await shot('board-11-sides-going');
+          await core.call('boards.stop', { id: se.id });
+          await until(`/결정 기다림/.test(document.getElementById('board-${se.id}')?.textContent ?? '')`, 10_000);
+          // Its board over, it moves to the line for those, marked and with no sound.
+          await wait(4300);
+          const quietly = await rung();
+          await core.call('boards.press', { id: se.id, button: 'fold' });
+          const movedOver = await until(`/^끝난 판의 곁가지 1 ▸/.test(${foldAt('ended')}?.textContent ?? '') && ${foldAt('ended')}.classList.contains('new') && !${foldAt(se.id)} && ${inHead(1)}`, 5_000);
+          await click('#boards-side .sfold[data-side="ended"]');
+          await click(sideRow(handE));
+          const saysEnded = await until(`/· 끝난 판/.test(${sideCard}?.querySelector('.who')?.textContent ?? '') && !!${sideCard}.querySelector('[data-act="from"]') && /에서$/.test(document.querySelector('${sideRow(handE)} .m')?.textContent ?? '')`, 3_000);
+          await wait(800);
+          await shot('board-12-sides-ended');
+          // Today's briefing says it with its own list of the person's turns.
+          if (await run(`document.getElementById('chatw').hidden`)) await click('#fab');
+          if (await run(`/펼치기/.test(document.getElementById('cw-brief').textContent)`)) await click('#cw-brief');
+          const inBrief = await until(`/^곁가지 1 · 가장 오래된 것 .+ 전$/.test(document.querySelector('#msgs .sidesum')?.textContent ?? '')`, 3_000);
+          await click('#cw-close');
+          await core.call('boards.archive', { id: se.id });
+          await core.call('boards.remove', { id: se.id });
+          const saysGone = await until(`/· 지운 판/.test(${sideCard}?.querySelector('.who')?.textContent ?? '') && !${sideCard}.querySelector('[data-act="from"]')`, 5_000);
+          const silent = (await rung()) === quietly;
+          await click('#board-main .pane.side [data-act="side-no"]');
+          const allDone = await until(`!${foldAt('ended')} && ${inHead(0)}`, 5_000);
+          // The group opened stays so over a start.
+          await windowAgain();
+          const keptOver = await until(`/▾/.test(document.querySelector('#boards-side .gl[data-key="going"]')?.textContent ?? '')`, 5_000);
+          await click('#boards-side .gl[data-key="going"]');
+          console.log(`smoke: a folded group says how many wait under its boards=${inFolded}, and a press on the count goes to the oldest, kept open over a start=${wentTo && keptOpen && keptOver}; those of a board that has ended are one line under 내 차례, with no sound=${movedOver && saysEnded && inBrief && saysGone && silent && allDone}: ${JSON.stringify({ inFolded, wentTo, keptOpen, keptOver, movedOver, saysEnded, inBrief, saysGone, silent, allDone })}`);
           // 하루 마무리 and the week's numbers (12-25): a mark on a card taken
           // off and put on, then the window: nothing chosen for the person, the
           // chosen board ends, the others stay, the cards are put away, and the

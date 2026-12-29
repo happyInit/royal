@@ -49,7 +49,7 @@ export function initSound(): void {
     // name stays 소리; whether it is on is aria-pressed and the title's first line.
     b.classList.toggle('off', !on);
     b.replaceChildren(icon(on ? 'sound' : 'soundOff'));
-    named(b, '소리', on ? '켜짐: 판이 내 차례가 되면(결정 · 내가 할 일 · 질문이나 승인) 짧은 소리를 냅니다. 누르면 끕니다.' : '꺼짐: 내 차례 소리가 꺼져 있습니다. 누르면 켭니다.');
+    named(b, '소리', on ? '켜짐: 판이 내 차례가 되거나(결정 · 내가 할 일 · 질문이나 승인) 곁가지가 오면 짧은 소리를 냅니다. 누르면 끕니다.' : '꺼짐: 내 차례 소리가 꺼져 있습니다. 누르면 켭니다.');
     b.setAttribute('aria-pressed', String(on));
   };
   b.onclick = () => {

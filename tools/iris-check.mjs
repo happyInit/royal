@@ -933,7 +933,7 @@ try {
   await until('Iris’s turn for the fourth', () => texts().filter((t) => t.startsWith('board turn ')).length === 4, 30000);
   // Today's briefing has a line for each, as the person has answered it so far.
   const hnews = (await call('boards.news', { since: new Date(Date.now() - 3_600_000).toISOString() })).filter((x) => x.text.startsWith('곁가지 넘김'));
-  expect('the briefing has a line for each hand-off', hnews.map((x) => `${x.id === ho.id}:${x.text}`).join(' | '), `true:곁가지 넘김 · Iris가 묻는 중 | true:곁가지 넘김 · 열지 않음 | true:곁가지 넘김 · 열지 않음 | true:곁가지 넘김 · 새 판 '${hnv.name}'`);
+  expect('the briefing has a line for each hand-off', hnews.map((x) => `${x.id === ho.id}:${x.text}`).join(' | '), `true:곁가지 넘김 · 답을 기다림 | true:곁가지 넘김 · 열지 않음 | true:곁가지 넘김 · 열지 않음 | true:곁가지 넘김 · 새 판 '${hnv.name}'`);
   // A word the person sends while Iris asks about a side task waits for that
   // turn to end (12-24): the turn stays the hand-off's, and still opens nothing.
   await call('boards.raise', { id: ho.id, text: 'HANDOFF9 천천히' });

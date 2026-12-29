@@ -234,13 +234,6 @@ export function irisSay(text: string): void {
   }
 }
 
-// What waits for the person as the app starts counts on the circle, as it did when it came.
-export function irisWaits(n: number): void {
-  if (open) return;
-  unread += n;
-  renderBadge();
-}
-
 // Esc: full screen goes back to a window, an open window closes.
 export function irisEsc(): boolean {
   if (!open) return false;

@@ -42,6 +42,23 @@ export function patch(box: Element, kids: Node[]): void {
   for (const o of old.slice(kids.length)) o.remove();
 }
 
+// The same for a list whose rows come and go: a row keeps its own node, found by
+// its key, as others come before it. By place alone the node under a mouse
+// button held down could turn into the row next to it, and get its press.
+export function patchRows(box: Element, kids: HTMLElement[], keyOf: (e: HTMLElement) => string): void {
+  const old = new Map([...box.children].map((n) => [keyOf(n as HTMLElement), n as HTMLElement]));
+  place(
+    box,
+    kids.map((k) => {
+      const o = old.get(keyOf(k));
+      if (!o || o.nodeName !== k.nodeName) return k;
+      old.delete(keyOf(k));
+      morph(o, k);
+      return o;
+    }),
+  );
+}
+
 function morph(o: Node, k: Node): void {
   if (!(o instanceof Element) || !(k instanceof Element)) {
     if (o.nodeValue !== k.nodeValue) o.nodeValue = k.nodeValue;
