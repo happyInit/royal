@@ -81,7 +81,7 @@ function helpOf(file: string, env: Env, cwd: string): Promise<{ text: string; co
       if (p.pid) stop(p.pid);
       end(null);
     }, LIMIT);
-    for (const s of [p.stdout, p.stderr]) s.on('data', (c: Buffer) => (out.length < MOST ? (out += c.toString('utf8')) : 0));
+    for (const s of [p.stdout, p.stderr]) s.setEncoding('utf8').on('data', (c: string) => (out.length < MOST ? (out += c) : 0));
     p.on('error', () => end(null));
     p.on('close', (code) => end({ text: out, code }));
   });
