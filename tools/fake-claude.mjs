@@ -46,6 +46,11 @@
 //   stopped first, by a turn of the session's own after it (own, whether it
 //   was stopped). THEN 500: so long (ms) with no tool before its last words.
 //   WITHBG: work runs in the background during it.
+// How things stand, which Royal puts before the first words of a new
+// conversation of Iris's (J-165), is noted in rec/stand and left out of the
+// words it answers. DIES: the process ends in the middle of the reply.
+// LATE: it says which conversation it is half a second after the message, and
+// also when it was told to end meanwhile.
 // Each message it gets is written down in rec/said. Given tokens to look for
 // (rec/needles, the Slack check), it writes down only whether any is in its
 // environment or arguments (rec/env-hits), never the values.
@@ -120,6 +125,7 @@ const GIVEN_END = "The person's word now, which your reply answers:\\n\\n";
 // What Royal tells a conversation that goes on, when it has changed (iris/chat.ts).
 const NEWS_HEAD = '[Royal] What Royal tells this session has changed';
 const NEWS_END = 'The message your reply answers:\\n\\n';
+const STAND_HEAD = '[Royal] How things stand now';
 // Royal's MCP server, started from the config as the agent would, and one of
 // its tools called once (the tools it lists are noted in rec/tools).
 function mcpCall(name, args) {
@@ -324,8 +330,16 @@ rl.createInterface({ input: process.stdin }).on('line', async (line) => {
   let text = cut < 0 ? whole : whole.slice(0, cut);
   if (text.startsWith(NEWS_HEAD)) {
     const at = text.indexOf(NEWS_END);
-    const upto = at >= 0 ? at + NEWS_END.length : text.indexOf('\\n\\n[Royal] ', NEWS_HEAD.length) + 2;
+    const stand = text.indexOf('\\n\\n' + STAND_HEAD);
+    const upto = stand >= 0 ? stand + 2 : at >= 0 ? at + NEWS_END.length : text.indexOf('\\n\\n[Royal] ', NEWS_HEAD.length) + 2;
     fs.appendFileSync(rec + '/news', JSON.stringify({ pid: process.pid, session, front, text: text.slice(0, upto) }) + '\\n');
+    text = text.slice(upto);
+  }
+  if (text.startsWith(STAND_HEAD)) {
+    // It says in its first line which line ends it (a mark of its own): that one, and no other like it.
+    const end = '\\n\\n' + /ends with the line "([^"]+)"/.exec(text)[1] + '\\n\\n';
+    const upto = text.indexOf(end) + end.length;
+    fs.appendFileSync(rec + '/stand', JSON.stringify({ pid: process.pid, session, front, text: text.slice(0, upto) }) + '\\n');
     text = text.slice(upto);
   }
   const givenEnd = text.startsWith('[Royal] ') ? text.indexOf(GIVEN_END) : -1;
@@ -339,6 +353,10 @@ rl.createInterface({ input: process.stdin }).on('line', async (line) => {
   if (mode) noteMode = mode[1];
   const img = m.content.find((c) => c.type === 'image');
   fs.appendFileSync(rec + '/said', JSON.stringify({ pid: process.pid, front, text: whole }) + '\\n');
+  if (/^LATE\\b/.test(text)) {
+    process.on('SIGINT', () => undefined);
+    await new Promise((r) => setTimeout(r, 500));
+  }
   out({ type: 'system', subtype: 'init', session_id: session, model: 'test-model', slash_commands: ['compact', 'usage', 'review'] });
   let reply;
   // Royal asks for the note (J-120).
@@ -416,6 +434,7 @@ rl.createInterface({ input: process.stdin }).on('line', async (line) => {
     void unreadTurn();
     return;
   }
+  if (/\\bDIES\\b/.test(text)) process.exit(3);
   if (text.includes('SLOWDEAF')) await new Promise((r) => setTimeout(r, 30000));
   else if (text.includes('SLOW') || fs.existsSync(rec + '/hang')) {
     const stopped = await new Promise((r) => {
@@ -480,7 +499,7 @@ rl.createInterface({ input: process.stdin }).on('line', async (line) => {
     const n = digit === 9 ? 1 : digit;
     const said = [];
     for (let i = 1; i <= n; i++) {
-      const r = await mcpCall('hand_to_iris', { request: digit === 9 ? '천천히 묻는 곁가지를 고친다' : '결제 화면 ' + i + '번 곁가지를 고친다', why: '이 판의 일과 다른 화면' });
+      const r = await mcpCall('hand_to_iris', { request: digit === 9 ? '천천히 묻는 곁가지를 고친다' : '결제 화면 ' + i + '번 곁가지를 고친다', why: '이 판의 일과\\n다른 화면' });
       said.push(r.isError ? 'refused: ' + r.text : 'ok ' + ((/hand-off (\\d+)/.exec(r.text || '') || [])[1] || '?'));
     }
     if (n === 4) {

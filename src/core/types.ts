@@ -289,6 +289,10 @@ export type ChatEvent =
   // call: that call's own id; an agent may say one call's size more than once.
   | { type: 'context'; tokens?: number; call?: string; model?: string; windows?: Record<string, number> }
   | { type: 'notice'; text: string }
+  // Iris's conversation of another day begins here (J-165): what stands above it
+  // is not in it. Royal writes it; the agent never sees it. ahead: how many of
+  // the person's last lines on the window go to the new one (they show as they are sent).
+  | { type: 'day'; ahead?: number }
   // The plan's usage (/usage): its limits as numbers, and the agent's own text.
   | { type: 'usage'; rows: UsageRow[]; text: string }
   // The answer to chatToolsRequest. For the core only; the window never gets it.

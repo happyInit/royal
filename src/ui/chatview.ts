@@ -18,6 +18,8 @@ export type Item =
   | { kind: 'thinking'; text: string }
   | { kind: 'tool'; id: string; name: string; summary: string; result?: { error: boolean; text: string } }
   | { kind: 'notice'; text: string }
+  // Iris's conversation of another day begins under it (J-165).
+  | { kind: 'day' }
   | { kind: 'usage'; rows: UsageRow[]; text: string }
   | { kind: 'board'; id: number; name: string | null; title: string; text: string };
 
@@ -56,6 +58,19 @@ export function applyEvent(items: Item[], ev: ChatEvent): void {
     case 'notice':
       items.push({ kind: 'notice', text: ev.text });
       return;
+    case 'day': {
+      // The person's words that go to the new one are here as they were sent,
+      // before Royal says so, and the end of the last reply may be under them:
+      // they move below the line.
+      const mine: Item[] = [];
+      for (let n = ev.ahead ?? 0; n > 0; n--) {
+        const i = items.findLastIndex((x) => x.kind === 'me');
+        if (i < 0) break;
+        mine.unshift(...items.splice(i, 1));
+      }
+      items.push({ kind: 'day' }, ...mine);
+      return;
+    }
     case 'usage':
       items.push({ kind: 'usage', rows: ev.rows, text: ev.text });
       return;
@@ -261,6 +276,8 @@ export function itemEl(it: Item): HTMLElement {
     }
     case 'notice':
       return el('div', 'imnote', it.text);
+    case 'day':
+      return el('div', 'imday', '여기부터 새 대화. Iris는 위의 말을 모릅니다');
     case 'usage':
       return usageEl(it.rows, it.text);
     case 'board': {
@@ -296,6 +313,8 @@ function drawnFrom(it: Item): unknown[] {
     case 'thinking':
     case 'notice':
       return [it.kind, it.text];
+    case 'day':
+      return [it.kind];
     case 'tool':
       return [it.kind, it.name, it.summary, it.result?.error, it.result?.text];
     case 'usage':

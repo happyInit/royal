@@ -1979,6 +1979,28 @@ function createWindow(): void {
           const noneBack = await until(`${circle} === '1' && ${asking('im-msgs')}.length === 0 && ${inHead(0)}`, 5_000);
           await click('#im-close');
           console.log(`smoke: a side task that waited its turn has one line when it is said, and none comes back once answered=${twoWait && bothBack && saidAtLast && movedDown && noneWait && noneBack}: ${JSON.stringify({ twoWait, bothBack, saidAtLast, movedDown, noneWait, noneBack, handIds })}`);
+          // The day turned with the app left open (J-165): what was said stays, and a
+          // line above the day's first words says where the new conversation begins,
+          // in both windows, also when the window loads again.
+          const irisDb = new DatabaseSync(path.join(process.env.ROYAL_SMOKE_DATA ?? app.getPath('userData'), 'royal.db'));
+          const irisWas = JSON.parse((irisDb.prepare("SELECT value FROM settings WHERE key = 'iris.days'").get() as { value: string }).value) as { day: string | null }[];
+          irisDb.prepare("UPDATE settings SET value = ? WHERE key = 'iris.days'").run(JSON.stringify(irisWas.map((d) => ({ ...d, day: '2000-01-01' }))));
+          irisDb.close();
+          await click('#newhand');
+          const linesNow = Number(await run(`document.querySelectorAll('#im-msgs > *').length`));
+          await run(`(() => { const i = document.getElementById('im-in'); i.value = '새 날의 첫마디'; document.getElementById('im-send').click(); })()`);
+          const lastThree = (box: string): string => `[...document.querySelectorAll('#${box} > *')].slice(-3).map((x) => x.className.split(' ')[0] + ':' + x.textContent.trim()).join(' | ')`;
+          const dayLines = `imday:여기부터 새 대화. Iris는 위의 말을 모릅니다 | imme:새 날의 첫마디 | imai:echo: 새 날의 첫마디`;
+          const dayShown = await until(`${lastThree('im-msgs')} === ${JSON.stringify(dayLines)}`, 20_000);
+          const keptAbove = Number(await run(`document.querySelectorAll('#im-msgs > *').length`)) === linesNow + 3;
+          await shot('iris-6d-day');
+          await irisQuiet();
+          await click('#im-close');
+          await windowAgain();
+          await click('#fab');
+          const dayInChat = await until(`${lastThree('msgs')} === ${JSON.stringify(dayLines)} && document.querySelectorAll('#msgs .imday').length === 1`, 5_000);
+          await click('#cw-close');
+          console.log(`smoke: the day turned with the app open: a line above the day's first words says a new conversation begins, what was said stays above it, in both windows and after a reload=${dayShown && keptAbove && dayInChat}: ${JSON.stringify({ dayShown, keptAbove, dayInChat })} ${String(await run(lastThree('im-msgs'))).slice(0, 160)}`);
           // The side tasks where the boards are (sides.ts, 12-29 user: "그 판이 접히는
           // 모양으로 밑에 붙으면 좀 덜깨지지 않을까?"): one folded line under the row of the
           // board that handed them on, with one sound as they come, and a card of their

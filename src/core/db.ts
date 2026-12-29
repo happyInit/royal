@@ -336,6 +336,8 @@ export function openDb(file: string | null): DatabaseSync {
   const db = new DatabaseSync(file ?? ':memory:');
   db.exec('PRAGMA foreign_keys = ON');
   if (file) db.exec('PRAGMA journal_mode = WAL');
+  // Another program may hold the data for a moment (a write of its own): waited for, not an error at once.
+  if (file) db.exec('PRAGMA busy_timeout = 3000');
   const row = db.prepare('PRAGMA user_version').get() as { user_version: number };
   for (let v = row.user_version; v < MIGRATIONS.length; v++) {
     db.exec('BEGIN');

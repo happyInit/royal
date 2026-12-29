@@ -21,7 +21,7 @@ import * as path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { eachLine, jsonLine } from '../lines';
 import type { ChatPick, WorkModels } from '../models';
-import type { AgentPlugin, BgTask, ChatControl, ChatEvent, ChatFrom, ChatMessage, FoundTool, ModelPick } from '../types';
+import type { AgentPlugin, BgTask, ChatControl, ChatEvent, ChatFrom, ChatMessage, Command, FoundTool, ModelPick } from '../types';
 
 // The name Royal's approval tool runs under in the conversation's MCP config.
 const OWN_SERVER = 'royal';
@@ -92,6 +92,20 @@ const OWN_TURN = 5000;
 // a shorter time from the shell: ROYAL_TAIL_MS).
 const TAIL_EVERY = Number(process.env.ROYAL_TAIL_MS) || 3000;
 
+// A conversation that lasts a day (Iris's, J-165: iris/day.ts), by its id at the agent.
+export interface ChatDay {
+  // Whether the day it began is over: asked before each message, which then starts the next one.
+  over: (session: string) => boolean;
+  // A conversation has begun, or goes on (told of each turn as it starts), or ends with its day.
+  began: (session: string) => void;
+  ended: (session: string) => void;
+  // What goes before a message of one that was not told it yet, a new one's
+  // first (session null) as a rule; null: it was. coming: the side tasks that
+  // this message or one waiting behind it brings (their hand-offs).
+  before: (session: string | null, coming: number[]) => string | null;
+  told: (session: string) => void;
+}
+
 // Who a conversation is: Iris, or one board (판) of work. Its own approval
 // socket and MCP config file (tag), the name it is told (name), where its
 // conversation id is kept (key), the prefix of its events (events), and
@@ -142,6 +156,8 @@ export interface ChatWho {
   // asked as the conversation's process starts, before its instructions.
   // null: none.
   place?: () => Promise<{ dirs: string[]; env: Record<string, string> } | null>;
+  // It lasts a day; left out: as long as the work.
+  day?: ChatDay;
 }
 
 const IRIS: ChatWho = { tag: 'iris', name: 'Iris', key: 'iris', events: 'iris' };
@@ -239,6 +255,10 @@ export class AgentChat {
   // kept as told when that turn ends (settings, <key>.told).
   private untold: string[] = [];
   private telling: string[] | null = null;
+  // What who.day puts before a message went with the one under way: kept as told when its turn ends.
+  private standing = false;
+  // The processes left for another conversation: what one still says of its own id counts no more.
+  private readonly left = new WeakSet<ChildProcess>();
 
   constructor(
     private readonly db: DatabaseSync,
@@ -318,10 +338,7 @@ export class AgentChat {
   setFolder(dir: string): IrisState {
     const real = fs.realpathSync(dir);
     if (!fs.statSync(real).isDirectory()) throw new Error('not a folder');
-    if (real !== this.get('workFolder')) {
-      this.end();
-      this.set(`${this.who.key}.session`, null);
-    }
+    if (real !== this.get('workFolder')) this.letGo();
     this.set('workFolder', real);
     this.changed();
     return this.state();
@@ -354,10 +371,15 @@ export class AgentChat {
   }
 
   private async deliver(msg: ChatMessage, from: ChatFrom | null, shown: string): Promise<IrisState> {
+    if (this.dayOver()) this.turnDay(this.inbox.filter((m) => !m.from).length + (from ? 0 : 1));
     // Nothing waits when the process runs: two messages in one step stay in order (send).
     const opening = this.proc ? null : await this.ready();
     const agent = this.agent!;
-    const news = this.takeNews(msg.text, !!opening);
+    // A command has to be the message's first word (takeNews): the next message carries it instead.
+    const coming = [from, ...this.inbox.map((m) => m.from)].flatMap((f) => (f?.kind === 'board' ? [f.handoff] : []));
+    const stand = msg.text.startsWith('/') ? null : (this.who.day?.before(this.kept(), coming) ?? null);
+    const news = this.takeNews(msg.text, !!opening || !!stand);
+    this.standing = !!stand;
     this.busy = true;
     this.own = false;
     if (!this.ownTurnDue()) this.dueFrom = 0;
@@ -369,7 +391,7 @@ export class AgentChat {
       this.log.push(entry);
       this.emit(`${this.who.events}.inbound`, entry);
     } else this.log.push({ at, me: true, text: shown, images: msg.images.length });
-    this.proc!.stdin!.write(agent.chatInput!(opening || news ? { ...msg, text: [news, opening, msg.text].filter(Boolean).join('\n\n') } : msg));
+    this.proc!.stdin!.write(agent.chatInput!(opening || news || stand ? { ...msg, text: [news, opening, stand, msg.text].filter(Boolean).join('\n\n') } : msg));
     this.changed();
     return this.state();
   }
@@ -404,6 +426,8 @@ export class AgentChat {
 
   // The turn they went with is over: the conversation has them.
   private keepTold(): void {
+    if (this.standing && this.sessionNow) this.who.day?.told(this.sessionNow);
+    this.standing = false;
     if (this.telling && this.sessionNow) this.set(`${this.who.key}.told`, JSON.stringify({ session: this.sessionNow, lines: this.telling.map(lineKey) }));
     this.telling = null;
   }
@@ -538,12 +562,53 @@ export class AgentChat {
   // The conversation goes on as another one (its kept id was changed, J-120):
   // the process ends, and the next message starts the one kept now.
   leave(): void {
+    if (this.proc) this.left.add(this.proc);
     this.end();
     // The model's window is the same for the next one.
     const { window } = this.contextSize();
     this.size = window ? { tokens: 0, window } : null;
     this.set(`${this.who.key}.context`, this.size ? JSON.stringify(this.size) : null);
     this.changed();
+  }
+
+  // The id of the conversation that goes on; null: the next message starts one.
+  private kept(): string | null {
+    return this.get(`${this.who.key}.session`);
+  }
+
+  // It goes on no more: its process ends, and the next message starts another.
+  private letGo(): void {
+    const kept = this.kept();
+    if (kept) this.who.day?.ended(kept);
+    this.set(`${this.who.key}.session`, null);
+    this.sessionNow = null;
+    this.leave();
+  }
+
+  // Whether that conversation is of a day that is over (who.day).
+  private dayOver(): boolean {
+    const kept = this.kept();
+    return !!kept && !!this.who.day?.over(kept);
+  }
+
+  // It ends with its day, and the next message starts another. What the window
+  // shows of it stays, above a line that says where the new one begins. ahead:
+  // the person's own words that go to the new one and are on the window already.
+  private turnDay(ahead: number): void {
+    this.letGo();
+    // The app was opened since: nothing of that conversation is on the window.
+    if (!this.log.some((e) => e.me || e.ev.type === 'text')) return;
+    const ev: ChatEvent = { type: 'day' };
+    this.record(ev);
+    this.emit(`${this.who.events}.event`, ahead ? { ...ev, ahead } : ev);
+  }
+
+  // Looked at now and then (main.ts): the day turned with nobody talking, so
+  // the window says so before the person writes. A turn under way, and what
+  // waits for it, go on: the next message looks again.
+  checkDay(): void {
+    if (this.busy || this.delivering || this.starting || this.stopping || this.held || this.settling || this.inbox.length || this.tasks.length) return;
+    if (this.dayOver()) this.turnDay(0);
   }
 
   // The day is over (하루 마무리): the idle process ends, and the next message
@@ -629,24 +694,29 @@ export class AgentChat {
     const chosen = front ? [] : this.chosenTools();
     const known = front ? [] : await this.knownTools(agent, folder);
     const place = (await this.who.place?.()) ?? null;
-    const resume = fresh ? undefined : (this.get(`${this.who.key}.session`) ?? undefined);
+    const kept = (): string | undefined => (fresh ? undefined : (this.kept() ?? undefined));
+    const command = (resume: string | undefined): Promise<Command> =>
+      agent.chatCommand!({
+        cwd: folder,
+        modelArgs: launch.args,
+        resume,
+        compactAt: this.who.compactAt?.(),
+        dirs: place?.dirs,
+        ask: { mcpConfig: this.mcpConfig, tool: `mcp__${OWN_SERVER}__ask` },
+        tools: { chosen, known },
+        name: this.who.name,
+        instructions: this.who.instructions?.(),
+        front,
+        royalTools,
+        permissionMode: this.models.permissionMode(),
+      });
+    let resume = kept();
+    let cmd = await command(resume);
+    // 새 대화 was pressed while this was made ready: the one let go is not gone on with (12-29).
+    if (resume !== kept()) cmd = await command((resume = kept()));
     // A new conversation is told them at its start; one that goes on, in its next message.
     this.untold = resume ? this.newsFor(resume) : [];
     this.telling = resume ? null : this.instructionLines();
-    const cmd = await agent.chatCommand({
-      cwd: folder,
-      modelArgs: launch.args,
-      resume,
-      compactAt: this.who.compactAt?.(),
-      dirs: place?.dirs,
-      ask: { mcpConfig: this.mcpConfig, tool: `mcp__${OWN_SERVER}__ask` },
-      tools: { chosen, known },
-      name: this.who.name,
-      instructions: this.who.instructions?.(),
-      front,
-      royalTools,
-      permissionMode: this.models.permissionMode(),
-    });
     const env = { ...cmd.env, ...place?.env };
     const p = spawn(cmd.file, cmd.args, { cwd: cmd.cwd, env, stdio: ['pipe', 'pipe', 'pipe'] });
     this.proc = p;
@@ -732,8 +802,11 @@ export class AgentChat {
           this.tailSoon(0);
         }
         if (ev.type === 'started') {
-          if (ev.session) this.set(`${this.who.key}.session`, ev.session);
-          if (ev.session) this.sessionNow = ev.session;
+          if (ev.session && !this.left.has(p)) {
+            this.set(`${this.who.key}.session`, ev.session);
+            this.sessionNow = ev.session;
+            this.who.day?.began(ev.session);
+          }
           if (ev.commands.length) this.set(`${this.who.key}.commands`, JSON.stringify(ev.commands));
           this.model = ev.model;
           // A turn the session started itself (its background work ended): it
@@ -1003,8 +1076,7 @@ export class AgentChat {
 
   // A new conversation: the old one stays in the agent's own list.
   reset(): IrisState {
-    this.end();
-    this.set(`${this.who.key}.session`, null);
+    this.letGo();
     this.log = [];
     this.changed();
     return this.state();
@@ -1093,6 +1165,7 @@ export class AgentChat {
     this.loaded = null;
     this.untold = [];
     this.telling = null;
+    this.standing = false;
     this.restartAfterTurn = false;
     this.pickAfterTurn = false;
     if (this.stopping) clearTimeout(this.stopping);

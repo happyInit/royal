@@ -8,7 +8,9 @@ import { openDb } from './db';
 import { eachLine, jsonLine, lineId } from './lines';
 import { Boards } from './boards/boards';
 import { loadFlow } from './boards/flow';
+import { every } from './every';
 import { IrisChat } from './iris/chat';
+import { IrisDays } from './iris/day';
 import { MapWork, type MapState } from './map/map';
 import { handoffMessage, IRIS_INSTRUCTIONS, irisTools, slackMessage } from './iris/front';
 import { mapToolsNoting, type MapAsked } from './iris/maptools';
@@ -282,6 +284,8 @@ const irisMapNote = (a: MapAsked): void => {
 };
 // Material others wrote that Royal hands on (a Slack thread, J-112).
 const materials = new Materials(db);
+// Its conversation lasts a day, begun with how things stand (J-165).
+const irisDays = new IrisDays(db, (coming) => boards.standNow(coming));
 const iris = new IrisChat(
   db,
   models,
@@ -289,7 +293,7 @@ const iris = new IrisChat(
   irisData,
   (event, params) => send({ event, params }),
   () => catalog.chosen('mcp'),
-  { tag: 'iris', name: 'Iris', key: 'iris', events: 'iris', instructions: () => IRIS_INSTRUCTIONS, front: true, boardName: (id) => boards.label(id), tools: { ...irisTools(() => boards, () => iris.turnNow()), ...mapToolsNoting(() => mapWork, irisMapNote) } },
+  { tag: 'iris', name: 'Iris', key: 'iris', events: 'iris', instructions: () => IRIS_INSTRUCTIONS, front: true, day: irisDays, boardName: (id) => boards.label(id), tools: { ...irisTools(() => boards, () => iris.turnNow()), ...mapToolsNoting(() => mapWork, irisMapNote) } },
 );
 // A conversation from before Iris became the front desk (12-21), where it did
 // the work itself, is not gone on with: Iris starts a new one. The old one
@@ -332,6 +336,9 @@ const loginOf = async (name: string, again: unknown): Promise<LoginRow | undefin
 // typed in its window would; the thread goes with it as material. The tokens
 // come from the shell's vault and stay in memory here.
 const slack = new Slack(db, materials, (event, params) => send({ event, params }), (r) => iris.receive(slackMessage(r)));
+// The day turned with the app left open: Iris's conversation ends with it (a
+// check of this looks sooner: ROYAL_DAY_LOOK_MS).
+every(Number(process.env.ROYAL_DAY_LOOK_MS) || 60_000, 'iris day', () => iris.checkDay());
 const BUTTONS = ['call', 'check', 'fold'] as const;
 const button = (v: unknown): (typeof BUTTONS)[number] => {
   if (!BUTTONS.includes(v as (typeof BUTTONS)[number])) throw new Error('bad button');

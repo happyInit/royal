@@ -4,6 +4,7 @@
 // no MCP server (plugins/claude.ts usageCommand), in Royal's own work folder:
 // when the app starts and every 10 minutes, and taken from the map's and the
 // describer's own reads as they come. A check (ROYAL_AI_WORK=off) reads none.
+import { every } from './every';
 import { runWith } from './ai/describe';
 import type { AgentPlugin } from './types';
 
@@ -38,7 +39,7 @@ export class Usage {
   start(): void {
     if (this.off) return;
     void this.read();
-    setInterval(() => void this.read(), EVERY).unref();
+    every(EVERY, 'usage', () => this.read());
   }
 
   // A value the map or the describer read (their week, as they report it).

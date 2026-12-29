@@ -375,6 +375,8 @@ button.ssot-total:hover { border-color: var(--muted); }
 .imfold.err .imst { color: var(--red); }
 .imfoldb { margin: 0; padding: 6px 10px 8px; white-space: pre-wrap; word-break: break-word; max-height: 280px; overflow: auto; font-size: 12px; color: var(--muted); }
 .imnote { align-self: center; font-size: 12px; color: var(--muted); }
+.imday { display: flex; align-items: center; gap: 10px; align-self: stretch; margin: 8px 0; font-size: 12px; color: var(--muted); text-align: center; }
+.imday::before, .imday::after { content: ''; flex: 1; border-top: 1px solid var(--line); }
 /* A board's news on Iris's screen, and the quiet-work timer. */
 .imboard { display: flex; align-items: center; gap: 8px; border: 1px solid var(--line); border-left: 3px solid var(--accent); border-radius: 8px; background: var(--panel); padding: 6px 8px 6px 10px; font-size: 12.5px; }
 .imboard b { white-space: nowrap; min-width: 0; flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; }

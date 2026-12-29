@@ -30,7 +30,7 @@ AI 에이전트 세션을 여러 개 띄워 일하다 보니 같은 불편이 �
 일 맡기기
 
 - 에이전트 등록, 세션, 터미널(내 셸 탭과 판마다의 셸)
-- 대장 AI Iris와 이야기하는 창. 판에서 생긴 곁가지 일은 Iris에게 넘기고, 답하실 때까지 왼쪽 목록에서 그 판 밑에 보입니다.
+- 대장 AI Iris와 이야기하는 창. 판에서 생긴 곁가지 일은 Iris에게 넘기고, 답하실 때까지 왼쪽 목록에서 그 판 밑에 보입니다. 대화는 날마다 새로 시작하고(새벽 4시에 바뀜), Royal이 그날 첫 말 앞에 열린 판, 내 차례, 답을 기다리는 곁가지를 알려 줍니다.
 - 판(board): 일 하나에 에이전트 세션 하나, 단계와 버튼. 판마다 자기 폴더를 받습니다. 길어진 판은 하던 명령이나 고침 하나까지 끝내고 정리한 뒤 새 세션이 이어받고, 정한 것과 진행은 판 폴더의 파일에 쌓입니다.
 - 저마다 따로 넣는 조각이 여럿인 큰 일은 스텝으로 나눕니다. 판이 낸 스텝 목록을 Call로 정하면 스텝마다 단계를 한 번씩 지나고, 카드가 몇 번째 스텝인지 보여 줍니다.
 - 슬랙 글타래에서 Iris를 불러 판 열기(선택)
@@ -160,7 +160,7 @@ The principles in full are in Korean: [product](docs/PRODUCT.md), [design](docs/
 Handing work over
 
 - Registering an agent, sessions, a terminal (a shell tab of your own, and one for each board)
-- A window for talking with Iris, the lead AI. A side task that comes up in a board goes to Iris, and waits for your answer under that board in the list on the left, also after a restart.
+- A window for talking with Iris, the lead AI. A side task that comes up in a board goes to Iris, and waits for your answer under that board in the list on the left, also after a restart. The conversation is a new one each day (it turns at four in the morning), and Royal begins it with how things stand: the open boards, those that wait for you, and the side tasks waiting for your answer.
 - Boards: one agent session per piece of work, with stages and buttons. Each board gets a folder of its own, and a board that has grown long goes on in a new session.
 - Large work with several parts, each put in place on its own, goes in steps: a Call settles the list the board offers, each step goes through the stages once, and the card shows which one the board is in.
 - Calling Iris from a Slack thread to open a board (optional)

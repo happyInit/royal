@@ -16,6 +16,7 @@ import { createRequire } from 'node:module';
 import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { writeFakeClaude } from './fake-claude.mjs';
 import { fakeSlack } from './fake-slack.mjs';
 
@@ -265,6 +266,16 @@ try {
   slack.thread(CH, [{ ts: '1766480800.000100', user: ME, text: '<@UBOT001> 이름' }]);
   f = await next('a tag in the channel set before', CH, '1766480800.000100', '이름');
   expect('a channel is called as Slack has it now, not as set before', f.channel, 'help-new-name');
+  // A tag as the first word of a new day (J-165, day-check.mjs): Iris's new
+  // conversation is told how things stand first, and where the tag's message begins.
+  const db = new DatabaseSync(join(data, 'royal.db'));
+  db.prepare("UPDATE settings SET value = replace(value, '\"day\":\"', '\"day\":\"1') WHERE key = 'iris.days'").run();
+  db.close();
+  slack.thread(CH, [{ ts: '1766480900.000100', user: 'UOTHER1', text: '밤새 온 문의' }, { ts: '1766480900.000200', user: ME, text: '<@UBOT001> 밤에 단 태그' }]);
+  f = await next('a tag as the day’s first word', CH, '1766480900.000200', '밤에 단 태그');
+  const night = said().filter((x) => x.front).at(-1).text;
+  const from = night.search(/\n\nThe message your reply answers \([0-9a-f]{12}\):\n\n\[Slack\] /);
+  expect('a tag as the day’s first word: how things stand, then the tag’s message, and one board for it', `${night.startsWith('[Royal] How things stand now')} ${from > 0} ${night.slice(from).includes('the request: "밤에 단 태그"')} ${texts().at(-1).includes('again: Royal opens one board for one Slack tag')}`, 'true true true true');
   // Saved again from the screen, which sends no channel: the one set before stays (an earlier Royal needs it).
   st = await call('slack.setup', { user: ME, on: true });
   expect('the channel set before is kept as it was', JSON.stringify(st.setup.channels), JSON.stringify([{ id: CH, name: 'help' }]));
