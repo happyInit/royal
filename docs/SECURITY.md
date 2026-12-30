@@ -1,5 +1,9 @@
 # 보안: 지킬 것과 걱정하는 것
 
+보안 결함을 찾으셨다면 공개 이슈로 올리지 말고, 이 레포 Security 탭의 "Report a vulnerability" 단추로 비공개로 알려 주세요.
+
+Found a security problem? Please do not open a public issue. Use "Report a vulnerability" on this repository's Security tab.
+
 Royal이 무엇을 지키고, 무엇을 걱정하고, 무엇은 걱정하지 않는지 적습니다. 에이전트가 필요 이상으로 조심하거나 조심해야 할 곳을 놓치지 않게 하려는 글입니다.
 
 ## 지킬 것
