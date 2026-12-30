@@ -24,8 +24,9 @@ import { type DiskSaid, DiskWatch } from './disk';
 import { BoardFolders, type BoardPlace, homeShort, leftIn, type TrialLeft } from './folders';
 import { boardInstructions, type Card, type Flow, IMPACT_ROW, readCard, readHeader, type Stage, STAGES } from './flow';
 import { called as calledSteps, type HeaderStep, isNext, NOT_SETTLED, reached, readSteps, reported as reportedStep, stageAtStart, type Standing, stepLine, stepsLeft, stepsText, type WorkSteps } from './worksteps';
-import { broughtBack, carried, COMPACT_AT, COMPACT_STAYS, FAILS_MAX, finishAsk, finishAt, type Note, NOTE_END_WAIT, NOTE_TRIES, PROGRESS, PROGRESS_LONG, PROGRESS_STEPS, readTakeover, RECORD_KINDS, type RecordRow, recordText, takeNote, type Takeover, TAKEOVER_AGAIN, TAKEOVER_WAIT, takeoverAsk, takeoverAt, type TakeoverLine, trialText } from './takeover';
+import { broughtBack, carried, COMPACT_AT, COMPACT_STAYS, FAILS_MAX, FILE_WAIT, finishAsk, finishAt, type Note, NOTE_END_WAIT, NOTE_IN, NOTE_TRIES, PROGRESS, PROGRESS_LONG, PROGRESS_MAX, PROGRESS_STEPS, readTakeover, RECORD_KINDS, type RecordRow, recordText, takeNote, type Takeover, TAKEOVER_AGAIN, TAKEOVER_WAIT, takeoverAsk, takeoverAt, type TakeoverLine, trialText, writeAnew } from './takeover';
 import { calledBy, cleanName, NameError, nameKey, nameWhy } from './names';
+import { besideOf, setAside } from './progress';
 import { type DayRow, type Mark, type MarkKind, Tally } from './tally';
 
 // going: the session is working · mine: a report waits for the person ·
@@ -366,7 +367,7 @@ export class Boards {
   // may say something as it runs). For the steps (late): the stage goes by wordNow.
   private own = new Map<number, Said>();
   // Boards whose session writes its note for a new one (J-120), what it gave, and how often Royal sent it back.
-  private taking = new Map<number, { note: Note | null; refused: number }>();
+  private taking = new Map<number, { note: Note | null; refused: number; anew: boolean }>();
   private closing = false;
   // Boards that have ended whose folders wait to be cleaned, one at a time; of
   // one deleted while its folder for trials waited, what is needed to clean it.
@@ -827,19 +828,26 @@ export class Boards {
 
   // As a step after the first starts: what those before left in the folder for
   // trials, and a progress file grown long (J-160). Told by Royal, who sees both:
-  // a rule alone is not looked back at by a session that came later.
+  // a rule alone is not looked back at by a session that came later. Not of a
+  // file that is being written anew as the board is handed on: this goes to the
+  // session after, which gets it short.
   private leftBehind(id: number): string[] {
     const t = this.trialLeft(id);
-    const p = this.progress(id);
+    const file = this.progress(id);
+    const p = file && this.taking.has(id) && file.text.length > PROGRESS_MAX ? null : file;
     return [
       ...(t ? [trialText(t, '[Royal] Still in the board\'s folder for trials')] : []),
       ...(p && p.text.length > PROGRESS_LONG ? [`[Royal] ${p.path} is ${p.text.length} characters long, and every new session reads it whole. Before you go on, leave one line there for each step that is done, with its details moved to ${PROGRESS_STEPS} beside it.`] : []),
     ];
   }
 
-  // The board's progress file (J-119's folder; null: it has none).
+  // The board's own folder (J-119; null: it has none), and its progress file there.
+  private ownFolder(id: number): string | null {
+    return this.folders.of(id, this.row(id).created_at)?.path ?? null;
+  }
+
   private progressPath(id: number): string | null {
-    const dir = this.folders.of(id, this.row(id).created_at)?.path;
+    const dir = this.ownFolder(id);
     return dir ? path.join(dir, PROGRESS) : null;
   }
 
@@ -874,10 +882,14 @@ export class Boards {
   // Royal took, its process ends and the board's next message starts a new
   // session (opening); without one, the board goes on as it was, and it is
   // tried again after the next report. What the person sends meanwhile waits,
-  // and goes to whichever session goes on.
+  // and goes to whichever session goes on. A progress file longer than that
+  // session is given is written anew on the way, once the note is in (note).
   private async takeOver(id: number): Promise<void> {
     const c = this.chat(id);
-    const now: { note: Note | null; refused: number } = { note: null, refused: 0 };
+    const now: { note: Note | null; refused: number; anew: boolean } = { note: null, refused: 0, anew: false };
+    // Kept from the start: a session may write it anew before it is asked to.
+    const dir = this.ownFolder(id);
+    const long = !!dir && setAside(dir) !== null;
     const from = Date.now();
     const before = c.contextSize().tokens;
     // What it has seen of the board: up to its last report (a Raise at Showdown is on the record already).
@@ -885,7 +897,7 @@ export class Boards {
     this.taking.set(id, now);
     try {
       for (let i = 0; i < NOTE_TRIES && !now.note && now.refused < NOTE_TRIES; i++) {
-        const turn = c.aside(i ? TAKEOVER_AGAIN : takeoverAsk(this.progressPath(id)), TAKEOVER_WAIT);
+        const turn = c.aside(i ? TAKEOVER_AGAIN : takeoverAsk(this.progressPath(id), long), TAKEOVER_WAIT);
         if (!i) this.changed(id);
         if (!(await turn)) break;
       }
@@ -909,19 +921,31 @@ export class Boards {
   private note(id: number, args: Record<string, unknown>): string {
     const now = this.taking.get(id);
     if (!now) throw new Error('Royal has not asked for a note: it asks when a new session is to take this board over. Go on with the work.');
+    const c = this.chats.get(id);
+    // Its turn has nothing more to do then: it is ended when it does not end by itself.
+    const endIn = (ms: number): void => void setTimeout(() => {
+      if (this.taking.get(id) === now) c?.endAside();
+    }, ms).unref();
     try {
-      now.note = takeNote(args);
+      // Asked for its progress file, it gave a note again: the first one stands (a second says little more than that it is as before).
+      if (!now.anew) now.note = takeNote(args);
     } catch (e) {
       now.refused++;
       if (now.refused < NOTE_TRIES) throw e;
       throw new Error('Royal took no note, and this session goes on with the board. End your reply now.');
     }
-    // Its turn has nothing more to do: it is ended when it does not end by itself soon.
-    const c = this.chats.get(id);
-    setTimeout(() => {
-      if (this.taking.get(id) === now) c?.endAside();
-    }, NOTE_END_WAIT).unref();
-    return 'Royal has the note, and the new session gets it. End your reply now with one word.';
+    // A progress file longer than the new session is given (12-30): Royal keeps
+    // all of it beside it, as it is at this moment, and the session writes it anew.
+    // The board is handed on when this turn is over, whatever becomes of the file.
+    const dir = this.ownFolder(id);
+    const was = dir ? setAside(dir) : null;
+    if (dir && was !== null) {
+      if (!now.anew) endIn(FILE_WAIT);
+      now.anew = true;
+      return writeAnew(path.join(dir, PROGRESS), was);
+    }
+    endIn(NOTE_END_WAIT);
+    return NOTE_IN;
   }
 
   // What goes before the message a board's process starts for (AgentChat.ready):
@@ -934,7 +958,7 @@ export class Boards {
     const steps = this.steps(id);
     if (t.next === 'back') return { fresh: false, text: broughtBack(rows, t.since, steps && stepsText(steps)) };
     const r = this.row(id);
-    return { fresh: true, text: carried({ request: this.requestOf(id, r.task), rows, note: t.note, files: this.filesChanged(id), stage: r.stage, importance: r.importance, steps: steps && stepsText(steps), trial: this.trialLeft(id), progress: this.progress(id) }) };
+    return { fresh: true, text: carried({ request: this.requestOf(id, r.task), rows, note: t.note, files: this.filesChanged(id), stage: r.stage, importance: r.importance, steps: steps && stepsText(steps), trial: this.trialLeft(id), progress: this.progress(id), beside: besideOf(this.ownFolder(id)) }) };
   }
 
   // The person goes back to the session before (the line's 앞 세션으로): the

@@ -127,6 +127,7 @@ try {
   expect('it works in the work folder as before', realpathSync(s.cwd), work);
   expect('its variable says the folder too', s.env, da);
   expect('its instructions say to keep the progress there as it goes, and to read it when the conversation was shortened', `${s.told.includes(`keep ${da}/progress.md as you go, not at the end`)} ${s.told.includes('When this conversation has been shortened, read it before you go on.')}`, 'true true');
+  expect('and how long that file may be, and where the details of what is over go', s.told.includes('A new session is given its first 24000 characters and no more, so past 12000 move the details of what is over to progress-steps.md beside it.'), true);
   expect('its instructions say the folder and what goes there', `${s.told.includes(`beside the work folder: ${da} `)} ${s.told.includes('copies of repositories')} ${s.told.includes(`Of what else is in ${da}, outside the folder for trials, Royal deletes at the end only what can be had again`)}`, 'true true true');
   expect('its instructions say to clear up before a trial is run again, and to look once at what earlier ones left', `${s.told.includes('Before you run a trial again, delete what its last run left, or run in the same place.')} ${s.told.includes('When you first read this, look at what earlier trials of this board left in that folder')}`, 'true true');
   expect('the folder and the place are the person’s only', [da, place, join(home, '.royal')].map((d) => (statSync(d).mode & 0o777).toString(8)).join(' '), '700 700 700');

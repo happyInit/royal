@@ -31,8 +31,17 @@
 //   Royal, a board gives one (each try in rec/notes), unless an earlier message
 //   said otherwise: NOTEFIX leaves a part out the first time, NOTEBAD each
 //   time, NOTENEVER gives none, NOTELATE takes 1.5 s, NOTEHANG does not end by
-//   itself, NOTESTAY gives it and does not end, NOTEDIE ends the process,
-//   NOTECMD asks to run a command first. What Royal puts before the
+//   itself, NOTETARDY takes 2.1 s, NOTENEXT gives none till it is asked again,
+//   NOTESTAY gives it and does not end, NOTEDIE ends the process,
+//   NOTECMD asks to run a command first. When the tool's answer asks for a long
+//   progress file anew (12-30; what was asked, answered and kept beside the
+//   file is in rec/tidy), it leaves the file, unless a message said TIDYOK (it
+//   writes it, after longer than a note alone is waited for), TIDYOVER (3000
+//   characters past what was asked), TIDYTWICE (and gives a second note, 'as
+//   before'), TIDYAGAIN (gives that second note first, and writes when it is
+//   asked again), TIDYADD (it had noted a result in the file as it was asked for
+//   its note), TIDYEARLY (it writes it before it gives its note) or TIDYHANG (it
+//   neither writes nor ends). What Royal puts before the
 //   person's word for a session that takes a board over is noted in
 //   rec/given and left out of the word it answers. RECORD <JSON> reads the
 //   board's record; TAKENOTE gives a note no one asked for.
@@ -118,6 +127,7 @@ const session = flag('--resume') || 'sess-' + process.pid;
 const sizeFile = rec + '/size-' + session;
 let size = fs.existsSync(sizeFile) ? Number(fs.readFileSync(sizeFile, 'utf8')) : 60000;
 let noteMode = '';
+let tidyMode = 'NOT';
 let turns = 0;
 const usage = () => ({ input_tokens: 2, cache_creation_input_tokens: 1000, cache_read_input_tokens: size - 1002, output_tokens: 50 });
 const modelUsage = () => ({ 'test-model': { inputTokens: 2, outputTokens: 50, contextWindow: fs.existsSync(rec + '/small-window') ? 200000 : 1000000 }, 'test-helper': { inputTokens: 1, outputTokens: 1, contextWindow: 1000 } });
@@ -349,8 +359,10 @@ rl.createInterface({ input: process.stdin }).on('line', async (line) => {
   }
   const sized = /SIZE (\\d+)/.exec(text);
   if (sized) fs.writeFileSync(sizeFile, String((size = Number(sized[1]))));
-  const mode = /NOTE(FIX|BAD|NEVER|LATE|HANG|STAY|DIE|CMD|OK)/.exec(text);
+  const mode = /NOTE(FIX|BAD|NEVER|NEXT|LATE|TARDY|HANG|STAY|DIE|CMD|OK)/.exec(text);
   if (mode) noteMode = mode[1];
+  const tidied = /TIDY(OK|OVER|TWICE|AGAIN|ADD|EARLY|HANG|NOT)/.exec(text);
+  if (tidied) tidyMode = tidied[1];
   const img = m.content.find((c) => c.type === 'image');
   fs.appendFileSync(rec + '/said', JSON.stringify({ pid: process.pid, front, text: whole }) + '\\n');
   if (/^LATE\\b/.test(text)) {
@@ -362,27 +374,44 @@ rl.createInterface({ input: process.stdin }).on('line', async (line) => {
   // Royal asks for the note (J-120).
   if (text.startsWith("[Royal] This board's conversation has grown long") || text.startsWith('[Royal] Royal has no note yet')) {
     const again = text.startsWith('[Royal] Royal has no note yet');
-    const give = async (part) => {
-      const input = { decided: '정함: 가 안으로 간다(' + session + ')', checked: '확인: config.yaml 3행', done: '한 일: 가지 fix-1', ...(part ? {} : { next: '다음: 시험을 돌린다' }), careful: '조심: 운영은 사람이' };
+    const inBoard = (name) => process.env.ROYAL_BOARD_DIR + '/' + name;
+    let answer = '';
+    const give = async (part, same) => {
+      const input = same ? { decided: '앞과 같음', checked: '앞과 같음', done: '앞과 같음', next: '앞과 같음' } : { decided: '정함: 가 안으로 간다(' + session + ')', checked: '확인: config.yaml 3행', done: '한 일: 가지 fix-1', ...(part ? {} : { next: '다음: 시험을 돌린다' }), careful: '조심: 운영은 사람이' };
       out({ type: 'assistant', message: { model: 'test-model', usage: usage(), content: [{ type: 'tool_use', id: 'to1', name: 'mcp__royal__take_over_note', input }] } });
       const r = await mcpCall('take_over_note', input);
       out({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'to1', is_error: !!r.isError, content: r.text || r.error }] } });
       fs.appendFileSync(rec + '/notes', JSON.stringify({ pid: process.pid, session, mode: noteMode, again, text: r.text || r.error }) + '\\n');
+      answer = r.text || r.error;
       return !r.isError;
     };
+    const short = (n) => '# 지금 맞는 것\\n- 새로 쓴 진행 파일(' + session + ')\\n- ' + '짧게 '.repeat((n - 200) / 3) + '\\n';
+    if (tidyMode === 'EARLY') fs.writeFileSync(inBoard('progress.md'), short(12000));
+    if (tidyMode === 'ADD') fs.appendFileSync(inBoard('progress.md'), '- 글을 주기 바로 앞에 적은 결과\\n');
     if (noteMode === 'CMD') fs.appendFileSync(rec + '/note-asks', JSON.stringify(await ask('Bash', { command: 'touch note' })) + '\\n');
     if (noteMode === 'DIE') process.exit(1);
-    if (noteMode === 'LATE') await new Promise((r) => setTimeout(r, 1500));
+    if (noteMode === 'LATE' || noteMode === 'TARDY') await new Promise((r) => setTimeout(r, noteMode === 'TARDY' ? 2100 : 1500));
     if (noteMode === 'HANG') {
       await new Promise((r) => { cancelTurn = r; });
       cancelTurn = null;
       out({ type: 'result', subtype: 'error_during_execution', is_error: true, total_cost_usd: 0, modelUsage: modelUsage() });
       return;
     }
-    if (noteMode === 'NEVER') fs.appendFileSync(rec + '/notes', JSON.stringify({ pid: process.pid, session, mode: noteMode, again, text: 'none' }) + '\\n');
+    if (noteMode === 'NEVER' || (noteMode === 'NEXT' && !again)) fs.appendFileSync(rec + '/notes', JSON.stringify({ pid: process.pid, session, mode: noteMode, again, text: 'none' }) + '\\n');
     else if (noteMode === 'BAD') { if (!(await give(true))) await give(true); }
     else if (noteMode === 'FIX') { if (!(await give(true))) await give(false); }
     else await give(false);
+    const anew = Number(/Write progress.md anew now, the whole file, in at most (\\d+) characters/.exec(answer)?.[1] ?? 0);
+    fs.appendFileSync(rec + '/tidy', JSON.stringify({ anew, ask: text, answer, beside: process.env.ROYAL_BOARD_DIR && fs.existsSync(inBoard('progress-steps.md')) ? fs.readFileSync(inBoard('progress-steps.md'), 'utf8') : null }) + '\\n');
+    if (anew && tidyMode === 'AGAIN') await give(false, true);
+    if (anew && tidyMode !== 'NOT') {
+      if (await cancellable(tidyMode === 'HANG' ? 20000 : 600)) {
+        out({ type: 'result', subtype: 'error_during_execution', is_error: true, total_cost_usd: 0, modelUsage: modelUsage() });
+        return;
+      }
+      fs.writeFileSync(inBoard('progress.md'), tidyMode === 'OVER' ? '넘'.repeat(anew + 3000) : short(anew));
+      if (tidyMode === 'TWICE') await give(false, true);
+    }
     if (noteMode === 'STAY' && (await cancellable(20000))) {
       out({ type: 'result', subtype: 'error_during_execution', is_error: true, total_cost_usd: 0, modelUsage: modelUsage() });
       return;

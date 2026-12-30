@@ -4,7 +4,7 @@
 import * as fs from 'node:fs';
 import { cardBlock } from './block';
 import type { BoardFolder } from './folders';
-import { PROGRESS, PROGRESS_STEPS } from './takeover';
+import { PROGRESS, PROGRESS_LONG, PROGRESS_MAX, PROGRESS_STEPS } from './takeover';
 import { type HeaderStep, readList } from './worksteps';
 
 export const STAGES = ['Preflop', 'Flop', 'Turn', 'River', 'Showdown'] as const;
@@ -69,7 +69,7 @@ function folderInstructions(folder: BoardFolder): string[] {
     // 12-25 (user, via planning: the work is finished and put in order before
     // the session changes): what lives on is in a file, whatever becomes of
     // the conversation.
-    `For work that takes more than a few steps, keep ${folder.path}/${PROGRESS} as you go, not at the end: what was settled and why (what was turned down too), what was tried and did not work, what to be careful of, what is done and where it stands, and what comes next. Keep it short and true: change a line that no longer holds instead of adding one below it. Never write a secret's value in it. When this conversation has been shortened, read it before you go on.`,
+    `For work that takes more than a few steps, keep ${folder.path}/${PROGRESS} as you go, not at the end: what was settled and why (what was turned down too), what was tried and did not work, what to be careful of, what is done and where it stands, and what comes next. Keep it short and true: change a line that no longer holds instead of adding one below it. A new session is given its first ${PROGRESS_MAX} characters and no more, so past ${PROGRESS_LONG} move the details of what is over to ${PROGRESS_STEPS} beside it. Never write a secret's value in it. When this conversation has been shortened, read it before you go on.`,
     ...(folder.git === false
       ? ['git has no name and email for repositories in that folder. Before you commit in one, ask the person which name and email to use, and set them in that repository only (git config, without --global). Never commit with a name you made up, nor with the one git makes from the computer\'s name.']
       : folder.git

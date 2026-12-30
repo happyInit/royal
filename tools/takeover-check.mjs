@@ -4,7 +4,7 @@
 // The stand-in says how much its conversation reads (SIZE) and how it gives
 // its note (NOTE...). Nothing goes over the network and no real agent runs.
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -35,7 +35,7 @@ const events = [];
 const asks = [];
 const irisEvents = [];
 const boot = () => {
-  core = spawn(electron, ['dist/core/main.js'], { env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', ROYAL_DATA_DIR: data, HOME: home, ROYAL_STOP_WAIT_MS: '800', ROYAL_TAKEOVER_WAIT_MS: '2500', ROYAL_NOTE_END_MS: '300', ROYAL_TAKEOVER_AT: '' }, stdio: ['pipe', 'pipe', 'pipe'] });
+  core = spawn(electron, ['dist/core/main.js'], { env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', ROYAL_DATA_DIR: data, HOME: home, ROYAL_STOP_WAIT_MS: '800', ROYAL_TAKEOVER_WAIT_MS: '2500', ROYAL_NOTE_END_MS: '300', ROYAL_FILE_WAIT_MS: '1200', ROYAL_TAKEOVER_AT: '' }, stdio: ['pipe', 'pipe', 'pipe'] });
   core.stderr.on('data', (d) => (log += d));
   createInterface({ input: core.stdout }).on('line', (line) => {
     const m = JSON.parse(line);
@@ -446,7 +446,15 @@ try {
   await ready(y);
   await raise(y, '파일이 있을 때의 말');
   const gy = given().at(-1).text;
+  expect('a short progress file: asked to bring it up to date, nothing put beside it nor said of it', `${lines('tidy').at(-1).anew} ${lines('tidy').at(-1).beside} ${gy.includes('progress-steps.md')}`, '0 null false');
   expect('the progress file is given whole, saying where it is', gy.includes(`# The board's progress file (${file}), kept by the sessions before you: go on keeping it\n# 정한 것\n가 안으로 간다(까닭: 되돌리기 쉬움)\n\n# The earlier session's note`), true);
+  writeFileSync(file, '다'.repeat(20000));
+  await raise(y, '더');
+  await raise(y, 'NOTEOK SIZE 260000');
+  await ready(y);
+  expect('a file that still goes whole to a new session is not written anew', `${lines('tidy').at(-1).anew} ${lines('tidy').at(-1).beside}`, '0 null');
+  await raise(y, '파일이 조금 길 때의 말');
+  expect('and goes whole', given().at(-1).text.includes(`\n${'다'.repeat(20000)}\n\n# The earlier session's note`), true);
   writeFileSync(file, '나'.repeat(25000));
   await raise(y, '두 번 더');
   await raise(y, 'NOTEOK SIZE 260000');
@@ -455,6 +463,139 @@ try {
   const gl = given().at(-1).text;
   expect('a very long one is cut, saying so', `${gl.includes('나'.repeat(24000))} ${gl.includes('나'.repeat(24001))} ${gl.includes('(cut here at 24000 of 25000 characters: read the rest in the file)')}`, 'true false true');
   await call('boards.press', { id: y, button: 'fold' });
+
+  // 15c-2. A progress file longer than a new session is given is written anew on
+  // the way (12-30): the note first, then all of the file is kept beside it, and
+  // the session writes it short. As long as the longest of a real board, of the
+  // kinds of lines it had.
+  const tidied = () => lines('tidy');
+  const copies = (t) => t.split('\n').filter((l) => /^# \[Royal\] .*progress\.md is right\.$/.test(l)).length;
+  const lp = await open('BOARD 진행 파일이 긴 판');
+  const dirQ = startOf(said().at(-1).pid).boardDir;
+  const fileQ = join(dirQ, 'progress.md');
+  const besideQ = join(dirQ, 'progress-steps.md');
+  const lastOf = () => stateOf(lp).lines.at(-1);
+  let grown = '# 진행 파일\n머리말\n';
+  for (let i = 0; i < 231; i++) grown += `${i % 33 ? '' : `\n## 절 ${i / 33 + 1}\n\n`}- ${i}번째로 적은 것: ${'정한 것과 본 것을 적은 글 '.repeat(24)}\n${i % 4 ? '' : `  - ${i}번째에 딸린 줄\n`}`;
+  grown += `- ${'끝'.repeat(98_709 - grown.length - 3)}\n`;
+  writeFileSync(fileQ, grown);
+  let nNotes = notes().length;
+  await raise(lp, 'TIDYOK NOTEOK SIZE 260000');
+  await ready(lp);
+  let td = tidied().at(-1);
+  expect(
+    'a long file: the note is asked for first, the file left as it is till then',
+    [td.ask.includes(`Do no work now and write no report: call take_over_note once, do what its answer asks for ${fileQ}, then end your reply with one word.`), td.ask.includes('leave it as it is until then'), td.ask.includes('up to date')].join(' '),
+    'true true false',
+  );
+  expect('of 98 thousand characters: all of it stood beside it, letter for letter, when the session was asked to write it anew', `${grown.length} ${td.beside?.includes(`\n\n${grown}`)} ${copies(td.beside ?? '')}`, '98709 true 1');
+  expect(
+    'asked how: how long it is, how long it may be, what to put in it, and no second note',
+    [`One thing is left: ${fileQ} is 98708 characters long, and that session is given only the first 24000.`, 'in at most 12000 characters: what was settled and why, what was turned down or did not work, what to be careful of', 'Keep in it what your note says is in that file.', 'do not give the note again'].map((x) => td.answer.includes(x)).join(' '),
+    'true true true true',
+  );
+  expect('it had the time to write it, within that length, and the board is handed on with one note', `${readFileSync(fileQ, 'utf8').length <= 12000} ${stateOf(lp).lines.length} ${lastOf().kind} ${stateOf(lp).fails} ${notes().length - nNotes}`, 'true 1 new 0 1');
+  await raise(lp, '정리한 뒤의 말');
+  let gv = given().at(-1).text;
+  expect(
+    'the new session gets the file whole, and hears of the one beside it without what it says',
+    `${gv.includes(readFileSync(fileQ, 'utf8').trim())} ${gv.includes('(cut here at 24000')} ${gv.includes(`# progress-steps.md, beside progress.md in the board's folder (${readFileSync(besideQ, 'utf8').trim().length} characters)`)} ${gv.includes('Where the two differ, progress.md is right.')} ${gv.includes('100번째로 적은 것')}`,
+    'true false true true false',
+  );
+
+  // What a session notes down as it is asked for its note is kept too, though it leaves it out of the new file.
+  const besideFirst = readFileSync(besideQ, 'utf8');
+  const wasLong = `${readFileSync(fileQ, 'utf8')}- ${'다음 세션이 더한 글 '.repeat(1200)}\n`;
+  writeFileSync(fileQ, wasLong);
+  await raise(lp, 'TIDYADD NOTEOK SIZE 260000');
+  await ready(lp);
+  const besideNext = readFileSync(besideQ, 'utf8');
+  expect('a result noted down right before the note: left out of the new file, kept beside it', `${readFileSync(fileQ, 'utf8').includes('바로 앞에 적은 결과')} ${besideNext.includes(`${wasLong}- 글을 주기 바로 앞에 적은 결과\n`)} ${besideNext.startsWith(besideFirst)} ${copies(besideNext)}`, 'false true true 2');
+  await raise(lp, '더한 뒤의 말');
+
+  // A second note after that says only that it is as before: the first one goes to the new session.
+  writeFileSync(fileQ, wasLong);
+  nNotes = notes().length;
+  await raise(lp, 'TIDYTWICE NOTEOK SIZE 260000');
+  await ready(lp);
+  await raise(lp, '글을 두 번 준 뒤의 말');
+  gv = given().at(-1).text;
+  expect('a second note does not take the place of the first', `${notes().length - nNotes} ${notes().at(-1).text} ${gv.includes('정함: 가 안으로 간다')} ${gv.includes('앞과 같음')}`, '2 Royal has the note, and the new session gets it. End your reply now with one word. true false');
+
+  // Given before the file is written, it does not end the turn: the file is asked for again.
+  writeFileSync(fileQ, wasLong);
+  nNotes = notes().length;
+  await raise(lp, 'TIDYAGAIN NOTEOK SIZE 260000');
+  await ready(lp);
+  expect('a second note before the file is written: asked for the file again, with the time to write it', `${notes().slice(nNotes).map((x) => x.text.includes('One thing is left')).join(' ')} ${readFileSync(fileQ, 'utf8').length <= 12000} ${lastOf().kind}`, 'true true true new');
+  await raise(lp, '글을 또 준 뒤의 말');
+  expect('and it is the first note that the new session gets', `${given().at(-1).text.includes('정함: 가 안으로 간다')} ${given().at(-1).text.includes('앞과 같음')}`, 'true false');
+
+  // Written anew before it was asked for, against what the session was told: what it held is kept all the same.
+  const early = `${wasLong}- 새로 쓰기 전에만 있던 줄\n`;
+  writeFileSync(fileQ, early);
+  await raise(lp, 'TIDYEARLY NOTEOK SIZE 260000');
+  await ready(lp);
+  expect('written anew before the note: all it held is kept beside it', `${readFileSync(fileQ, 'utf8').length <= 12000} ${readFileSync(besideQ, 'utf8').includes(early)} ${notes().at(-1).text} ${lastOf().kind}`, 'true true Royal has the note, and the new session gets it. End your reply now with one word. new');
+  await raise(lp, '먼저 쓴 뒤의 말');
+
+  // No note in the first turn, and one when it is asked again: the file is asked for then.
+  writeFileSync(fileQ, wasLong);
+  await raise(lp, 'TIDYOK NOTENEXT SIZE 260000');
+  await ready(lp);
+  expect('the note given only when asked again: the file is written anew after it', `${notes().slice(-2).map((x) => `${x.again} ${x.text.includes('One thing is left')}`).join(' ')} ${readFileSync(fileQ, 'utf8').length <= 12000} ${lastOf().kind}`, 'false false true true true new');
+  await raise(lp, '다시 부탁받은 뒤의 말');
+
+  // Longer than was asked, and still given whole to a new session: that will do, this time and the next.
+  writeFileSync(fileQ, wasLong);
+  nNotes = notes().length;
+  await raise(lp, 'TIDYOVER NOTEOK SIZE 260000');
+  await ready(lp);
+  await raise(lp, '조금 넘긴 뒤의 말');
+  await raise(lp, 'TIDYOK NOTEOK SIZE 260000');
+  await ready(lp);
+  expect('written somewhat longer than asked: not asked for again, nor the next time', `${readFileSync(fileQ, 'utf8').length} ${notes().length - nNotes} ${tidied().at(-1).anew}`, '15000 2 0');
+  await raise(lp, '그다음의 말');
+
+  // Whatever becomes of the file the board is handed on: never written, a turn
+  // that does not end (its own time, then the time of the whole), and what the
+  // person sent meanwhile goes to the new session.
+  writeFileSync(fileQ, wasLong);
+  await raise(lp, 'TIDYNOT NOTEOK SIZE 260000');
+  await ready(lp);
+  await raise(lp, '쓰지 않은 뒤의 말');
+  gv = given().at(-1).text;
+  expect('never written anew: handed on, cut as before, and all of it beside', `${lastOf().kind} ${stateOf(lp).fails} ${gv.includes('(cut here at 24000 of')} ${readFileSync(besideQ, 'utf8').includes(wasLong)}`, 'new 0 true true');
+  const session = sessionOf(lp);
+  await raise(lp, 'TIDYHANG NOTEOK SIZE 260000');
+  await until('the file asked for', () => notes().at(-1).text.includes('One thing is left'));
+  await raise(lp, '기다리는 동안 한 말');
+  expect('a turn that goes on without the file: ended in the time the file has, the word sent meanwhile answered by a new session', `${lastOf().kind} ${lastOf().ms >= 1200 && lastOf().ms < 2300} ${sessionOf(lp) !== session} ${given().at(-1).session === sessionOf(lp)}`, 'new true true true');
+  // The note comes so late that the time of the whole (2.5 s here) is over well before the file's own (1.2 s more).
+  await raise(lp, 'TIDYHANG NOTETARDY SIZE 260000');
+  await ready(lp);
+  expect('the time of the whole over while the file is written: the note is in, and the board is handed on', `${lastOf().kind} ${stateOf(lp).fails} ${lastOf().ms >= 2400 && lastOf().ms < 3200}`, 'new 0 true');
+  await raise(lp, '시간이 다 된 뒤의 말');
+
+  // With no note the file is not asked for: the board stays with its session, and the copy that was there is the same one.
+  const copiesWas = copies(readFileSync(besideQ, 'utf8'));
+  await raise(lp, 'TIDYOK NOTENEVER SIZE 260000');
+  await until('the try that came to nothing', () => stateOf(lp).fails === 1);
+  expect('no note: the file is not asked for, and no other copy of it is made', `${tidied().at(-1).anew} ${copies(readFileSync(besideQ, 'utf8')) - copiesWas} ${readFileSync(fileQ, 'utf8') === wasLong} ${lastOf().kind}`, '0 0 true failed');
+  await raise(lp, 'TIDYOK NOTEOK SIZE 260000');
+  await ready(lp);
+  expect('the next try goes as any other', `${tidied().at(-1).anew} ${readFileSync(fileQ, 'utf8').length <= 12000} ${stateOf(lp).fails}`, '12000 true 0');
+
+  // What cannot be kept beside it is not asked to be left out.
+  await raise(lp, '한 마디');
+  rmSync(besideQ);
+  writeFileSync(join(root, 'elsewhere.md'), '다른 곳\n');
+  symlinkSync(join(root, 'elsewhere.md'), besideQ);
+  writeFileSync(fileQ, wasLong);
+  await raise(lp, 'TIDYOK NOTEOK SIZE 260000');
+  await ready(lp);
+  expect('the file beside it is a link elsewhere: nothing written there, the file not asked for, the board handed on', `${tidied().at(-1).anew} ${readFileSync(join(root, 'elsewhere.md'), 'utf8').trim()} ${readFileSync(fileQ, 'utf8') === wasLong} ${lastOf().kind}`, '0 다른 곳 true new');
+  await call('boards.press', { id: lp, button: 'fold' });
 
   // 15d. On a small window it is told before the agent shortens the conversation itself.
   writeFileSync(join(rec, 'small-window'), '');

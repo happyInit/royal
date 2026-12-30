@@ -49,6 +49,9 @@ export const TAKEOVER_WAIT = Number(process.env.ROYAL_TAKEOVER_WAIT_MS) || 480_0
 // How long its turn may go on once Royal has the note: nothing more is needed
 // of it (one went on for 101 seconds, 12-25).
 export const NOTE_END_WAIT = Number(process.env.ROYAL_NOTE_END_MS) || 10_000;
+// And when it is to write its progress file anew then (12-30): what is left of
+// that file to read, and PROGRESS_LONG characters to write, about two minutes.
+export const FILE_WAIT = Number(process.env.ROYAL_FILE_WAIT_MS) || 240_000;
 // Notes Royal sends back at most, and tries that came to nothing in a row
 // before the board stays with its session.
 export const NOTE_TRIES = 2;
@@ -114,11 +117,14 @@ export function finishAt(setting: string | undefined, window: number | null): nu
 // own folder (J-119): the note repeated it from one session to the next and
 // grew by 600 characters each time, to its limit at the fourteenth (12-25).
 export const PROGRESS = 'progress.md';
-// Where the details of a step that is over go from it (J-160): a new session
-// starts with the whole of the first, and it only grew.
+// Where the details of what is over go from it (J-160): a new session starts
+// with the whole of the first, and it only grew.
 export const PROGRESS_STEPS = 'progress-steps.md';
-// Given whole to a new session up to this many characters.
-const PROGRESS_MAX = 24_000;
+// Given whole to a new session up to this many characters. Past it, it is
+// written anew as the board is handed on (12-30, progress.ts), down to
+// PROGRESS_LONG: with room to grow again, since each time it is written anew
+// something can be left out that still holds.
+export const PROGRESS_MAX = 24_000;
 // Past this, the next step starts with a word to put it in order.
 export const PROGRESS_LONG = PROGRESS_MAX / 2;
 
@@ -159,13 +165,18 @@ export function takeNote(args: Record<string, unknown>): Note {
   return note;
 }
 
-export const takeoverAsk = (progress: string | null): string => [
+// long: the progress file is longer than a new session is given. It is written
+// anew once the note is in (writeAnew): asked for before it, a file that takes
+// too long would leave the board with no note, and with no new session.
+export const takeoverAsk = (progress: string | null, long = false): string => [
   "[Royal] This board's conversation has grown long, so its next message goes to a new session, which goes on with the board in your place. The person does not see this message or your reply. Do no work now and write no report: " +
-    (progress ? `bring ${progress} up to date, then ` : '') +
-    'call take_over_note once, then end your reply with one word.',
+    (progress && !long ? `bring ${progress} up to date, then ` : '') +
+    `call take_over_note once, ${long ? `do what its answer asks for ${progress}, ` : ''}then end your reply with one word.`,
   ...(progress
     ? [
-        `${progress} is what lives on: what was settled and why, what did not work, what to be careful of. The new session gets that file whole, so put there what will still hold in later sessions, take out what no longer does, and leave out of the note what the file says. The note is this session's stretch: what you checked and did, and what comes next. For a part the file says all of, write that it is in the file. When the file cannot be written, put all of it in the note.`,
+        long
+          ? `${progress} is what lives on: what was settled and why, what did not work, what to be careful of. It is longer by now than a new session is given of it, so you write it anew once Royal has your note: leave it as it is until then. The note is this session's stretch, whole, also what you mean to put in that file: what was settled, what you checked and did, and what comes next. What the file has from before, leave out of the note.`
+          : `${progress} is what lives on: what was settled and why, what did not work, what to be careful of. The new session gets that file whole, so put there what will still hold in later sessions, take out what no longer does, and leave out of the note what the file says. The note is this session's stretch: what you checked and did, and what comes next. For a part the file says all of, write that it is in the file. When the file cannot be written, put all of it in the note.`,
       ]
     : []),
   "The new session knows nothing of this conversation. Royal gives it, whole and as they are: the request, every word the person sent, your last report with its options, and the list of the files you changed. Do not repeat those. Write what only you know, so that it can go on without asking the person again and without doing over what is done:",
@@ -178,6 +189,18 @@ export const takeoverAsk = (progress: string | null): string => [
   `If you took this board over yourself, put in what still holds of the note you were given${progress ? ', in the file or here' : ''}. Never write a secret's value in it: say where it is kept.`,
   `Royal takes a note of up to ${NOTE_MAX} characters in all, and sends a longer one back.`,
 ].join('\n');
+
+// What the tool answers when it has the note.
+export const NOTE_IN = 'Royal has the note, and the new session gets it. End your reply now with one word.';
+// And when the progress file is longer than that session is given: Royal has
+// just kept all of it beside it (progress.ts). The note is in, so the board is
+// handed on whatever comes of this.
+export const writeAnew = (progress: string, was: number): string =>
+  [
+    `Royal has the note, and the new session gets it. One thing is left: ${progress} is ${was} characters long, and that session is given only the first ${PROGRESS_MAX}. Royal has just put all of it, as it stands, in ${PROGRESS_STEPS} beside it, so nothing is lost by what you leave out.`,
+    `Write ${PROGRESS} anew now, the whole file, in at most ${PROGRESS_LONG} characters: what was settled and why, what was turned down or did not work, what to be careful of, where the work stands and what comes next, all as far as it still holds, in fewer words and not copied over. Keep in it what your note says is in that file. If there is a part of it you have not read in this conversation, read that first.`,
+    `Leave ${PROGRESS_STEPS} as it is, and do not give the note again. Then end your reply with one word.`,
+  ].join('\n');
 
 export const TAKEOVER_AGAIN = '[Royal] Royal has no note yet, and the board cannot go to a new session without one. Call take_over_note now with decided, checked, done and next filled in, then end your reply with one word. The person does not see this.';
 
@@ -196,7 +219,7 @@ export const RECORD_KINDS = ['task', 'report', 'button', 'raise'];
 const WORDS_MAX = 8000;
 const KIND: Record<string, string> = { task: 'Request', report: 'Report', button: 'Button', raise: 'Raise' };
 
-const when = (iso: string): string => {
+export const when = (iso: string): string => {
   const d = new Date(iso);
   const p = (n: number): string => String(n).padStart(2, '0');
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
@@ -211,8 +234,9 @@ const words = (r: RecordRow, n: number): string => {
 
 // What a new session is given before the person's word that starts it. rows:
 // the board's record up to and with that word (the last line).
-// steps: the list of its steps, when it has them (J-159).
-export function carried(o: { request: string; rows: RecordRow[]; note: Note | null; files: string[]; stage: string | null; importance: string | null; steps?: string | null; trial?: { path: string; left: TrialLeft } | null; progress?: { path: string; text: string } | null }): string {
+// steps: the list of its steps, when it has them (J-159). beside: how much
+// stands in the file beside its progress file (12-30): said, and not given.
+export function carried(o: { request: string; rows: RecordRow[]; note: Note | null; files: string[]; stage: string | null; importance: string | null; steps?: string | null; trial?: { path: string; left: TrialLeft } | null; progress?: { path: string; text: string } | null; beside?: number | null }): string {
   const before = o.rows.slice(0, -1);
   const said = before.flatMap((r, i) => (r.kind === 'raise' || r.kind === 'button' ? [words(r, i + 1)] : []));
   const at = before.map((r) => r.kind).lastIndexOf('report');
@@ -227,6 +251,7 @@ export function carried(o: { request: string; rows: RecordRow[]; note: Note | nu
     o.steps ? `# The steps of this work, as the person settled them\n${o.steps}` : '',
     `# Files the earlier session changed (${o.files.length})\n${o.files.map((f) => `- ${f}`).join('\n') || '(none by its file tools; what it changed with commands is in its note)'}`,
     kept ? `# The board's progress file (${kept.path}), kept by the sessions before you: go on keeping it\n${long ? kept.text.slice(0, PROGRESS_MAX) : kept.text}${long ? `\n(cut here at ${PROGRESS_MAX} of ${kept.text.length} characters: read the rest in the file)` : ''}` : '',
+    o.beside ? `# ${PROGRESS_STEPS}, beside ${PROGRESS} in the board's folder (${o.beside} characters)\nWhat ${PROGRESS} held before it was made shorter, as it stood then. Where the two differ, ${PROGRESS} is right. What is only in ${PROGRESS_STEPS} is over, as a rule, but can have been left out by mistake: check it before you lean on it, and before you act against it. Look for what you need there by words; do not read it whole.` : '',
     o.trial ? trialText(o.trial) : '',
     note ? `# The earlier session's note\n${NOTE_PARTS.filter(([k]) => note[k]).map(([k, title]) => `## ${title}\n${note[k]}`).join('\n\n')}` : '',
     `# How to go on\nWhat the person said and decided holds. The note${kept ? ' and the progress file are the earlier sessions\'' : ' is the earlier session\'s'} own account: before your work leans on something in it, look at the real file or state. What is not here, do not guess: board_record gives any earlier report or word of this board, whole, by its number or by words in it.`,

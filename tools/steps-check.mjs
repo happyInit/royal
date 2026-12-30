@@ -641,6 +641,17 @@ try {
   v = await view(long);
   expect('a long board that goes on from Showdown goes to a new session', `${at(v)} ${v.takeover.last?.at !== sessions} ${got(long).includes('2. 나 넣기: the one the board is in')}`, '2/3 Turn true true');
 
+  // The next step Called while the board is handed on and its long progress file
+  // is written anew: what goes with that Call is read by the session after, so
+  // it says nothing of the length the file had.
+  const anew = await atRiver('넘기는 중에 다음 스텝');
+  const progress = join(lines('starts').findLast((x) => boardOf(x.pid) === anew).boardDir, 'progress.md');
+  writeFileSync(progress, `- ${'길게 '.repeat(9000)}\n`);
+  await raise(anew, 'TIDYOK NOTELATE SIZE 300000 여기까지', 'River · High Card · 스텝 1/3', DONE);
+  await until('asked for its note', async () => (await view(anew)).takeover.now !== null);
+  await press(anew, 1, 'Turn · High Card · 스텝 2/3', { options: [['간다', '']] });
+  expect('a step that starts as the file is written anew: told nothing of its old length', `${readFileSync(progress, 'utf8').length <= 12000} ${got(anew).includes('2. 나 넣기: the one the board is in')} ${got(anew).includes('characters long, and every new session reads it whole')}`, 'true true false');
+
   // 10. Where else a step is said.
   await call('iris.send', { text: 'STATUS' });
   await until('Iris reads the boards', () => iris.some((t) => t.includes('step 2 of 3 · River')));
