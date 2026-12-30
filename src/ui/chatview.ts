@@ -3,10 +3,12 @@
 // /usage card, and approval or question cards.
 import { channelLabel, unreadWhy } from '../core/slackwords';
 import type { Handoff } from '../core/boards/boards';
+import type { Schedule } from '../core/schedules';
 import type { Ask, IrisState } from '../core/iris/chat';
 import type { BoardFrom, ChatEvent, SlackFrom, UsageRow } from '../core/types';
 import { aboutBy, calledBy } from '../core/boards/names';
 import { clock, el, place } from './dom';
+import { ahead, cameOf, timesOf, writtenBy } from './schedulewords';
 
 export type Item =
   | { kind: 'me'; text: string; images: number }
@@ -21,7 +23,9 @@ export type Item =
   // Iris's conversation of another day begins under it (J-165).
   | { kind: 'day' }
   | { kind: 'usage'; rows: UsageRow[]; text: string }
-  | { kind: 'board'; id: number; name: string | null; title: string; text: string };
+  | { kind: 'board'; id: number; name: string | null; title: string; text: string }
+  // A schedule (J-182): one Iris wrote down, with the person's two buttons, or what came of a time.
+  | { kind: 'schedule'; id: number; name: string; what: Extract<ChatEvent, { type: 'schedule' }>['what']; board: number | null; why: string };
 
 export function applyEvent(items: Item[], ev: ChatEvent): void {
   const last = items[items.length - 1];
@@ -85,6 +89,16 @@ export function applyEvent(items: Item[], ev: ChatEvent): void {
       }
       if (before !== -1) items.splice(before, 1);
       items.push({ kind: 'board', id: ev.id, name: ev.name ?? null, title: ev.title, text: ev.text });
+      return;
+    }
+    case 'schedule': {
+      // The person's answer changes the line that asked, where it is.
+      const asked = items.find((x): x is Extract<Item, { kind: 'schedule' }> => x.kind === 'schedule' && x.id === ev.id && x.what === 'asking');
+      if (ev.what === 'set' || ev.what === 'dropped') {
+        if (asked) asked.what = ev.what;
+        return;
+      }
+      items.push({ kind: 'schedule', id: ev.id, name: ev.name, what: ev.what, board: ev.board ?? null, why: ev.why ?? '' });
     }
   }
 }
@@ -101,6 +115,12 @@ const handoffs = new Map<number, Pick<Handoff, 'id' | 'state' | 'opened' | 'at'>
 export function setHandoffs(list: Pick<Handoff, 'id' | 'state' | 'opened' | 'at'>[]): void {
   handoffs.clear();
   for (const h of list) handoffs.set(h.id, h);
+}
+// The schedules as they stand (J-182, schedules.ts loads them), for the lines that ask about one.
+const schedules = new Map<number, Schedule>();
+export function setSchedules(list: Schedule[]): void {
+  schedules.clear();
+  for (const s of list) schedules.set(s.id, s);
 }
 // The lines of those that wait for the person's answer and have none among
 // these, the oldest first (12-28: a restart had left three with no button). The
@@ -202,7 +222,7 @@ export async function copyText(text: string): Promise<boolean> {
 }
 
 // Royal's own tools (Iris's board tools, and the map's on a board and Iris), by what they do.
-const ROYAL_TOOLS: Record<string, string> = { mcp__royal__open_board: '판 열기', mcp__royal__boards: '판 현황', mcp__royal__board: '판 보기', mcp__royal__rename_board: '판 이름 바꾸기', mcp__royal__name_board: '판 이름 짓기', mcp__royal__map_find: '지도 찾기', mcp__royal__map_item: '지도 항목' };
+const ROYAL_TOOLS: Record<string, string> = { mcp__royal__open_board: '판 열기', mcp__royal__boards: '판 현황', mcp__royal__board: '판 보기', mcp__royal__rename_board: '판 이름 바꾸기', mcp__royal__schedules: '예약 보기', mcp__royal__propose_schedule: '예약 적기', mcp__royal__answer_schedule: '예약 넣기', mcp__royal__name_board: '판 이름 짓기', mcp__royal__map_find: '지도 찾기', mcp__royal__map_item: '지도 항목' };
 
 export function itemEl(it: Item): HTMLElement {
   switch (it.kind) {
@@ -293,7 +313,45 @@ export function itemEl(it: Item): HTMLElement {
       row.append(name, el('span', 'imbt', about), el('span', 'imbx', it.text), open);
       return row;
     }
+    case 'schedule':
+      return it.what === 'asking' || it.what === 'set' || it.what === 'dropped' ? askedEl(it) : cameEl(it);
   }
+}
+
+// What came of a schedule's time: the board it opened, or why it opened none.
+function cameEl(it: Extract<Item, { kind: 'schedule' }>): HTMLElement {
+  const row = el('div', `imboard imsch${it.what === 'opened' && !it.why ? '' : ' warn'}`);
+  row.dataset.schedule = String(it.id);
+  const go = el('button', 'sb', it.board ? '열기' : '예약 보기');
+  go.onclick = () => window.dispatchEvent(it.board ? new CustomEvent('royal:open-board', { detail: it.board }) : new CustomEvent('royal:schedule', { detail: { id: it.id } }));
+  row.append(el('b', undefined, `예약 · ${it.name}`), el('span', 'imbx', cameOf(it.what, it.why)), go);
+  return row;
+}
+
+// One Iris wrote down (J-183): all of what a board will be asked, and when, since
+// it goes by itself from then on; and the person's two buttons (schedules.ts listens).
+function askedEl(it: Extract<Item, { kind: 'schedule' }>): HTMLElement {
+  const b = el('div', 'imme imslack imhand');
+  b.dataset.schedule = String(it.id);
+  const s = schedules.get(it.id);
+  b.append(el('div', 'imsrc', `예약 · ${it.what === 'asking' ? '아직 넣지 않음 · ' : ''}${writtenBy(s?.by ?? 'iris')}`), el('div', 'imbub', it.name));
+  if (s) b.append(el('div', 'imsub', timesOf(s.when)), el('div', 'imsub schr', s.request));
+  const row = el('div', 'imsub hand');
+  if (it.what === 'dropped') row.append('넣지 않았습니다');
+  else if (it.what === 'set' || (s && s.state !== 'asking')) row.append(s?.next ? `넣었습니다 · 다음 ${ahead(s.next)}` : s ? '넣었습니다' : '넣었습니다(지금은 지운 예약)');
+  else {
+    const answer = (yes: boolean, cls: string, text: string): HTMLButtonElement => {
+      const x = el('button', cls, text);
+      x.dataset.act = yes ? 'schedule-set' : 'schedule-drop';
+      x.onclick = (e) => {
+        if (e.detail < 2) window.dispatchEvent(new CustomEvent('royal:schedule', { detail: { id: it.id, yes } }));
+      };
+      return x;
+    };
+    row.append(answer(true, 'sb pri', '넣기'), answer(false, 'sb', '넣지 않기'));
+  }
+  b.append(row);
+  return b;
 }
 
 // ---- A conversation's lines in their box
@@ -321,6 +379,9 @@ function drawnFrom(it: Item): unknown[] {
       return [it.kind, it.text, JSON.stringify(it.rows)];
     case 'board':
       return [it.kind, it.id, it.name, it.title, it.text];
+    case 'schedule':
+      // (오늘 and 내일 turn with the day.)
+      return [it.kind, it.id, it.what, it.name, it.why, it.what === 'asking' || it.what === 'set' ? JSON.stringify(schedules.get(it.id)) : '', new Date().toDateString()];
   }
 }
 

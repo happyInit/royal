@@ -15,6 +15,7 @@ import { initBattery, renderBattery } from './battery';
 import { icon, named } from './icons';
 import { initRefresh, pressRefresh, refreshRunning, renderRefresh } from './refresh';
 import { initScan, renderScan, scanShown } from './scan';
+import { closeSchedules, initSchedules, schedulesOpen } from './schedules';
 import { closeSlackModals, initSlack, onSlack, slackDown, slackModalOpen, slackRows } from './slack';
 import { initSound } from './sound';
 import { initSsot, loadSsot, renderSsot, ssotShown } from './ssot';
@@ -343,6 +344,7 @@ function render(): void {
   $('fab').hidden = setup;
   if (wasModelStep && !modelStep) irisMainModelChanged();
   wasModelStep = modelStep;
+  $('schedules-side').hidden = ready.length === 0;
   $('ssot-side').hidden = ready.length === 0;
   $('models-side').hidden = ready.length === 0;
   // The refresh button (J-75): with an agent to describe and map.
@@ -478,6 +480,7 @@ async function init(): Promise<void> {
   initDayEnd();
   initIris();
   initSlack();
+  initSchedules();
   onSlack(render);
   initPlace(render);
   initToolLogin((name, c) => readTool('logins.setCommands', { name, ...c }));
@@ -535,13 +538,14 @@ async function init(): Promise<void> {
     if (t.closest('.tpane')) return;
     // A box for words (a choice's round button is not one: its arrows are its own).
     const choice = t instanceof HTMLInputElement && (t.type === 'radio' || t.type === 'checkbox');
-    const typing = (t.tagName === 'INPUT' && !choice) || t.tagName === 'TEXTAREA' || t.isContentEditable;
+    const typing = (t.tagName === 'INPUT' && !choice) || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable;
     if (e.key === 'Escape') {
       if (e.defaultPrevented) return;
       if (pickerOpen()) closePicker();
       else if (toolLoginOpen()) closeToolLogin();
       else if (pop) setPop(null);
       else if (slackModalOpen()) closeSlackModals();
+      else if (schedulesOpen()) closeSchedules();
       else if (dayEndOpen()) closeDayEnd();
       else if (morningOpen()) finishMorning('start');
       else if (irisEsc()) return;
@@ -554,7 +558,7 @@ async function init(): Promise<void> {
     // on the cards, not in a menu, the greeting or another window.
     const onCards = t === document.body || !!t.closest('#board-main');
     const arrow = e.key === 'ArrowUp' || e.key === 'ArrowDown';
-    if (onCards && !pickerOpen() && !morningOpen() && !dayEndOpen() && !(arrow && choice) && ['1', '2', '3', '4', 'ArrowUp', 'ArrowDown'].includes(e.key) && cardKey(e.key)) {
+    if (onCards && !pickerOpen() && !morningOpen() && !dayEndOpen() && !schedulesOpen() && !(arrow && choice) && ['1', '2', '3', '4', 'ArrowUp', 'ArrowDown'].includes(e.key) && cardKey(e.key)) {
       // The key is used: no digit goes into a box it opened, the page does not scroll.
       e.preventDefault();
       return;

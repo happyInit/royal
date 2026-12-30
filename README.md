@@ -35,6 +35,7 @@ AI 에이전트 세션을 여러 개 띄워 일하다 보니 같은 불편이 �
 - 저마다 따로 넣는 조각이 여럿인 큰 일은 스텝으로 나눕니다. 판이 낸 스텝 목록을 Call로 정하면 스텝마다 단계를 한 번씩 지나고, 카드가 몇 번째 스텝인지 보여 줍니다.
 - 슬랙 글타래에서 Iris를 불러 판 열기(선택)
 - 머지나 승인처럼 내가 직접 할 일을 기다리는 판은 내 차례로 올라와 소리로 한 번 알립니다. 동료의 검토처럼 다른 사람이 할 일을 기다릴 때도 올라오고, 그 사람에게 보낼 말을 카드에서 복사할 수 있습니다. 판은 뒤에서 지켜보다가, 그 일이 되면 스스로 이어 갑니다.
+- 예약: 정해 둔 요청을 매일, 평일, 매주, 또는 정한 날에 한 번 새 판으로 엽니다. 왼쪽 목록의 '예약'에서 넣고 끄고 지웁니다. Iris에게 말로 맡겨도 되고, 그때는 확인하신 뒤에만 들어갑니다. 읽기만 하는 일은 결과까지 보고하고, 무엇을 바꿔야 하면 멈추고 묻습니다. 앱이 열려 있고 컴퓨터가 깨어 있을 때 엽니다. 놓친 것은 가장 최근 것 하나만 열고, 앞 판이 끝나지 않았으면 열지 않습니다.
 - 하루 마무리: Showdown에서 기다리는 판 가운데 고른 것을 한 번에 끝내고 쉬는 세션을 닫습니다. 다음 날 인사에서 열려 있던 판을 그 자리 그대로 엽니다.
 - 판이 끝나면 그 판의 폴더를 치웁니다. 시험하려고 만든 것이 모이는 리허설 자리는 통째로 지우고, 그 밖에서는 설치된 꾸러미와 원격에 다 있는 레포 복사본처럼 다시 받을 수 있는 것만 지우고, 확인이 안 되는 것은 남깁니다.
 
@@ -69,7 +70,7 @@ npm run package
 tools/install-local.sh
 ```
 
-`npm run package`가 `out/`에 Royal.app을 만들고, `tools/install-local.sh`가 그것을 `~/Applications`에 넣고 엽니다. 넣기 전에 앱 자료를 백업하고, 앞의 판은 Royal.prev.app으로 남깁니다(`--rollback`으로 되돌림). 서명하지 않으므로 그 앱을 만든 맥에서만 씁니다.
+`npm run package`가 `out/`에 Royal.app을 만들고, `tools/install-local.sh`가 그것을 `~/Applications`에 넣고 엽니다. 넣기 전에 앱 자료를 백업하고, 앞의 판은 Royal.prev.app으로 남깁니다(`--rollback`으로 되돌림). 앱도 하루에 한 번 앱 자료 폴더의 `backups`에 백업하고, 최근 두 벌과 지난 이레의 하루 한 벌씩을 남깁니다. 서명하지 않으므로 그 앱을 만든 맥에서만 씁니다.
 
 ### 판 폴더
 
@@ -165,6 +166,7 @@ Handing work over
 - Large work with several parts, each put in place on its own, goes in steps: a Call settles the list the board offers, each step goes through the stages once, and the card shows which one the board is in.
 - Calling Iris from a Slack thread to open a board (optional)
 - A board that waits for a step of your own (a merge, an approval) comes to you with one sound. So does one that waits for someone else's (a teammate's review), with the words to send them on its card, ready to copy. It watches meanwhile, and goes on by itself once the step is done.
+- Schedules (예약): a request you wrote once opens as a new board every day, on weekdays, each week, or once on a date. You write, turn off and delete them under 예약 in the list on the left, or ask Iris in words: then one is set only after you confirm it. Work that only reads goes on to its result; before anything would change, the board stops and asks. They open while the app is open and the computer awake; of the times missed only the latest is made up for, and none opens while the board before is not over.
 - The day's end: the boards waiting at Showdown that you pick end with one press, and idle sessions close. The next day's greeting opens the boards that were open, each in its place.
 - When a board ends, its folder is cleaned: the folder for trials goes whole, from the rest only what can be had again goes (installed packages, copies of repositories that are whole on their remote), and what Royal is not sure of stays.
 
@@ -199,7 +201,7 @@ npm run package
 tools/install-local.sh
 ```
 
-`npm run package` makes Royal.app in `out/`, and `tools/install-local.sh` puts it in `~/Applications` and opens it. It backs up the app's data first and keeps the one before as Royal.prev.app (`--rollback` puts it back). It is not signed, so use it on the Mac that built it.
+`npm run package` makes Royal.app in `out/`, and `tools/install-local.sh` puts it in `~/Applications` and opens it. It backs up the app's data first and keeps the one before as Royal.prev.app (`--rollback` puts it back). The app too backs its data up once a day, into `backups` in its data folder, and keeps the newest two and one for each of the past seven days. It is not signed, so use it on the Mac that built it.
 
 #### Board folders
 

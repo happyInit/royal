@@ -16,7 +16,8 @@
 //   names each board it opens from the request's first two words (other words
 //   when Royal says another board has the name); for a Slack tag it first tries
 //   names a thread's words could make (a line break, an invisible letter, too
-//   long). RENAME <number> <name> renames a board. A board with no name names
+//   long). PROPOSE <JSON> writes down a schedule, ANSWER <number> yes (or no)
+//   answers one, SCHEDULES lists them. RENAME <number> <name> renames a board. A board with no name names
 //   itself in the reply to a message that ends with Royal's line asking for one
 //   (each try in rec/named), not with NONAME; NAMEAGAIN <name> tries again.
 //   Side tasks (12-24): a board told HANDOFF hands Iris four (the fourth
@@ -542,6 +543,18 @@ rl.createInterface({ input: process.stdin }).on('line', async (line) => {
     const r = await openNamed({ request: text.slice(5) });
     out({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 't9', is_error: !!r.isError, content: r.text || r.error }] } });
     reply = r.text || r.error;
+  } else if (front && text.startsWith('PROPOSE ')) {
+    // Something at a time (J-183): PROPOSE <JSON> writes a schedule down, and
+    // tries to set it in the same turn.
+    const w = await mcpCall('propose_schedule', JSON.parse(text.slice(8)));
+    const id = Number((/schedule (\\d+)/.exec(w.text || '') || [])[1] || 0);
+    const early = id ? await mcpCall('answer_schedule', { schedule: id, yes: true }) : { text: '-' };
+    reply = 'wrote: ' + (w.text || w.error) + '\\nearly: ' + (early.text || early.error);
+  } else if (front && /^(ANSWER|SCHEDULES)\\b/.test(text)) {
+    // ANSWER <number> yes, or no: the person's word on it. SCHEDULES reads them.
+    const [, id, word] = /^ANSWER (\\d+) (\\w+)/.exec(text) || [];
+    const r = id ? await mcpCall('answer_schedule', { schedule: Number(id), yes: word === 'yes' }) : await mcpCall('schedules', {});
+    reply = 'schedules: ' + (r.text || r.error);
   } else if (front && text.startsWith('RENAME ')) {
     // The person asks Iris to rename a board (12-24): RENAME <number> <name>.
     // A name in quotes is JSON, for one no line can hold (a line break) or that is no text.

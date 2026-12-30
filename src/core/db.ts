@@ -330,6 +330,24 @@ const MIGRATIONS: string[] = [
      answered_at TEXT NOT NULL,
      PRIMARY KEY (source_id, key)
    );`,
+  // Schedules (J-182, 12-30): a request opened as a new board at its times
+  // (schedules.ts). A kind of time and what that kind needs are apart, so that
+  // another kind, such as something that happens, needs no other table. seen:
+  // up to when its times are dealt with; last: what came of the last one. A
+  // number is not given again: the boards a schedule opened keep it.
+  `CREATE TABLE schedules (
+     id INTEGER PRIMARY KEY AUTOINCREMENT,
+     name TEXT NOT NULL,
+     request TEXT NOT NULL,
+     when_kind TEXT NOT NULL,
+     when_value TEXT NOT NULL,
+     state TEXT NOT NULL,
+     by TEXT NOT NULL,
+     made_at TEXT NOT NULL,
+     seen TEXT NOT NULL,
+     last TEXT
+   );
+   ALTER TABLE boards ADD COLUMN schedule INTEGER;`,
 ];
 
 export function openDb(file: string | null): DatabaseSync {

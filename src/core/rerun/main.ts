@@ -85,7 +85,7 @@ function bundleFiles(data: string, name: string): string[] {
 
 // A copy of the app's data for this run: the app goes on beside it, the map
 // stays the same through every try, and the boards' records are not in it.
-const RECORDS = ['board_log', 'boards', 'handoffs', 'materials'];
+const RECORDS = ['board_log', 'board_calls', 'board_marks', 'boards', 'handoffs', 'materials', 'schedules'];
 function copyData(data: string, to: string): DatabaseSync {
   const src = new DatabaseSync(path.join(data, 'royal.db'), { readOnly: true });
   try {

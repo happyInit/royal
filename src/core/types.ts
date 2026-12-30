@@ -302,7 +302,11 @@ export type ChatEvent =
   // News of a board on Iris's screen (the live board). Royal writes it; the agent never sees it.
   // name: what it is called (none before 12-24, or before it got one); rename:
   // only its name changed, so its row changes in place and says nothing new.
-  | { type: 'board'; id: number; name?: string | null; title: string; text: string; rename?: boolean };
+  | { type: 'board'; id: number; name?: string | null; title: string; text: string; rename?: boolean }
+  // A schedule (J-182, schedules.ts), said by Royal with no turn of the agent's:
+  // one Iris wrote down, for the person to set (asking) and their answer to it
+  // (set, dropped), or what came of a time.
+  | { type: 'schedule'; id: number; name: string; what: 'asking' | 'set' | 'dropped' | 'opened' | 'skipped' | 'waits' | 'failed'; board?: number | null; why?: string };
 
 // One limit of the plan's usage, from the agent's report (not from its text).
 export interface UsageRow {

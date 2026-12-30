@@ -56,6 +56,15 @@ export interface IrisState {
 
 // A message from elsewhere (a Slack tag, or a side task a board handed on):
 // what the agent reads, where it came from, and the words the window shows for it.
+// n: its number. sent: when its message was sent, and during: the turn it waited for, if one was under way then.
+export interface TurnNow {
+  n: number;
+  from: ChatFrom | null;
+  boards: number;
+  sent: number;
+  during: number | null;
+}
+
 export interface Inbound {
   msg: ChatMessage;
   from: ChatFrom;
@@ -202,7 +211,8 @@ export class AgentChat {
   // way to end, one handed in at a time (delivering).
   // A message the person sent while a turn was under way waits here too, in
   // order (from: null): it goes as theirs once the turn is over.
-  private inbox: { msg: ChatMessage; from: ChatFrom | null; shown: string }[] = [];
+  // (sent, during: when each was sent, which is not when its turn comes.)
+  private inbox: { msg: ChatMessage; from: ChatFrom | null; shown: string; sent: number; during: number | null }[] = [];
   private delivering = false;
   // The conversation's process is starting for a message (deliver): another waits.
   private starting = false;
@@ -218,7 +228,7 @@ export class AgentChat {
   private agentEnv: Record<string, string | undefined> = {};
   // Where the turn under way came from (null: the person, here) and how many
   // boards it opened: a turn from a Slack tag opens one at most (front.ts).
-  private turn: { from: ChatFrom | null; boards: number } = { from: null, boards: 0 };
+  private turn: TurnNow = { n: 0, from: null, boards: 0, sent: 0, during: null };
   private readonly server: net.Server;
   // How much of the conversation the model read in its last call, the model,
   // and that model's whole window as last told (J-120). The size and the
@@ -364,13 +374,17 @@ export class AgentChat {
     const from = origin?.from ?? null;
     const shown = origin?.shown ?? msg.text;
     if (this.busy || this.delivering || this.starting || this.held || this.settling) {
-      this.inbox.push({ msg, from, shown });
+      this.inbox.push({ msg, from, shown, ...this.sentNow() });
       return this.state();
     }
-    return this.deliver(msg, from, shown);
+    return this.deliver(msg, from, shown, this.sentNow());
   }
 
-  private async deliver(msg: ChatMessage, from: ChatFrom | null, shown: string): Promise<IrisState> {
+  private sentNow(): Pick<TurnNow, 'sent' | 'during'> {
+    return { sent: Date.now(), during: this.busy ? this.turn.n : null };
+  }
+
+  private async deliver(msg: ChatMessage, from: ChatFrom | null, shown: string, sent: Pick<TurnNow, 'sent' | 'during'>): Promise<IrisState> {
     if (this.dayOver()) this.turnDay(this.inbox.filter((m) => !m.from).length + (from ? 0 : 1));
     // Nothing waits when the process runs: two messages in one step stay in order (send).
     const opening = this.proc ? null : await this.ready();
@@ -384,7 +398,7 @@ export class AgentChat {
     this.own = false;
     if (!this.ownTurnDue()) this.dueFrom = 0;
     this.hushed = false;
-    this.turn = { from, boards: 0 };
+    this.turn = { n: this.turn.n + 1, from, boards: 0, ...sent };
     const at = new Date().toISOString();
     if (from) {
       const entry = { at, me: true as const, text: shown, images: 0, from };
@@ -463,7 +477,7 @@ export class AgentChat {
     this.busy = true;
     this.own = false;
     this.hushed = false;
-    this.turn = { from: null, boards: 0 };
+    this.turn = { n: this.turn.n + 1, from: null, boards: 0, ...this.sentNow() };
     return new Promise<boolean>((resolve) => {
       const limit = setTimeout(() => this.stopOwnTurn(p), limitMs);
       limit.unref();
@@ -661,7 +675,7 @@ export class AgentChat {
   // no reply is under way (12-23 plan: after the reply under way ends), in the
   // order it came.
   receive(m: Inbound): void {
-    this.inbox.push(m);
+    this.inbox.push({ ...m, ...this.sentNow() });
     this.drain();
   }
 
@@ -671,7 +685,7 @@ export class AgentChat {
     if (this.delivering || this.busy || this.starting || this.stopping || this.restartAfterTurn || this.held || this.settling || !this.inbox.length) return;
     const next = this.inbox.shift()!;
     this.delivering = true;
-    this.deliver(next.msg, next.from, next.shown)
+    this.deliver(next.msg, next.from, next.shown, { sent: next.sent, during: next.during })
       .catch((e: unknown) => this.notice({ type: 'notice', text: `${next.from?.kind === 'board' ? '판이 넘긴 곁가지를' : next.from ? '슬랙에서 온 요청을' : '보낸 글을'} 넣지 못했습니다(${(e as Error).message}).` }))
       .finally(() => {
         this.delivering = false;
@@ -680,7 +694,7 @@ export class AgentChat {
   }
 
   // Where the turn under way came from, for Royal's own tools (front.ts).
-  turnNow(): { from: ChatFrom | null; boards: number } {
+  turnNow(): TurnNow {
     return this.turn;
   }
 
@@ -836,7 +850,7 @@ export class AgentChat {
         if (ev.type === 'done' && this.proc === p) this.afterTurn();
       }
     });
-    p.on('exit', (code, signal) => {
+    const gone = (code: number | string | null, signal: string | null = null, started = true): void => {
       if (this.proc !== p) return;
       const wasStopping = !!this.stopping;
       const aside = !!this.asideDone;
@@ -851,9 +865,18 @@ export class AgentChat {
         this.record(done);
         this.emit(`${this.who.events}.event`, done);
       }
-      if (cut || code) this.notice({ type: 'notice', text: `대화 프로세스가 끝났습니다(${code ?? signal}). ${cut ? '하던 답은 끊겼습니다. ' : ''}다음 메시지에서 이어 갑니다.` });
+      const text = started ? `대화 프로세스가 끝났습니다(${code ?? signal}). ${cut ? '하던 답은 끊겼습니다. ' : ''}다음 메시지에서 이어 갑니다.` : `대화 프로세스를 띄우지 못했습니다(${code}). 다음 메시지에서 다시 띄웁니다.`;
+      if (cut || code) this.notice({ type: 'notice', text });
       this.changed();
       this.drain();
+    };
+    p.on('exit', (code, signal) => gone(code, signal));
+    // It could not be started at all: its program is being replaced by a newer
+    // one, say. Heard by nobody, that ended the core, and every board with it
+    // (found 12-30, with a board a schedule opened).
+    p.on('error', (e: NodeJS.ErrnoException) => {
+      if (p.pid === undefined) gone(e.code ?? e.message, null, false);
+      else console.error(`[${this.who.tag}] ${e.message.slice(0, 120)}`);
     });
   }
 

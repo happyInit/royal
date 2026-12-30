@@ -230,6 +230,17 @@ a night with the app left open and no 하루 마무리 brings the greeting too: 
 shot royal-day-3-numbers.png
 the briefing says today's numbers in a line, 7일 보기 opens the week alone, and Esc closes it
 a board's call to a tool that is out shows on the top button, the list closed
+shot royal-schedule-1-empty.png
+the line 예약 on the left opens its window, which says what a schedule is and when the data was last copied
+shot royal-schedule-2-form.png
+a schedule is not taken without a name, words or a time ahead, and Esc loses nothing typed
+shot royal-schedule-3-list.png
+one written shows in the list and what comes next on the left, and is turned off, on and changed there
+shot royal-schedule-4-asked.png
+asked in words, Iris writes a schedule down and it is set as the person presses 넣기
+shot royal-schedule-5-came.png
+its time comes: a board in the list and a line in Iris's window, no card over what is open, none beside one that is not over, and 열기 shows it
+지우기 asks once more and deletes the schedule, not its board
 a second start on the same data folder ends at once and the window comes forward
 quitting while a shell tab runs a command asks first, 그대로 두기 keeps the app
 no command left running after the app quit

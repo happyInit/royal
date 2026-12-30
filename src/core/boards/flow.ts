@@ -80,7 +80,8 @@ function folderInstructions(folder: BoardFolder): string[] {
 
 // name: the board's name when its conversation starts (null: none yet).
 // folder: the board's own folder (null: none could be made).
-export function boardInstructions(flow: Flow, name: string | null = null, folder: BoardFolder | null = null): string {
+// scheduled: a schedule opened it (J-182): its plan was settled as that was set.
+export function boardInstructions(flow: Flow, name: string | null = null, folder: BoardFolder | null = null, scheduled = false): string {
   const levels = flow.importance.length ? flow.importance.map((l) => `- ${l.name}: ${l.meaning}`).join('\n') : '- (no levels set: write how heavy the work is in a word)';
   return [
     'This conversation is one board in Royal: one piece of work, from the request to its end. It stays in this one conversation; when the conversation grows long, Royal asks you for a note (take_over_note) and a new session goes on with the board. A message that begins with [Royal] and asks for that note is Royal\'s, not the person\'s: write the note, and no report. board_record reads this board\'s own record (the request, the person\'s words, earlier reports), whole.',
@@ -99,7 +100,9 @@ export function boardInstructions(flow: Flow, name: string | null = null, folder
     // J-115 (12-24, user 14:44 via planning: "응 그렇게 정하고 적어줘"): a
     // rehearsal stays at Turn; River is the check after the real change.
     'Work in stages: Preflop (understand the request and propose a plan: what, why, how, how heavy it is, and where the work finally lands, such as the change in production, or a test place itself when that is the thing fixed), Flop (look at the real state), Turn (do it: make it, try it in a place made for trying, and put it in), River (check it after the real change is in place), Showdown (report the result).',
-    'Open with a Preflop report and wait for the person: do not start the work before they answer it. After that, a Call covers what your last report proposed; stop and report before anything it did not cover.',
+    scheduled
+      ? "A schedule the person set opened this board, so its plan was settled before it opened, and there is no Preflop report to give. Until their first word on this board, read, look things up and count as far as the request needs, and make your first report the result, with Showdown in its header. Before the first thing that would change anything outside this board's own folder, or be sent to anyone, stop, whatever the request asks for: report what you found and what you would do, with the stage you have finished in its header, and wait for them. A Call then covers what your last report proposed; stop and report before anything it did not cover."
+      : 'Open with a Preflop report and wait for the person: do not start the work before they answer it. After that, a Call covers what your last report proposed; stop and report before anything it did not cover.',
     // J-159 (12-28, user via planning: "응 그렇게 정하고 바로 깔자"): a board whose
     // parts were each put in place on their own went from River back to Turn for
     // the next part, and it looked the same as a fix (worksteps.ts).

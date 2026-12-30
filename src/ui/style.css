@@ -843,3 +843,27 @@ button.mapend { background: none; border: 0; padding: 0; color: var(--fg); font:
 .nums td.day { color: var(--muted); }
 .nums tr.now td.day { color: var(--fg); font-weight: 600; }
 #day-modal .sb.big { width: auto; flex: 1; }
+
+/* Schedules (J-182): one flat row each, what it asks below its times. */
+.modal.sched { max-width: 620px; }
+.schl { display: grid; }
+.sch { border-top: 1px solid var(--line); padding: 10px 0; display: grid; gap: 3px; }
+.sch.asking { border-left: 3px solid var(--amber); padding-left: 10px; }
+.sch.off > b, .sch.off .schh > b, .sch.off .schr { color: var(--muted); }
+.schh { display: flex; align-items: center; gap: 8px; }
+.schh > b { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13.5px; }
+.schh .la { display: flex; gap: 6px; align-items: center; }
+.schh .sb { padding: 2px 10px; }
+.sch .sc { color: var(--muted); font-size: 12px; }
+.schon { display: flex; align-items: center; gap: 4px; font-size: 12px; min-width: 50px; cursor: pointer; }
+.schr { font-size: 12.5px; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 7.5em; overflow: auto; }
+/* (What is not set yet shows whole: it is what the person says yes to.) */
+.sch.asking .schr, .imhand .schr { max-height: none; }
+.sb.red { border-color: var(--red); color: var(--red); }
+.skin textarea, .skin select, .skin input[type=time], .skin input[type=date] { border: 1px solid var(--line); background: var(--panel2); color: var(--fg); border-radius: 2px; padding: 5px 8px; font: inherit; }
+.skin textarea { flex: 1; min-width: 0; resize: vertical; line-height: 1.5; }
+#schedule-modal .sknote:empty { display: none; }
+.sknote.bad, .skfacts.bad { color: var(--red); }
+.imboard.imsch .imbx { white-space: normal; flex: 1 1 0; }
+.imboard.warn { border-left-color: var(--amber); }
+#schedules-side .cnt .dot { background: var(--amber); }

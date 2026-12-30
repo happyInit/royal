@@ -99,6 +99,37 @@ const ROYAL_TOOLS = [
     },
   },
   {
+    name: 'schedules',
+    description: 'The schedules (예약): requests that Royal opens as new boards at their times, each with when it comes round, whether it is on, and what came of it last.',
+    inputSchema: { type: 'object', properties: {} },
+  },
+  {
+    name: 'propose_schedule',
+    description:
+      "Writes down a request that Royal is to open as a new board at a time, once or again and again, and shows it to the person with two buttons. It is not set until they answer. Use it when they ask for something to be done at a time. Not to change, stop or delete one that is set: the person does that.",
+    inputSchema: {
+      type: 'object',
+      properties: {
+        name: { type: 'string', description: `What each board it opens is called. ${NAME}` },
+        request: { type: 'string', description: "What the board is to do, in the person's own words and whole by itself: what to look at, with the exact names, paths and addresses they gave, and what to report. The board opens later, knows nothing of this conversation, and reports the result without asking first as long as it only reads." },
+        kind: { type: 'string', enum: ['daily', 'weekdays', 'weekly', 'once'], description: 'daily: every day. weekdays: Monday to Friday. weekly: one day of the week (day). once: one date (date).' },
+        time: { type: 'string', description: "HH:MM, 24 hours, by this computer's clock." },
+        day: { type: 'string', enum: ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'], description: 'For weekly only.' },
+        date: { type: 'string', description: 'For once only: YYYY-MM-DD.' },
+      },
+      required: ['name', 'request', 'kind', 'time'],
+    },
+  },
+  {
+    name: 'answer_schedule',
+    description: 'Sets a schedule that was written down (propose_schedule), or drops it, as the person answered in words. Only in a turn the person typed, after the one it was written down in.',
+    inputSchema: {
+      type: 'object',
+      properties: { schedule: { type: 'number', description: "The schedule's number." }, yes: { type: 'boolean', description: 'true: set it. false: drop it.' } },
+      required: ['schedule', 'yes'],
+    },
+  },
+  {
     name: 'name_board',
     description: "Names this board, once, while it has no name: what Royal and the person call it from then on. Once it has a name only the person renames it, and this refuses.",
     inputSchema: { type: 'object', properties: { name: { type: 'string', description: NAME } }, required: ['name'] },

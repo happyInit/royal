@@ -166,7 +166,7 @@ try {
   expect('Iris has none of the agent’s own tools', toolsAt !== -1 && first.args[toolsAt + 1] === '', true);
   expect('Iris loads no MCP server but Royal’s, and no connector', `${first.args.includes('--strict-mcp-config')} ${first.connectors}`, 'true false');
   expect('Iris goes without the browser tools (Claude in Chrome)', first.args.includes('--chrome'), false);
-  expect('Royal’s board tools and the map’s run without asking', first.args[first.args.indexOf('--allowedTools') + 1], 'mcp__royal__open_board,mcp__royal__decline_handoff,mcp__royal__boards,mcp__royal__board,mcp__royal__rename_board,mcp__royal__map_find,mcp__royal__map_item');
+  expect('Royal’s board tools and the map’s run without asking', first.args[first.args.indexOf('--allowedTools') + 1], 'mcp__royal__open_board,mcp__royal__decline_handoff,mcp__royal__boards,mcp__royal__board,mcp__royal__rename_board,mcp__royal__schedules,mcp__royal__propose_schedule,mcp__royal__answer_schedule,mcp__royal__map_find,mcp__royal__map_item');
   expect('so the agent’s servers are not listed for Iris', existsSync(join(rec, 'mcp-lists')), false);
   const deny = denied(first.args);
   expect('tools that reach past the session are left out', OUTSIDE.every((t) => deny.includes(t)), true);
@@ -175,7 +175,7 @@ try {
   const note = first.args[first.args.indexOf('--append-system-prompt') + 1] ?? '';
   expect('the session is told its name and that other-session tools are left out', `${note.includes('calls it "Iris"')} ${note.includes('left out on purpose')}`, 'true true');
   expect('and that it is the front desk: requests for work open a board', `${note.includes('front desk of Royal')} ${note.includes('open_board')}`, 'true true');
-  expect('its approval tool also serves the board tools and the map’s', JSON.parse(readFileSync(join(data, 'iris-mcp.json'), 'utf8')).mcpServers.royal.env.ROYAL_TOOLS, 'open_board,decline_handoff,boards,board,rename_board,map_find,map_item');
+  expect('its approval tool also serves the board tools and the map’s', JSON.parse(readFileSync(join(data, 'iris-mcp.json'), 'utf8')).mcpServers.royal.env.ROYAL_TOOLS, 'open_board,decline_handoff,boards,board,rename_board,schedules,propose_schedule,answer_schedule,map_find,map_item');
   expect('the conversation is asked for its servers, and the window never gets that', events.some((e) => e.type === 'tools'), false);
 
   // A picture.
@@ -243,7 +243,7 @@ try {
   expect('the report read: stage and importance, waiting for the person', `${b.state} ${b.stage} ${b.importance}`, 'mine Preflop High Card');
   await until('the board’s news on Iris’s screen', () => news().some((n) => n.id === bid && n.text.includes('Preflop')));
   expect('the news: which board, what it waits for', JSON.stringify(news().find((n) => n.id === bid && n.text.includes('Preflop'))), JSON.stringify({ type: 'board', id: bid, name: 'BOARD 디스크', title: 'BOARD 디스크 경보 보기', text: 'Preflop 보고 · 답을 기다립니다' }));
-  expect('Royal’s server lists the board tools for Iris only, and the map’s', readFileSync(join(rec, 'tools'), 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((t) => t.front).at(-1)?.tools.join(','), 'ask,open_board,decline_handoff,boards,board,rename_board,map_find,map_item');
+  expect('Royal’s server lists the board tools for Iris only, and the map’s', readFileSync(join(rec, 'tools'), 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((t) => t.front).at(-1)?.tools.join(','), 'ask,open_board,decline_handoff,boards,board,rename_board,schedules,propose_schedule,answer_schedule,map_find,map_item');
   const bs = starts().slice(startsBefore).find((x) => !x.args.includes('--tools'));
   const bnote = bs.args[bs.args.indexOf('--append-system-prompt') + 1] ?? '';
   expect('its own conversation in the work folder, named, told the way of working', `${bs.cwd === realpathSync(work)} ${bnote.includes('calls it "판 · BOARD 디스크"')} ${bnote.includes('[Stage · Importance]')} ${bnote.includes('One Pair')}`, 'true true true true');

@@ -101,6 +101,10 @@ check_backup() {
 # looked at; a failed-* copy and any other file stay.
 KEEP_NEWEST=2
 KEEP_DAYS=7
+# The name of the copy made as the app of now was put in: the one a roll back is
+# about. The app copies its data once a day too (src/core/backups.ts, which
+# keeps this one), so the newest copy may be the newer app's own.
+before="$data/backup-before-install"
 BOARDS_SQL="SELECT 'b ' || id FROM boards UNION ALL SELECT 'l ' || board_id || ' ' || count(*) FROM board_log GROUP BY board_id"
 # What a copy holds that the data does not, in words (nothing printed: nothing more).
 holds_more() {
@@ -120,7 +124,7 @@ prune_backups() {
   for f in $({ ls "$data/backups" 2>/dev/null || true; if [ -n "$dry" ]; then basename "$newest"; fi; } | grep -E '^royal-[0-9]{8}-[0-9]{6}[.]db$' | LC_ALL=C sort -ru || true); do
     n=$((n + 1))
     d=${f:6:8}
-    if [ "$n" -le "$KEEP_NEWEST" ]; then seen="$seen$d "; kept=$((kept + 1)); continue; fi
+    if [ "$n" -le "$KEEP_NEWEST" ] || [ "$f" = "$(cat "$before" 2>/dev/null || true)" ]; then seen="$seen$d "; kept=$((kept + 1)); continue; fi
     case "$seen" in
       *" $d "*) ;;
       *) if [[ ! "$d" < "$cutoff" ]]; then seen="$seen$d "; kept=$((kept + 1)); continue; fi ;;
@@ -206,6 +210,7 @@ if [ "$mode" = install ]; then
       if [ -n "$was_running" ] && [ -n "$open_after" ]; then say "opening it again"; open_clean "$apps/Royal.app"; fi
       exit 1
     fi
+    if [ -z "$dry" ]; then basename "$backup" > "$before"; fi
   fi
   run mkdir -p "$apps"
   if [ -d "$apps/Royal.app" ]; then
@@ -220,8 +225,9 @@ else
   run rm -rf "$apps/Royal.undone.app"
   if [ -d "$apps/Royal.app" ]; then run mv "$apps/Royal.app" "$apps/Royal.undone.app"; fi
   run mv "$apps/Royal.prev.app" "$apps/Royal.app"
-  last=$(ls -t "$data/backups"/royal-*.db 2>/dev/null | head -1 || true)
-  if [ -n "$last" ]; then
+  last=$(cat "$before" 2>/dev/null || true)
+  if [ -n "$last" ]; then last="$data/backups/$last"; else last=$(ls -t "$data/backups"/royal-*.db 2>/dev/null | head -1 || true); fi
+  if [ -f "$last" ]; then
     say "the data stays as the newer app left it. To put back the copy from before it: quit Royal, copy $last over $data/royal.db, and remove royal.db-wal and royal.db-shm."
   fi
 fi

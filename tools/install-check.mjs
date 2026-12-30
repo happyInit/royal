@@ -219,6 +219,31 @@ try {
     expect('the new copy failed: stopped, none said to go', `${r.status} ${/stopped before changing the app/.test(r.stdout)} ${/older backup/.test(r.stdout)}`, '1 true false');
     expect('every older backup stays', named(L).split(' ').filter((n) => !n.startsWith('failed-royal-d0-')).join(' '), ALL_OLD);
   }
+
+  // 8. The app has copied its data by itself since (12-30): the roll back names
+  // the copy from before the app it takes out, not the newest.
+  {
+    const L = layout();
+    install(L);
+    const ours = readdirSync(join(L.data, 'backups')).find((n) => n.startsWith('royal-'));
+    cpSync(join(L.data, 'backups', ours), join(L.data, 'backups', 'royal-29991231-000000.db'));
+    const r = install(L, '--rollback');
+    expect('a roll back names the copy the installer made', `${r.status} ${r.stdout.includes(`copy ${join(L.data, 'backups', ours)} over`)} ${r.stdout.includes('29991231')}`, '0 true false');
+    install(L);
+    // The next install fails as it copies the app: the roll back is about that one's copy then.
+    writeFileSync(join(L.bin, 'ditto'), '#!/bin/bash\nexit 1\n', { mode: 0o755 });
+    spawnSync('sleep', ['1.1']);
+    const failing = install(L);
+    const last = readdirSync(join(L.data, 'backups')).filter((n) => /^royal-2\d{7}-\d{6}\.db$/.test(n) && !n.startsWith('royal-2999')).sort().at(-1);
+    expect('an install that failed on the way: its own copy is the one named', `${failing.status !== 0} ${last !== ours} ${install(L, '--rollback').stdout.includes(`backups/${last} over`)}`, 'true true true');
+  }
+  {
+    const L = layout();
+    install(L);
+    cpSync(join(L.data, 'backups', readdirSync(join(L.data, 'backups')).find((n) => n.endsWith('.db'))), join(L.data, 'backups', 'royal-29991231-000000.db'));
+    rmSync(join(L.data, 'backup-before-install'));
+    expect('with no note of it, the newest as before', install(L, '--rollback').stdout.includes('backups/royal-29991231-000000.db over'), true);
+  }
 } finally {
   for (const r of roots) rmSync(r, { recursive: true, force: true });
 }

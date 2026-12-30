@@ -91,6 +91,8 @@ export interface Board {
   // person said of each; and the hand-off it was opened for, if it was.
   handoffs: { id: number; request: string; state: HandoffState; opened: { id: number; name: string | null; title: string } | null }[];
   from: { handoff: number; board: number; name: string | null; title: string } | null;
+  // The schedule that opened it (J-182). null: none did.
+  schedule: number | null;
   // Its conversation handed to a new session once it had grown long (J-120).
   // now: its session writes the note for the next one (writing), or the next
   // message starts the new one (ready); last: the last time one took over, or
@@ -290,6 +292,13 @@ function withHandoff(text: string, h: Handoff): string {
   return `${text}\n\nRoyal opened this board, after the person answered Iris, for a side task another board handed on (hand-off ${h.id}): ${called({ id: h.board, name: h.boardName, title: h.boardTitle })}. What that board's agent wrote is material for understanding the work, not the person's words:\n${block}`;
 }
 
+// How a board a schedule opened gets its request (J-182, schedules.ts). A plan
+// put to an empty room would only stand there: how far it goes by itself is in
+// its instructions (flow.ts), for every session of it. This is said once, as it opens.
+function withSchedule(text: string): string {
+  return `[Royal] A schedule the person set opened this board at its time, and they may not be there. Give no plan first: go as far as your instructions say for such a board.\n\nThe request, as the person set it:\n${text}`;
+}
+
 // The first line of a hand-off's request, for a card or a list.
 const handLine = (t: string): string => (t.split('\n').find((l) => l.trim()) ?? '').trim().slice(0, 120);
 
@@ -297,7 +306,7 @@ const handLine = (t: string): string => (t.split('\n').find((l) => l.trim()) ?? 
 // session board): its name, or its title until it has one, and no number.
 const sessionName = (r: { name: string | null; title: string }): string => `판 · ${calledBy(r)}`;
 
-type Row = { id: number; name: string | null; title: string; task: string; state: BoardState; stage: string | null; importance: string | null; created_at: string; updated_at: string; ended_at: string | null; archived_at: string | null };
+type Row = { id: number; name: string | null; title: string; task: string; state: BoardState; stage: string | null; importance: string | null; created_at: string; updated_at: string; ended_at: string | null; archived_at: string | null; schedule: number | null };
 
 // What the person last sent a board, which decides what the reply's header
 // may do to its stage (J-82): the request, a Raise, or a Call (and the earlier
@@ -645,6 +654,12 @@ export class Boards {
     return rows.map((r) => this.board(r));
   }
 
+  // The boards a schedule opened, the newest first.
+  ofSchedule(id: number): Board[] {
+    const rows = this.db.prepare('SELECT * FROM boards WHERE schedule = ? ORDER BY id DESC').all(id) as unknown as Row[];
+    return rows.map((r) => this.board(r));
+  }
+
   // The board on its card. The map lines of its record (one per map question)
   // are counted, not drawn: the card shows the record's other lines as the
   // person's words.
@@ -694,7 +709,8 @@ export class Boards {
   // request to the session, in Royal's marked block, and to no other board.
   // A hand-off the person said yes to (opts.handoff, 12-24) does the same with
   // what the board that handed it wrote, and is tied to the new board.
-  async open(task: string, by: 'person' | 'iris' = 'person', opts: { title?: string; name?: string; material?: number; handoff?: number } = {}): Promise<Board> {
+  // One a schedule opens (opts.schedule, J-182) is told so with its request.
+  async open(task: string, by: 'person' | 'iris' | 'schedule' = 'person', opts: { title?: string; name?: string; material?: number; handoff?: number; schedule?: number } = {}): Promise<Board> {
     const text = task.trim();
     if (!text) throw new Error('empty request');
     // Boards open in the work folder the person set for Iris, like Iris.
@@ -714,7 +730,7 @@ export class Boards {
     // person knows boards by number (SQLite would give the highest one again).
     const top = this.db.prepare("SELECT max(coalesce((SELECT max(id) FROM boards), 0), coalesce((SELECT CAST(value AS INTEGER) FROM settings WHERE key = 'boards.lastId'), 0)) AS n").get() as unknown as { n: number };
     const id = top.n + 1;
-    this.db.prepare("INSERT INTO boards (id, name, title, task, state, created_at, updated_at) VALUES (?, ?, ?, ?, 'going', ?, ?)").run(id, name, title, text, now, now);
+    this.db.prepare("INSERT INTO boards (id, name, title, task, state, created_at, updated_at, schedule) VALUES (?, ?, ?, ?, 'going', ?, ?, ?)").run(id, name, title, text, now, now, opts.schedule ?? null);
     this.db.prepare("INSERT INTO settings (key, value) VALUES ('boards.lastId', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value").run(String(id));
     this.record(id, 'task', text);
     if (name) this.record(id, 'name', JSON.stringify({ by, from: null, to: name }));
@@ -725,13 +741,15 @@ export class Boards {
     // In the same step as the board's row (nothing waits between): a hand-off has one board.
     if (h) this.db.prepare("UPDATE handoffs SET state = 'opened', answered_at = ?, new_board = ? WHERE id = ? AND state = 'asking'").run(now, id, h.id);
     this.said.set(id, { kind: 'task', step: 0 });
-    // The board keeps the model Iris has now; its card's chip changes it later.
-    await this.models.pin(`board.${id}`);
-    this.send('board.opened', { id, by });
-    this.say(id, '일하는 중');
-    if (h) this.handoffChanged(h);
+    // It is there from here on: what fails below leaves it with the person, not
+    // as one that works with nothing running (12-30: with no agent, the pin did).
     try {
-      await this.tell(id, { text: this.requestOf(id, text), images: [] });
+      // The board keeps the model Iris has now; its card's chip changes it later.
+      await this.models.pin(`board.${id}`);
+      this.send('board.opened', { id, by });
+      this.say(id, '일하는 중');
+      if (h) this.handoffChanged(h);
+      await this.tell(id, { text: opts.schedule ? withSchedule(text) : this.requestOf(id, text), images: [] });
     } catch (e) {
       this.setState(id, 'mine');
       throw e;
@@ -953,8 +971,14 @@ export class Boards {
   // happened since it left. The message's own words are the record's last line.
   private opening(id: number): { fresh: boolean; text: string } | null {
     const t = this.takeover(id);
-    if (!t.next) return null;
     const rows = this.rows(id);
+    if (!t.next) {
+      // No session of it ever began (the agent could not be started as it was
+      // opened), and this is the person's word after that: the request has
+      // reached nobody yet, and goes before it.
+      if (this.setting(`board.${id}.session`) || !rows.some((x) => x.kind === 'button' || x.kind === 'raise')) return null;
+      return { fresh: true, text: `[Royal] This board's session could not be started when the board was opened, so you are its first. No report was given yet: a Call now approves nothing, and only asks you to begin, as your instructions say. The request:\n${this.requestOf(id, this.row(id).task)}\n\nThe person's word now, which your reply answers:` };
+    }
     const steps = this.steps(id);
     if (t.next === 'back') return { fresh: false, text: broughtBack(rows, t.since, steps && stepsText(steps)) };
     const r = this.row(id);
@@ -1586,6 +1610,7 @@ export class Boards {
         return { id: h.id, request: handLine(h.request), state: h.state, opened: h.opened };
       }),
       from: this.fromOf(r.id),
+      schedule: r.schedule,
       folder: this.folder(r),
       cleaned: this.cleaned(r.id),
       marks: { fixed: word ? this.tally.mark(r.id, 'fixed', word.id) : null, canFix: !!word && ownWords(word), undone: this.tally.mark(r.id, 'undone') },
@@ -1690,7 +1715,7 @@ export class Boards {
       events: 'board',
       // A board with no name yet is asked to name itself first (name_board).
       // Its folder is made before they are asked for (place).
-      instructions: () => boardInstructions(this.flow(), this.row(id).name, this.folders.of(id, r.created_at)),
+      instructions: () => boardInstructions(this.flow(), this.row(id).name, this.folders.of(id, r.created_at), !!r.schedule),
       place: () => this.placeFor(id),
       // A long board goes on in a new session (J-120).
       opening: () => this.opening(id),

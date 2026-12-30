@@ -18,6 +18,7 @@ import { $, el, errText, load, onDrag, save } from './dom';
 import { type Follow, follow } from './follow';
 import { icon } from './icons';
 import { modelWindow, openPicker, pickLabel } from './pickmodel';
+import { onSchedules } from './schedules';
 import { setSides } from './sides';
 import { changed, changedSoon } from './state';
 import { talkBox } from './talkbox';
@@ -387,7 +388,8 @@ export function initIrisMain(): void {
       // A finished reply or a board's news: the chatbot counts it while it is out of sight.
       // Not what she says of a side task: those wait in the list on the left (sides.ts).
       if (ev.type === 'done') ofSide = false;
-      if ((ev.type === 'text' && !ofSide) || ev.type === 'board') news();
+      // (A board a schedule opened is news as it reports; one it did not open is news now.)
+      if ((ev.type === 'text' && !ofSide) || ev.type === 'board' || (ev.type === 'schedule' && (ev.what === 'skipped' || ev.what === 'waits' || ev.what === 'failed' || !!ev.why))) news();
     } else if (name === 'iris.inbound') {
       // A message the person did not type here: their tag in a Slack thread
       // (J-112), or a side task a board handed on (12-24).
@@ -414,6 +416,8 @@ export function initIrisMain(): void {
       if ($('iris-main').hidden && $('chatw').hidden) toast('Iris', (params as Ask).kind === 'question' ? 'Iris가 묻습니다.' : 'Iris가 허락을 구합니다.', 'blue');
     }
   });
+  // A schedule asked about here is set, dropped or changed (J-183).
+  onSchedules(() => changed());
   // A side task's two buttons (12-24, chatview.ts): 새 판 열기 is the person's
   // own word to Iris, a turn they typed, in which Iris opens it and names it
   // (pressed while Iris answers, it goes once the answer is over: chat.ts);

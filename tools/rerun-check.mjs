@@ -229,7 +229,7 @@ try {
   expect('no value file, no settings of an agent, no git', s1.filter((f) => /tfvars|\.claude|\.git\//.test(f)).join(' '), '');
   const s2 = t.find((x) => x.input.includes('둘째 물음')).files;
   expect('two repos side by side, one by its address', `${s2.includes('alpha/app.yaml')} ${s2.includes('beta/main.go')}`, 'true true');
-  expect('the boards’ records are not in the copy of the data', `${t.every((x) => !x.tables.some((n) => ['boards', 'board_log', 'materials', 'handoffs'].includes(n)))} ${t[0].tables.includes('sources')} ${t[0].tables.includes('settings:0')}`, 'true true true');
+  expect('the boards’ records are not in the copy of the data', `${t.every((x) => !x.tables.some((n) => /^board|^(materials|handoffs|schedules)\b/.test(n)))} ${t[0].tables.includes('sources')} ${t[0].tables.includes('settings:0')}`, 'true true true');
   expect('two at once, no more', Math.max(...t.map((x) => t.filter((y) => y.started <= x.started && y.ended > x.started).length)), 2);
   const rr = rows();
   expect('which side goes first changes', rr.sort((x, y) => x.n - y.n).map((x) => (x.side === '지도 있이' ? 'A' : 'B')).join(''), 'BAABABBA');

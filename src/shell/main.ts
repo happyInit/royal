@@ -26,6 +26,8 @@ const CORE_METHODS = new Set([
   'boards.place', 'boards.setPlace',
   // The side tasks boards handed on (12-24): their lines in the Iris window, and its 열지 않기.
   'boards.handoffs', 'boards.declineHandoff',
+  // The schedules and the daily copy of the data (J-182).
+  'schedules.list', 'schedules.save', 'schedules.turn', 'schedules.answer', 'schedules.remove',
   'iris.state', 'iris.folder', 'iris.send', 'iris.stop', 'iris.reset', 'iris.answer', 'iris.pick',
   // The sign-ins; the person's own commands for a tool's (J-148) are written from the window only.
   'logins.state', 'logins.tool', 'logins.commands', 'logins.setCommands',
@@ -2432,6 +2434,135 @@ function createWindow(): void {
             await core.call('boards.raise', { id: mk.id, text: 'CALLFAILS mcp__alpha__read' });
             const caught = await until(`${loginTop} === '로그인 1' && !document.getElementById('loginlist').classList.contains('show')`, 15_000);
             console.log(`smoke: a board's call to a tool that is out shows on the top button, the list closed=${inAgain && caught}: ${JSON.stringify({ inAgain, caught, top: await run(loginTop), row: await run(toolRow('alpha')) })}`);
+          }
+          // Schedules (J-182 · J-183): their line on the left, and the window where one
+          // is written, changed, turned off and on, and deleted.
+          {
+            const side = `(document.getElementById('schedules-open')?.textContent ?? '')`;
+            const text = `(document.getElementById('schedule-modal')?.innerText ?? '').replace(/\\s+/g, ' ')`;
+            const shut = `document.getElementById('schedule-scrim').hidden`;
+            const esc = (): Promise<unknown> => run(`(document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
+            const type = (id: string, v: string, ev = 'input'): Promise<unknown> => run(`(() => { const i = document.getElementById('${id}'); i.value = ${JSON.stringify(v)}; i.dispatchEvent(new Event('${ev}', { bubbles: true })); return true; })()`);
+            const saved = async (js: string): Promise<boolean> => {
+              await click('#sc-save');
+              return until(js, 10_000);
+            };
+            const noneYet = await until(`${side} === '예약 ▸없음'`, 10_000);
+            await click('#schedules-open');
+            const hint = await until(`!${shut} && /정한 때마다 같은 요청으로 새 판을 엽니다/.test(${text}) && /자료 백업 · 날마다 · 마지막 \\d\\d:\\d\\d · \\d+MB/.test(${text})`, 10_000);
+            await shot('schedule-1-empty');
+            console.log(`smoke: the line 예약 on the left opens its window, which says what a schedule is and when the data was last copied=${noneYet && hint}: ${String(await run(text)).slice(0, 200)}`);
+            await click('#sc-new');
+            const asksName = await saved(`/이름을 적어 주세요/.test(${text})`);
+            await type('sc-name', '아침 기한 훑기');
+            const asksWork = await saved(`/할 일을 적어 주세요/.test(${text})`);
+            await type('sc-request', '오늘이 기한인 일과 기한이 지난 일을 세어 알려 줘.\n기한 표만 읽고 아무것도 고치지 않는다.');
+            await type('sc-kind', 'weekly', 'change');
+            const week = await until(`!!document.getElementById('sc-day') && !document.getElementById('sc-date')`, 10_000);
+            await type('sc-kind', 'once', 'change');
+            await type('sc-date', '2020-01-01', 'change');
+            const past = await saved(`/이미 지난 때입니다/.test(${text}) && !!document.getElementById('sc-date') && !document.getElementById('sc-day')`);
+            await type('sc-kind', 'weekdays', 'change');
+            const noted = await until(`!/이미 지난 때입니다/.test(${text})`, 10_000);
+            await type('sc-time', '08:00', 'change');
+            await esc();
+            const backInList = await until(`!${shut} && !document.getElementById('sc-save')`, 10_000);
+            await click('#sc-new');
+            const keptTyped = (await run(`document.getElementById('sc-name').value === '아침 기한 훑기' && document.getElementById('sc-request').value.includes('아무것도 고치지 않는다') && document.getElementById('sc-kind').value === 'weekdays' && document.getElementById('sc-time').value === '08:00'`)) === true;
+            await shot('schedule-2-form');
+            console.log(`smoke: a schedule is not taken without a name, words or a time ahead, and Esc loses nothing typed=${asksName && asksWork && week && past && noted && backInList && keptTyped}: ${JSON.stringify({ asksName, asksWork, week, past, noted, backInList, keptTyped })}`);
+            const row = `(document.querySelector('#schedule-modal .sch')?.innerText ?? '').replace(/\\s+/g, ' ')`;
+            const inList = await saved(`/^아침 기한 훑기 켜짐 고치기 지우기 평일 08:00 · 다음 .+08:00 오늘이 기한인 일과/.test(${row})`);
+            const nextLeft = await until(`/^예약 ▸(오늘|내일|\\d\\d-\\d\\d \\(.\\)) 08:00$/.test(${side})`, 10_000);
+            await shot('schedule-3-list');
+            const id = String(await run(`document.querySelector('#schedule-modal .sch').dataset.schedule`));
+            await click(`#sc-on-${id}`);
+            const off = await until(`/꺼짐/.test(${row}) && !/다음/.test(${row}) && ${side} === '예약 ▸꺼 둠'`, 10_000);
+            await click(`#sc-on-${id}`);
+            const on = await until(`/켜짐/.test(${row}) && /다음/.test(${row})`, 10_000);
+            await click(`#sc-edit-${id}`);
+            await type('sc-kind', 'daily', 'change');
+            const changed = await saved(`/매일 08:00/.test(${row}) && document.querySelectorAll('#schedule-modal .sch').length === 1`);
+            // Left with something changed: it says so as it is taken up again, and 취소 goes back to what is set.
+            await click(`#sc-edit-${id}`);
+            await type('sc-time', '03:00', 'change');
+            await esc();
+            await click(`#sc-edit-${id}`);
+            const leftSaid = await until(`/저장하지 않고 두신 글입니다/.test(${text}) && document.getElementById('sc-time').value === '03:00'`, 10_000);
+            await click('#sc-cancel');
+            await click(`#sc-edit-${id}`);
+            const asSet = await until(`!/저장하지 않고 두신 글입니다/.test(${text}) && document.getElementById('sc-time').value === '08:00'`, 10_000);
+            await esc();
+            const leftOk = leftSaid && asSet;
+            await click('#sc-close');
+            console.log(`smoke: one written shows in the list and what comes next on the left, and is turned off, on and changed there=${inList && nextLeft && off && on && changed && leftOk && (await until(shut, 10_000))}: ${JSON.stringify({ inList, nextLeft, off, on, changed, leftSaid, asSet })} ${String(await run(side))}`);
+
+            // Asked of Iris in words: she writes it down, and it is set by the person's press.
+            const lead = `(document.querySelector('#im-msgs .imhand[data-schedule]')?.innerText ?? '').replace(/\\s+/g, ' ')`;
+            const day = new Date(Date.now() + 86_400_000);
+            const two = (n: number): string => String(n).padStart(2, '0');
+            const date = `${day.getFullYear()}-${two(day.getMonth() + 1)}-${two(day.getDate())}`;
+            await click('#newhand');
+            await irisQuiet();
+            await run(`(() => { const i = document.getElementById('im-in'); i.value = ${JSON.stringify(`PROPOSE ${JSON.stringify({ name: '배포 확인', request: '내일 열 시에 배포가 끝났는지 보고 알려 줘', kind: 'once', time: '10:00', date })}`)}; document.getElementById('im-send').click(); })()`);
+            const asked = await until(`/^예약 · 아직 넣지 않음 · Iris가 적음 배포 확인 한 번 · .+10:00 내일 열 시에 배포가 끝났는지 보고 알려 줘 넣기 넣지 않기$/.test(${lead}) && ${side} === '예약 ▸확인할 것 1'`, 15_000);
+            await irisQuiet();
+            await run(`document.querySelector('#im-msgs .imhand[data-schedule]')?.scrollIntoView({ block: 'center' })`);
+            await shot('schedule-4-asked');
+            await click('#im-msgs .imhand[data-schedule] [data-act="schedule-set"]');
+            const set = await until(`/넣었습니다 · 다음 내일 10:00$/.test(${lead}) && !/확인할 것/.test(${side})`, 10_000);
+            console.log(`smoke: asked in words, Iris writes a schedule down and it is set as the person presses 넣기=${asked && set}: ${String(await run(lead)).slice(0, 200)}`);
+
+            // Its time comes: a board opens in the list, not over what is on the
+            // screen; and none beside one that is not over.
+            const cardsNow = Number(await run(`document.querySelectorAll('#board-main .pane').length`));
+            const cameLines = `[...document.querySelectorAll('#im-msgs .imsch')].map((x) => x.innerText.replace(/\\s+/g, ' ').trim())`;
+            const due = async (): Promise<void> => {
+              const sdb = new DatabaseSync(path.join(process.env.ROYAL_SMOKE_DATA ?? app.getPath('userData'), 'royal.db'));
+              sdb.exec('PRAGMA busy_timeout = 3000');
+              // Its boards are of an earlier time too: one made since would be taken for this one's.
+              sdb.prepare("UPDATE boards SET created_at = '2000-01-01T00:00:00.000Z' WHERE schedule = ?").run(Number(id));
+              sdb.prepare("UPDATE schedules SET seen = '2000-01-01T00:00:00.000Z' WHERE id = ?").run(Number(id));
+              sdb.close();
+            };
+            await due();
+            const openedOne = await until(`JSON.stringify(${cameLines}) === ${JSON.stringify(JSON.stringify(['예약 · 아침 기한 훑기 판을 열었습니다 열기']))}`, 15_000);
+            const listed = await until(`[...document.querySelectorAll('#boards-side .li')].some((x) => x.innerText.includes('아침 기한 훑기'))`, 10_000);
+            const noCard = Number(await run(`document.querySelectorAll('#board-main .pane').length`)) === cardsNow;
+            await due();
+            const skipped = await until(`${cameLines}.at(-1) === '예약 · 아침 기한 훑기 앞 판이 아직 끝나지 않아 열지 않았습니다 열기' && ${cameLines}.length === 2`, 15_000);
+            await run(`document.querySelector('#im-msgs').scrollTop = 1e9`);
+            await shot('schedule-5-came');
+            await click('#im-close');
+            await click('#schedules-open');
+            const lastSaid = await until(`/지난번 .+ · 앞 판이 아직 끝나지 않아 열지 않았습니다 ?열기/.test(${row})`, 10_000);
+            await click(`#sc-go-${id}`);
+            const showsCard = await until(`${shut} && [...document.querySelectorAll('#board-main .pane')].some((x) => x.innerText.includes('아침 기한 훑기'))`, 10_000);
+            console.log(`smoke: its time comes: a board in the list and a line in Iris's window, no card over what is open, none beside one that is not over, and 열기 shows it=${openedOne && listed && noCard && skipped && lastSaid && showsCard}: ${JSON.stringify({ openedOne, listed, noCard, skipped, lastSaid, showsCard })} ${JSON.stringify(await run(cameLines))}`);
+            await click('#schedules-open');
+            // One whose only time is over is not turned on: its box says so, in use as it is. And a
+            // row that goes from above another leaves that one's buttons where they are.
+            const other = `[...document.querySelectorAll('#schedule-modal .sch')].find((x) => x.dataset.schedule !== '${id}').dataset.schedule`;
+            const once = String(await run(other));
+            {
+              const sdb = new DatabaseSync(path.join(process.env.ROYAL_SMOKE_DATA ?? app.getPath('userData'), 'royal.db'));
+              sdb.exec('PRAGMA busy_timeout = 3000');
+              sdb.prepare(`UPDATE schedules SET when_value = '{"time":"08:00","date":"2020-01-01"}', state = 'off' WHERE id = ?`).run(Number(once));
+              sdb.close();
+            }
+            await run(`(() => { window.keptNode = document.getElementById('sc-edit-${once}'); const b = document.getElementById('sc-on-${once}'); b.focus(); return true; })()`);
+            await click(`#sc-on-${once}`);
+            await click(`#sc-on-${once}`);
+            const notTaken = await until(`/이미 지난 때입니다/.test(${text}) && document.getElementById('sc-on-${once}').checked === false && document.activeElement.id === 'sc-on-${once}'`, 10_000);
+            // (The second press of a double click is none.)
+            await run(`(() => { const press = (n) => document.getElementById('sc-del-${id}').dispatchEvent(new MouseEvent('click', { bubbles: true, detail: n })); press(1); press(2); return true; })()`);
+            const sure = await until(`/정말 지우기/.test(${row}) && document.querySelectorAll('#schedule-modal .sch').length === 2`, 10_000);
+            await click(`#sc-del-${id}`);
+            const gone = await until(`document.querySelectorAll('#schedule-modal .sch').length === 1 && !/아침 기한 훑기/.test(${text})`, 10_000);
+            const stays = (await run(`window.keptNode.isConnected && window.keptNode === document.getElementById('sc-edit-${once}')`)) === true;
+            await esc();
+            const boardStays = await until(`${shut} && [...document.querySelectorAll('#boards-side .li')].some((x) => x.innerText.includes('아침 기한 훑기'))`, 10_000);
+            console.log(`smoke: 지우기 asks once more and deletes the schedule, not its board=${notTaken && stays && sure && gone && boardStays}: ${JSON.stringify({ notTaken, stays, sure, gone, boardStays })}`);
           }
           // One app per data folder (12-23): a second start on this check's own
           // folder ends at once, and the window comes forward (made small

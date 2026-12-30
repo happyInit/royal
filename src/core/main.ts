@@ -8,7 +8,8 @@ import { openDb } from './db';
 import { eachLine, jsonLine, lineId } from './lines';
 import { Boards } from './boards/boards';
 import { loadFlow } from './boards/flow';
-import { every } from './every';
+import { Backups } from './backups';
+import { Awake, every } from './every';
 import { IrisChat } from './iris/chat';
 import { IrisDays } from './iris/day';
 import { MapWork, type MapState } from './map/map';
@@ -18,6 +19,7 @@ import { chosenLogins, type LoginSources } from './logins';
 import { materialId, Materials } from './materials';
 import { resetUserEnv, userEnv } from './env';
 import { shellCommand, shownLine } from './loginshell';
+import { Schedules } from './schedules';
 import { Slack, slackSetup } from './slack';
 import { WorkModels, WORKS } from './models';
 import { ClaudePlugin } from './plugins/claude';
@@ -293,7 +295,7 @@ const iris = new IrisChat(
   irisData,
   (event, params) => send({ event, params }),
   () => catalog.chosen('mcp'),
-  { tag: 'iris', name: 'Iris', key: 'iris', events: 'iris', instructions: () => IRIS_INSTRUCTIONS, front: true, day: irisDays, boardName: (id) => boards.label(id), tools: { ...irisTools(() => boards, () => iris.turnNow()), ...mapToolsNoting(() => mapWork, irisMapNote) } },
+  { tag: 'iris', name: 'Iris', key: 'iris', events: 'iris', instructions: () => IRIS_INSTRUCTIONS, front: true, day: irisDays, boardName: (id) => boards.label(id), tools: { ...irisTools(() => boards, () => iris.turnNow(), () => schedules), ...mapToolsNoting(() => mapWork, irisMapNote) } },
 );
 // A conversation from before Iris became the front desk (12-21), where it did
 // the work itself, is not gone on with: Iris starts a new one. The old one
@@ -336,6 +338,21 @@ const loginOf = async (name: string, again: unknown): Promise<LoginRow | undefin
 // typed in its window would; the thread goes with it as material. The tokens
 // come from the shell's vault and stay in memory here.
 const slack = new Slack(db, materials, (event, params) => send({ event, params }), (r) => iris.receive(slackMessage(r)));
+// Requests opened as new boards at their times (J-182), and a copy of the data
+// once a day. Looked at every 20 seconds (a check of them sooner:
+// ROYAL_SCHEDULE_LOOK_MS), once the computer has been awake for three looks.
+const schedules = new Schedules(db, () => boards, () => send({ event: 'schedules.changed', params: {} }), (ev) => iris.notice(ev));
+const backups = new Backups(db, dataDir ?? null, () => send({ event: 'schedules.changed', params: {} }));
+const LOOK = Number(process.env.ROYAL_SCHEDULE_LOOK_MS) || 20_000;
+const awake = new Awake(LOOK, LOOK * 3);
+every(LOOK, 'schedules', async () => {
+  // The time zone is read once and kept, unless its variable changes: a computer
+  // that travels would go on by the old one. (Set by the person, it stays.)
+  if (process.env.TZ === undefined) delete process.env.TZ;
+  if (!awake.look()) return;
+  await schedules.look();
+  await backups.look();
+});
 // The day turned with the app left open: Iris's conversation ends with it (a
 // check of this looks sooner: ROYAL_DAY_LOOK_MS).
 every(Number(process.env.ROYAL_DAY_LOOK_MS) || 60_000, 'iris day', () => iris.checkDay());
@@ -614,6 +631,16 @@ const handlers: Record<string, (p: Params) => unknown> = {
   // The side tasks boards handed on (12-24): their lines in the Iris window, and its 열지 않기.
   'boards.handoffs': () => boards.handoffList(),
   'boards.declineHandoff': (p) => boards.decline(rowId(p.id)),
+  // Schedules (J-182): the list with how the daily copy of the data stands, one
+  // written or changed, on or off, the answer to one Iris wrote down, and gone.
+  'schedules.list': () => ({ list: schedules.list(), backup: backups.state() }),
+  'schedules.save': (p) => schedules.save({ id: p.id === undefined ? undefined : rowId(p.id), name: p.name, request: p.request, when: p.when }),
+  'schedules.turn': (p) => schedules.turn(rowId(p.id), p.on === true),
+  'schedules.answer': (p) => ({ schedule: schedules.answer(rowId(p.id), p.yes === true) }),
+  'schedules.remove': (p) => {
+    schedules.remove(rowId(p.id));
+    return { removed: rowId(p.id) };
+  },
   // The model chip on a card: that board's own model and effort level.
   'boards.pick': (p) => boards.setPick(rowId(p.id), { model: optional(p.model), effort: optional(p.effort) }),
   // Slack (J-112): how it stands and what the person set, for the screen. The

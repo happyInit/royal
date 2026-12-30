@@ -1373,7 +1373,7 @@ function cardEl(b: Board, items: Item[]): HTMLElement {
   if (stale) pane.append(stale);
 
   // The person's prompt (and their last Raise), two lines until opened.
-  const prompt = el('div', `prompt${u.prompt ? ' open' : ''}`, `${clock(b.createdAt)} · 사용자: ${b.task}`);
+  const prompt = el('div', `prompt${u.prompt ? ' open' : ''}`, `${clock(b.createdAt)} · ${b.schedule ? '예약' : '사용자'}: ${b.task}`);
   prompt.title = '눌러서 다 보기';
   prompt.onclick = () => {
     u.prompt = !u.prompt;
@@ -2350,7 +2350,9 @@ export function initBoards(hold = false): void {
     if (name === 'board.opened') {
       // A new board (from '새 작업' or opened by Iris): its card opens at the end.
       // One Iris opens while the person reads another side task comes beside.
-      const p = params as { id: number; by: 'person' | 'iris' };
+      const p = params as { id: number; by: 'person' | 'iris' | 'schedule' };
+      // One a schedule opened (J-182) is in the list only: nobody asked for it just now.
+      if (p.by === 'schedule') return void loadList().then(changed);
       const writes = document.activeElement instanceof HTMLTextAreaElement || document.activeElement instanceof HTMLInputElement;
       void openBoard(p.id, true, p.by === 'iris' && sideAt() && !sideOpens() && !writes);
       return;
