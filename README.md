@@ -70,7 +70,7 @@ npm run package
 tools/install-local.sh
 ```
 
-`npm run package`가 `out/`에 Royal.app을 만들고, `tools/install-local.sh`가 그것을 `~/Applications`에 넣고 엽니다. 넣기 전에 앱 자료를 백업하고, 앞의 판은 Royal.prev.app으로 남깁니다(`--rollback`으로 되돌림). 앱도 하루에 한 번 앱 자료 폴더의 `backups`에 백업하고, 최근 두 벌과 지난 이레의 하루 한 벌씩을 남깁니다. 서명하지 않으므로 그 앱을 만든 맥에서만 씁니다.
+`npm run package`가 `out/`에 Royal.app을 만들고, `tools/install-local.sh`가 그것을 `~/Applications`에 넣고 엽니다. 넣기 전에 앱 자료를 백업하고, 앞의 판은 Royal.prev.app으로 남깁니다(`--rollback`으로 되돌림). 앱도 하루에 한 번 앱 자료 폴더의 `backups`에 백업하고, 최근 두 벌과 지난 이레의 하루 한 벌씩, 그리고 지금은 지운 판의 기록이 든 것을 남깁니다. 서명하지 않으므로 그 앱을 만든 맥에서만 씁니다.
 
 ### 판 폴더
 
@@ -201,7 +201,7 @@ npm run package
 tools/install-local.sh
 ```
 
-`npm run package` makes Royal.app in `out/`, and `tools/install-local.sh` puts it in `~/Applications` and opens it. It backs up the app's data first and keeps the one before as Royal.prev.app (`--rollback` puts it back). The app too backs its data up once a day, into `backups` in its data folder, and keeps the newest two and one for each of the past seven days. It is not signed, so use it on the Mac that built it.
+`npm run package` makes Royal.app in `out/`, and `tools/install-local.sh` puts it in `~/Applications` and opens it. It backs up the app's data first and keeps the one before as Royal.prev.app (`--rollback` puts it back). The app too backs its data up once a day, into `backups` in its data folder, and keeps the newest two, one for each of the past seven days, and any that holds the record of a board you have deleted since. It is not signed, so use it on the Mac that built it.
 
 #### Board folders
 
