@@ -23,6 +23,8 @@ AI 에이전트 세션을 여러 개 띄워 일하다 보니 같은 불편이 �
 - **특정 일에 묶지 않는다.** 만든 사람은 인프라 일에 쓰지만, 누구나 자기 프로젝트에 맞춰 쓸 수 있게 만듭니다.
 - **넣기 전에 잰다.** 지도 같은 장치가 값을 하는지 같은 물음을 다시 풀려 견주고, 쓰는 동안의 숫자를 셉니다. 값을 못 하는 규칙과 장치는 줄입니다.
 
+자세한 기준은 [제품 원칙](docs/PRODUCT.md), [설계 원칙](docs/DESIGN.md), [보안](docs/SECURITY.md)에 있습니다.
+
 ## 지금 되는 것
 
 일 맡기기
@@ -150,6 +152,8 @@ Royal turns the hand-kept status table, messages between sessions and checklists
 - **Agents are parts.** The app sits above the agent, and agents can be swapped. Claude Code comes first. The app only runs the agent you have installed, and it does not take or store the agent's login.
 - **Not tied to one kind of work.** Its author uses it for infrastructure work, and it is built so anyone can fit it to their own project.
 - **Measure before adding.** Whether a part such as the map earns its place is checked by asking the same questions again with and without it, and by counting numbers while the app is in use. Rules and parts that do not earn it are cut.
+
+The principles in full are in Korean: [product](docs/PRODUCT.md), [design](docs/DESIGN.md), [security](docs/SECURITY.md).
 
 ### What works now
 
